@@ -157,6 +157,7 @@ struct TaskModelSettingsView: View {
         }
       }
     }
+    .themedList()
     .navigationTitle(task.title)
     .navigationBarTitleDisplayMode(.inline)
     // 保存/测试结果提示。

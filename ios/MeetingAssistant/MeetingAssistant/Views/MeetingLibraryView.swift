@@ -47,6 +47,7 @@ struct MeetingLibraryView: View {
           meetingRows(nonFavoriteMeetings)
         }
       }
+      .themedList()
       .listStyle(.sidebar)
       .scrollContentBackground(.hidden)
 

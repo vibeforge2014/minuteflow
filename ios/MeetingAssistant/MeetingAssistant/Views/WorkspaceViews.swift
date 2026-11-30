@@ -143,6 +143,7 @@ private struct PhoneMeetingsView: View {
           }
         }
       }
+      .themedList()
       .searchable(text: $searchText, prompt: "搜索标题、笔记或转录")
       .navigationTitle("MinuteFlow")
       .toolbar {
@@ -408,6 +409,7 @@ struct ActionItemsOverviewView: View {
         }
       }
     }
+    .themedList()
     .animation(ContentMotion.content, value: activeItems.map(\.item.id))
     .navigationTitle("行动项")
   }

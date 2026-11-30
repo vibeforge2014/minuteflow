@@ -83,6 +83,7 @@ struct NewMeetingView: View {
           .foregroundStyle(.secondary)
         }
       }
+      .themedList()
       .navigationTitle("新建会议")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {

@@ -175,6 +175,7 @@ struct SettingsView: View {
         }
       }
     }
+    .themedList()
     .contentMargins(.bottom, showsDoneButton ? 20 : 84, for: .scrollContent)
     .navigationTitle("设置")
     .toolbar {

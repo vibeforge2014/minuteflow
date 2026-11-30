@@ -271,7 +271,7 @@ struct OnboardingView: View {
     HStack(spacing: 12) {
       if page > 0 {
         Button("返回") {
-          withAnimation(.easeInOut(duration: 0.2)) { page -= 1 }
+          withAnimation(ContentMotion.view) { page -= 1 }
         }
         .buttonStyle(.bordered)
         .controlSize(.large)

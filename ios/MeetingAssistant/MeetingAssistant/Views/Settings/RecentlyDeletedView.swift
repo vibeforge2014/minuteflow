@@ -43,6 +43,7 @@ struct RecentlyDeletedView: View {
         }
       }
     }
+    .themedList()
     .navigationTitle("最近删除")
   }
 

@@ -10,9 +10,13 @@ import SwiftUI
 
 /// 全端统一的内容动效节奏：无弹跳、短反馈；减少动态效果时只保留淡化。
 enum ContentMotion {
-  static let quick = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.16)
-  static let content = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.22)
-  static let view = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.18)
+  // 与桌面端同参的物理弹簧（DesignTokens.generated.swift）：状态切换用 snappy，
+  // 内容增删与位移用 smooth（临界阻尼、不过冲），视图切换用 snappy。
+  static let quick = SpringTokens.snappy
+  static let content = SpringTokens.smooth
+  static let view = SpringTokens.snappy
+  /// 同一对象形变（如「开始录音」按钮展开为录音条）。
+  static let morph = SpringTokens.morph
 
   static func insertion(reduceMotion: Bool) -> AnyTransition {
     if reduceMotion { return .opacity }
