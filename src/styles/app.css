@@ -10595,3 +10595,86 @@ select {
 .segmented--appearance button {
   gap: 6px;
 }
+
+
+/* ==========================================================================
+   空间转场（View Transitions，见 src/lib/motion.ts）
+   只有带对应类型的切换才给区域命名，其余视图切换不受影响。
+   ========================================================================== */
+
+/* 根层不做整页交叉淡化：静止的侧栏与标题栏保持原位，只有发生变化的区域移动。 */
+:root:active-view-transition-type(meeting)::view-transition-old(root),
+:root:active-view-transition-type(meeting)::view-transition-new(root),
+:root:active-view-transition-type(tab)::view-transition-old(root),
+:root:active-view-transition-type(tab)::view-transition-new(root) {
+  animation: none;
+}
+
+/* —— 换会议：工作区沿列表方向推入 —— */
+:root:active-view-transition-type(meeting) .main-pane {
+  view-transition-name: workspace;
+}
+
+::view-transition-group(workspace) {
+  animation-duration: var(--spring-snappy-duration);
+  animation-timing-function: var(--spring-snappy);
+}
+
+::view-transition-old(workspace) {
+  animation: vt-push-out 150ms var(--ease-out-ui) both;
+}
+
+::view-transition-new(workspace) {
+  animation: vt-push-in var(--spring-snappy-duration) var(--spring-snappy) both;
+}
+
+:root:active-view-transition-type(backward) {
+  --vt-direction: -1;
+}
+
+/* —— 标签页：纪要 ⇄ 转写 横向滑动，选中胶囊跟随滑动 —— */
+:root:active-view-transition-type(tab) .document-scroll > .workspace-transcript,
+:root:active-view-transition-type(tab) .document-scroll > .meeting-document {
+  view-transition-name: workspace-view;
+}
+
+:root:active-view-transition-type(tab) .workspace-view-switch button.is-active {
+  view-transition-name: tab-thumb;
+}
+
+::view-transition-group(tab-thumb) {
+  animation-duration: var(--spring-bouncy-duration);
+  animation-timing-function: var(--spring-bouncy);
+}
+
+::view-transition-old(workspace-view) {
+  animation: vt-slide-out 140ms var(--ease-out-ui) both;
+}
+
+::view-transition-new(workspace-view) {
+  animation: vt-slide-in var(--spring-smooth-duration) var(--spring-smooth) both;
+}
+
+@keyframes vt-push-out {
+  to { opacity: 0; transform: translateY(calc(var(--vt-direction, 1) * -10px)) scale(.992); }
+}
+
+@keyframes vt-push-in {
+  from { opacity: 0; transform: translateY(calc(var(--vt-direction, 1) * 22px)); }
+}
+
+@keyframes vt-slide-out {
+  to { opacity: 0; transform: translateX(calc(var(--vt-direction, 1) * -18px)); }
+}
+
+@keyframes vt-slide-in {
+  from { opacity: 0; transform: translateX(calc(var(--vt-direction, 1) * 32px)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}

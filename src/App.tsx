@@ -53,6 +53,7 @@ import { buildRecordingReadiness, deriveWorkspaceStage, isImportedMeeting, isLoc
 import { describeImportProcessing, isActiveImportJob, selectMeetingImportJob, shouldRollImportSummary } from "./lib/import-status";
 import { finishPermissionSetup, shouldOpenPermissionSetup } from "./lib/permissions";
 import { applyAppearance } from "./lib/appearance";
+import { withViewTransition } from "./lib/motion";
 
 export function App() {
   const forceMacPermissionPreview = import.meta.env.DEV
@@ -523,7 +524,14 @@ export function App() {
       <Sidebar
         meetings={meetings}
         selectedId={selectedId}
-        onSelect={(id) => { if (splitWorkspace) closeLibrary(); selectMeeting(id); }}
+        onSelect={(id) => {
+          if (splitWorkspace) closeLibrary();
+          if (id === selectedId) return;
+          // 空间连续：在列表里往下选，新会议从下方推入；往上选则从上方推入。
+          const from = meetings.findIndex((item) => item.id === selectedId);
+          const to = meetings.findIndex((item) => item.id === id);
+          withViewTransition(() => selectMeeting(id), ["meeting", to > from ? "forward" : "backward"]);
+        }}
         onQuickStart={handleQuickStart}
         onNew={fromLibrary(() => setNewMeetingOpen(true))}
         onImport={fromLibrary(() => void handleImport())}

@@ -53,6 +53,7 @@ import type { LiveTranscriptionFailure } from "../services/recording";
 import { useEnteringItemIds, useSummaryContentMotion } from "../hooks/useContentMotion";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import { SUMMARY_TEMPLATES } from "../../shared/summary-templates.mjs";
+import { rememberMorphOrigin, withViewTransition } from "../lib/motion";
 
 interface DocumentWorkspaceProps {
   meeting: Meeting;
@@ -227,6 +228,11 @@ export function DocumentWorkspace({
   useEffect(() => {
     setWorkspaceView("document");
   }, [meeting.id, stage]);
+  /** 标签页切换：沿标签顺序方向滑动（纪要在左、转写在右），表达两者是并列的两页。 */
+  const switchView = (next: "document" | "transcript") => {
+    if (next === workspaceView) return;
+    withViewTransition(() => setWorkspaceView(next), ["tab", next === "transcript" ? "forward" : "backward"]);
+  };
   const showViewSwitch = stage === "review" && !splitWorkspace;
   const showTranscript = splitWorkspace || (showViewSwitch && workspaceView === "transcript");
   const showingImportSummaryProgress = importJob?.status === "summarizing" && Boolean(processingStatus);
@@ -244,7 +250,7 @@ export function DocumentWorkspace({
       : event.key === "End"
         ? "transcript"
         : workspaceView === "document" ? "transcript" : "document";
-    setWorkspaceView(nextView);
+    switchView(nextView);
     window.setTimeout(() => document.getElementById(nextView === "document" ? "summary-view-tab" : "transcript-tab")?.focus(), 0);
   };
   /** 笔记显示模式：富文本编辑 / Markdown 源码 / 只读预览。 */
@@ -468,7 +474,14 @@ export function DocumentWorkspace({
                 </div>
               ))}
             </div>
-            <button className="preparation-start" onClick={() => void onStartRecording()}>
+            <button
+              className="preparation-start"
+              onClick={(event) => {
+                // 记录按钮形状：录音条出现时从这里展开，表达「按钮变成了录音条」。
+                rememberMorphOrigin("recorder", event.currentTarget);
+                void onStartRecording();
+              }}
+            >
               <Microphone size={20} weight="fill" />
               <strong>开始录音</strong>
               <CaretRight size={18} weight="bold" />
@@ -952,7 +965,7 @@ export function DocumentWorkspace({
               aria-selected={workspaceView === "document"}
               tabIndex={workspaceView === "document" ? 0 : -1}
               className={workspaceView === "document" ? "is-active" : ""}
-              onClick={() => setWorkspaceView("document")}
+              onClick={() => switchView("document")}
             >
               <FileText size={14} />AI 纪要
             </button>
@@ -962,7 +975,7 @@ export function DocumentWorkspace({
               aria-selected={workspaceView === "transcript"}
               tabIndex={workspaceView === "transcript" ? 0 : -1}
               className={workspaceView === "transcript" ? "is-active" : ""}
-              onClick={() => setWorkspaceView("transcript")}
+              onClick={() => switchView("transcript")}
             >
               <NotePencil size={14} />转写
             </button>

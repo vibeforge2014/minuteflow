@@ -3,7 +3,7 @@
  * 以及开始/暂停/继续/停止/标记/取消操作。支持折叠为迷你模式（联动主进程迷你窗）。
  * phase 状态机由 useMeetingRecorder 驱动：idle → starting → recording ⇄ paused → stopping。
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowsOutSimple,
   BookmarkSimple,
@@ -22,6 +22,7 @@ import type { Meeting, ModelProfile } from "../types";
 import type { AudioLevels, LevelSource } from "../hooks/useMeetingRecorder";
 import { api } from "../lib/api";
 import { formatDuration } from "../lib/format";
+import { morphFromOrigin, takeMorphOrigin } from "../lib/motion";
 
 interface RecorderBarProps {
   meeting: Meeting;
@@ -110,6 +111,13 @@ export function RecorderBar({
     return () => window.clearInterval(timer);
   }, [phase]);
 
+  // 从「开始录音」按钮的形状展开（同一对象的形变）；没有起点时（继续录音、恢复）直接出现。
+  const barRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const origin = takeMorphOrigin("recorder");
+    if (origin && barRef.current) morphFromOrigin(barRef.current, origin);
+  }, []);
+
   return (
     <div className="recorder-area">
       {!mini && silentMic && (
@@ -117,7 +125,7 @@ export function RecorderBar({
           <WarningCircle size={14} weight="fill" />未检测到麦克风声音，请检查输入设备
         </span>
       )}
-      <div className={`recorder-bar ${mini ? "is-mini" : ""}`}>
+      <div ref={barRef} className={`recorder-bar ${mini ? "is-mini" : ""}`}>
         <div className="record-state">
           <span className={`record-dot ${phase === "recording" ? "is-live" : ""}`} aria-hidden="true" />
           <strong>{formatDuration(visualElapsed)}</strong>
