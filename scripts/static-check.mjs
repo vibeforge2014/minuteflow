@@ -35,9 +35,9 @@ try {
 
 // ---- 2. IPC 通道对账 ----
 const preload = read("electron/preload.cjs");
-const mainFiles = ["electron/main.mjs", ...readdirSync(path.join(root, "electron", "services"))
+const mainFiles = readdirSync(path.join(root, "electron"), { recursive: true })
   .filter((name) => name.endsWith(".mjs"))
-  .map((name) => `electron/services/${name}`)];
+  .map((name) => `electron/${name}`);
 const mainSource = mainFiles.map(read).join("\n");
 
 const collect = (source, pattern) => {
