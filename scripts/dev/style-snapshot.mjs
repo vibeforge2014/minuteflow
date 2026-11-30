@@ -10,6 +10,7 @@
  * 计算样式零差异；有意的视觉改动则会精确列出受影响的元素与属性。
  *
  * 用法：node scripts/dev/style-snapshot.mjs <label> [--port 9333] [--scheme light|dark] [--appearance light|dark|system]
+ *      官网：node scripts/dev/style-snapshot.mjs <label> --port 9444 --site http://127.0.0.1:5173
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -31,7 +32,7 @@ const outDir = path.resolve("artifacts", "style-snapshots", label);
 mkdirSync(outDir, { recursive: true });
 
 const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-const page = targets.find((item) => item.type === "page" && !item.url.includes("permission-helper")) ?? targets[0];
+const page = targets.find((item) => item.type === "page" && !item.url.includes("permission-helper") && !item.url.startsWith("devtools")) ?? targets[0];
 const socket = new WebSocket(page.webSocketDebuggerUrl);
 let nextId = 0;
 const pending = new Map();
@@ -149,7 +150,22 @@ const setSearch = (value) => `(() => {
 })()`;
 
 /** 每个状态：进入步骤（表达式数组）+ 稳定等待。顺序执行，彼此依赖前一状态。 */
-const STATES = [
+const navigate = (url) => `(() => { location.href = ${JSON.stringify(url)}; return "ok"; })()`;
+const SITE = arg("site", "");
+/** 官网状态：--site http://127.0.0.1:5173（Vite dev，headless Chrome 打开）。 */
+const SITE_STATES = [
+  { name: "site-home", steps: [navigate(`${SITE}/`)], settle: 1800 },
+  { name: "site-specs", steps: [navigate(`${SITE}/#/specs`), "location.reload()"], settle: 1800 },
+  { name: "site-pricing", steps: [navigate(`${SITE}/pricing`)], settle: 1500 },
+  { name: "site-buy", steps: [navigate(`${SITE}/buy`)], settle: 1800 },
+  { name: "site-recover", steps: [navigate(`${SITE}/recover`)], settle: 1500 },
+  { name: "site-terms", steps: [navigate(`${SITE}/terms`)], settle: 1500 },
+  { name: "site-privacy", steps: [navigate(`${SITE}/privacy`)], settle: 1500 },
+  { name: "site-refund", steps: [navigate(`${SITE}/refund`)], settle: 1500 },
+  { name: "site-home-mobile", viewport: [390, 844], steps: [navigate(`${SITE}/`)], settle: 1800 }
+];
+
+const APP_STATES = [
   // 先切到别的会议再切回：强制在 1440 宽度重新应用默认布局，消除上一次运行留下的面板状态。
   { name: "review-minutes", steps: [closeOverlays, setSearch(""), click("button.meeting-row", 1), click("button.meeting-row", 0), click("[role=tab]", 0)] },
   { name: "review-transcript", steps: [click("[role=tab]", 1)] },
@@ -167,6 +183,7 @@ const STATES = [
   { name: "search-empty", steps: [closeOverlays, setSearch("zz-no-such-meeting-zz")] },
   { name: "narrow-review", viewport: [900, 760], steps: [setSearch(""), click("button.meeting-row", 0)] }
 ];
+const STATES = SITE ? SITE_STATES : APP_STATES;
 
 await evaluate(`(() => { const previous = document.documentElement.dataset.appearance; window.__snapshotAppearance = previous; document.documentElement.dataset.appearance = ${JSON.stringify(appearance)}; return true; })()`);
 const summary = [];
@@ -176,9 +193,9 @@ for (const state of STATES) {
   await evaluate(FREEZE);
   const notes = [];
   for (const step of state.steps) {
-    const result = await evaluate(step);
+    const result = await evaluate(step).catch(() => "navigated");
     if (typeof result === "string" && result.startsWith("missing")) notes.push(result);
-    await sleep(350);
+    await sleep(state.settle ?? 350);
   }
   await sleep(500);
   await evaluate(FREEZE);
