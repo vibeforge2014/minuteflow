@@ -52,6 +52,7 @@ import type { CreateMeetingInput, Meeting, ModelProfile, SystemPermissionStatus 
 import { buildRecordingReadiness, deriveWorkspaceStage, isImportedMeeting, isLocalTranscriptionTransport, shouldAutoOpenRightPanel, shouldUseTranscriptionWorkspace, type WorkspaceStage } from "./lib/workspace";
 import { describeImportProcessing, isActiveImportJob, selectMeetingImportJob, shouldRollImportSummary } from "./lib/import-status";
 import { finishPermissionSetup, shouldOpenPermissionSetup } from "./lib/permissions";
+import { applyAppearance } from "./lib/appearance";
 
 export function App() {
   const forceMacPermissionPreview = import.meta.env.DEV
@@ -117,6 +118,11 @@ export function App() {
 
   const imports = useImportQueue(notify, openImportedMeeting);
   const { importJobs, importJobsLoaded } = imports;
+
+  // 外观跟随偏好：偏好加载完成或在设置中切换时立即生效。
+  useEffect(() => {
+    if (!loading) applyAppearance(preferences.appearance);
+  }, [loading, preferences.appearance]);
 
   // 启动时加载会议/模型/偏好（授权状态由 useLicenseGate 拉取）。
   useEffect(() => {

@@ -23,7 +23,10 @@ import {
   Plus,
   ShieldCheck,
   Trash,
-  X
+  X,
+  Sun,
+  Moon,
+  Desktop
 } from "@phosphor-icons/react";
 import { DiarizationSetup } from "./settings/DiarizationSetup";
 import { DownloadedModels } from "./settings/DownloadedModels";
@@ -97,6 +100,13 @@ import {
 import { VoiceprintBookCard } from "./settings/VoiceprintBookCard";
 import { LocalModelConfiguration, LocalModelManager } from "./settings/LocalModelManager";
 import { LocalAsrModelManager } from "./settings/LocalAsrModelManager";
+
+/** 外观三选一：浅色 / 深色 / 跟随系统。 */
+const APPEARANCE_OPTIONS = [
+  { mode: "light", label: "浅色", Icon: Sun },
+  { mode: "dark", label: "深色", Icon: Moon },
+  { mode: "system", label: "跟随系统", Icon: Desktop }
+] as const;
 
 export function SettingsDialog({ open, initialTab, initialFocus, guided = false, onOpenOnboarding, onGuidedSave, onClose, licenseStatus, onLicenseStatusChange, recordingActive = false, importActive = false }: { open: boolean; initialTab?: SettingsTab; initialFocus?: SettingsFocus; guided?: boolean; onOpenOnboarding?(): void; onGuidedSave?(profile: ModelProfile): void; onClose(): void; licenseStatus: LicenseStatus | null; onLicenseStatusChange(status: LicenseStatus): void; recordingActive?: boolean; importActive?: boolean }) {
   const profiles = useMeetingStore((state) => state.profiles);
@@ -1408,6 +1418,21 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
             )}
             {tab === "general" && (
               <div className="preference-settings settings-page">
+                <section className="settings-preference-section"><h2>外观</h2><div className="settings-card">
+                  <div className="settings-appearance-row">
+                    <span><strong>主题</strong></span>
+                    <div className="segmented segmented--appearance" role="radiogroup" aria-label="外观">
+                      {APPEARANCE_OPTIONS.map(({ mode, label, Icon }) => {
+                        const active = (preferences.appearance ?? "system") === mode;
+                        return (
+                          <button key={mode} type="button" role="radio" aria-checked={active} className={active ? "is-active" : ""} onClick={() => updatePreferences({ ...preferences, appearance: mode })}>
+                            <Icon size={16} weight={active ? "fill" : "regular"} />{label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div></section>
                 <section className="settings-preference-section"><h2>会议偏好</h2><div className="settings-card">
                   <label><span><strong>详细新建的默认模式</strong><small>快速会议始终使用麦克风录音</small></span><select value={preferences.defaultMode} onChange={(event) => updatePreferences({ ...preferences, defaultMode: event.target.value as "online" | "offline" })}><option value="online">线上会议</option><option value="offline">线下会议</option></select></label>
                   <label><span><strong>AI 会议纪要间隔</strong></span><select value={preferences.summaryIntervalSeconds} onChange={(event) => updatePreferences({ ...preferences, summaryIntervalSeconds: Number(event.target.value) })}><option value="60">约每 1 分钟</option><option value="120">约每 2 分钟</option><option value="300">约每 5 分钟</option></select></label>

@@ -1,5 +1,5 @@
 /** 窗口与系统集成：主窗口、应用菜单、权限引导窗口和系统权限白名单。 */
-import { app, BrowserWindow, desktopCapturer, Menu, screen, session, shell } from "electron";
+import { app, BrowserWindow, desktopCapturer, Menu, nativeTheme, screen, session, shell } from "electron";
 import path from "node:path";
 import { isTrustedPermissionRequest } from "../services/permissions.mjs";
 import { currentDirectory, trustedRendererFileUrl } from "./paths.mjs";
@@ -17,7 +17,8 @@ export async function createMainWindow() {
     height: 960,
     minWidth: 1080,
     minHeight: 720,
-    backgroundColor: "#f7f7f8",
+    // 与 tokens.css 的 --surface-raised 一致，首帧不闪白/闪黑。
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#1c1a18" : "#fdfcfa",
     title: "MinuteFlow",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     trafficLightPosition: { x: 18, y: 18 },

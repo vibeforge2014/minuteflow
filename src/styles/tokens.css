@@ -2,55 +2,71 @@
  * MinuteFlow 设计令牌（Warm Studio）
  *
  * 唯一的令牌来源：颜色、文字、圆角、阴影、动效。组件样式只引用这里的语义变量，
- * 不直接写色值；深色模式与「跟随系统」只需要在本文件重定义同名变量。
+ * 不直接写色值。
+ *
+ * 外观（浅色 / 深色 / 跟随系统）只由根元素的 color-scheme 决定：
+ *   <html data-appearance="light|dark|system">
+ * 每个颜色令牌写成 light-dark(浅色值, 深色值)，浏览器按 color-scheme 取值，
+ * 原生滚动条、表单控件与选区也随之切换。组件里残留的字面色值同样由
+ * scripts/design/apply-dark-palette.mjs 包成 light-dark()，深色值在 OKLCH 中按用途推导。
  *
  * 强调色（TuneSync 珊瑚橙 #E76F51）只留给「唯一主操作 / 当前选中 / 焦点」；
  * 蓝色变量 --blue-* 是历史别名，统一指向强调色，只有发言人身份等语义类别才另用色。
  */
 :root {
-  /* —— 强调色 —— */
-  --accent: #e76f51;
-  --accent-strong: #cf5a3d;
-  --accent-pressed: #b84b31;
-  --accent-soft: #fdf2ec;
-  --accent-tint: #fbe7dd;
+  color-scheme: light;
+}
+:root[data-appearance="dark"] {
+  color-scheme: dark;
+}
+:root[data-appearance="system"] {
+  color-scheme: light dark;
+}
+
+:root {
+  /* —— 强调色 —— 深色下略提亮，保证在深底上的对比与温度 */
+  --accent: light-dark(#e76f51, #ef7f61);
+  --accent-strong: light-dark(#cf5a3d, #e2694b);
+  --accent-pressed: light-dark(#b84b31, #c9583c);
+  --accent-soft: light-dark(#fdf2ec, #35231d);
+  --accent-tint: light-dark(#fbe7dd, #452a20);
   /* 强调色文字与填充按钮底色分开，便于单独保证可读性。 */
-  --accent-text: #c2512f;
-  --accent-gradient: linear-gradient(180deg, #e46a4c 0%, #d65a3e 100%);
+  --accent-text: light-dark(#c2512f, #f59b80);
+  --accent-gradient: linear-gradient(180deg, light-dark(#e46a4c, #ec7656) 0%, light-dark(#d65a3e, #db6244) 100%);
   --blue: var(--accent);
   --blue-strong: var(--accent-strong);
   --blue-pressed: var(--accent-pressed);
   --blue-soft: var(--accent-soft);
 
   /* —— 语义状态 —— */
-  --green: #31a45b;
-  --green-soft: #edf8f0;
-  --red: #e54043;
-  --amber: #bc7b13;
+  --green: light-dark(#31a45b, #4fc27a);
+  --green-soft: light-dark(#edf8f0, #1b3124);
+  --red: light-dark(#e54043, #f26466);
+  --amber: light-dark(#bc7b13, #e0a540);
 
   /* —— 文字（由深到浅） —— */
-  --ink: #1c1b19;
-  --ink-soft: #3a3733;
-  --ink-muted: #6e6862;
-  --muted: #6e6862;
-  --ink-faint: #9a948c;
+  --ink: light-dark(#1c1b19, #f3eee8);
+  --ink-soft: light-dark(#3a3733, #d9d2ca);
+  --ink-muted: light-dark(#6e6862, #a59c93);
+  --muted: light-dark(#6e6862, #a59c93);
+  --ink-faint: light-dark(#9a948c, #78706a);
 
-  /* —— 表面与分隔 —— */
-  --surface: #ffffff;
-  --surface-raised: #fdfcfa;
-  --surface-hover: #f5f3ef;
-  --surface-sunken: #f6f4f0;
-  --sidebar: #f6f4f0;
-  --line: #e8e4de;
-  --line-soft: #efebe6;
-  --border-strong: #d9d3cb;
+  /* —— 表面与分隔 —— 深色下越抬升越亮：卡片 > 页面 > 侧栏/凹陷 */
+  --surface: light-dark(#ffffff, #23201d);
+  --surface-raised: light-dark(#fdfcfa, #1c1a18);
+  --surface-hover: light-dark(#f5f3ef, #2c2825);
+  --surface-sunken: light-dark(#f6f4f0, #171513);
+  --sidebar: light-dark(#f6f4f0, #181614);
+  --line: light-dark(#e8e4de, #36312d);
+  --line-soft: light-dark(#efebe6, #2b2724);
+  --border-strong: light-dark(#d9d3cb, #4a433d);
 
-  /* —— 阴影：「细环 + 柔影」，靠层级而不是色块分区 —— */
-  --ring: 0 0 0 1px rgba(45, 33, 22, .07);
-  --shadow-xs: 0 1px 2px rgba(45, 33, 22, .05);
-  --shadow-sm: 0 1px 2px rgba(45, 33, 22, .04), 0 4px 12px -4px rgba(45, 33, 22, .08);
-  --shadow-md: 0 2px 6px rgba(45, 33, 22, .04), 0 14px 32px -10px rgba(45, 33, 22, .16);
-  --shadow-lg: 0 4px 12px rgba(45, 33, 22, .05), 0 28px 64px -16px rgba(45, 33, 22, .24);
+  /* —— 阴影：「细环 + 柔影」，靠层级而不是色块分区；深色下阴影更重、细环改为亮边 —— */
+  --ring: 0 0 0 1px light-dark(rgba(45, 33, 22, .07), rgba(255, 255, 255, .07));
+  --shadow-xs: 0 1px 2px light-dark(rgba(45, 33, 22, .05), rgba(0, 0, 0, .3));
+  --shadow-sm: 0 1px 2px light-dark(rgba(45, 33, 22, .04), rgba(0, 0, 0, .28)), 0 4px 12px -4px light-dark(rgba(45, 33, 22, .08), rgba(0, 0, 0, .4));
+  --shadow-md: 0 2px 6px light-dark(rgba(45, 33, 22, .04), rgba(0, 0, 0, .3)), 0 14px 32px -10px light-dark(rgba(45, 33, 22, .16), rgba(0, 0, 0, .55));
+  --shadow-lg: 0 4px 12px light-dark(rgba(45, 33, 22, .05), rgba(0, 0, 0, .35)), 0 28px 64px -16px light-dark(rgba(45, 33, 22, .24), rgba(0, 0, 0, .65));
   --shadow-card: var(--ring), var(--shadow-xs);
   --shadow-pop: var(--ring), var(--shadow-md);
   --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
@@ -71,8 +87,7 @@
   --panel-width: clamp(340px, 25vw, 380px);
 
   /* —— 动效 ——
-     emphasized 承担空间位移（面板/对话框减速进场）；spring 带轻微过冲，只用于小元素的形态反馈。
-     --spring-* 由真实阻尼弹簧采样生成（scripts/generate-spring-easings.mjs），配合对应时长使用。 */
+     emphasized 承担空间位移（面板/对话框减速进场）；spring 带轻微过冲，只用于小元素的形态反馈。 */
   --motion-fast: 160ms;
   --motion-content: 220ms;
   --motion-view: 180ms;

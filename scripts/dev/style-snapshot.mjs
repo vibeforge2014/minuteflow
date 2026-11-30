@@ -9,7 +9,7 @@
  * 配合 style-diff.mjs 比较两次快照：样式重构（合并样式层、令牌化）应当做到
  * 计算样式零差异；有意的视觉改动则会精确列出受影响的元素与属性。
  *
- * 用法：node scripts/dev/style-snapshot.mjs <label> [--port 9333] [--scheme light|dark]
+ * 用法：node scripts/dev/style-snapshot.mjs <label> [--port 9333] [--scheme light|dark] [--appearance light|dark|system]
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -25,6 +25,8 @@ const arg = (name, fallback) => {
 };
 const port = arg("port", "9333");
 const scheme = arg("scheme", "light");
+/** 应用外观：light | dark | system（写到 <html data-appearance>）。 */
+const appearance = arg("appearance", "light");
 const outDir = path.resolve("artifacts", "style-snapshots", label);
 mkdirSync(outDir, { recursive: true });
 
@@ -166,6 +168,7 @@ const STATES = [
   { name: "narrow-review", viewport: [900, 760], steps: [setSearch(""), click("button.meeting-row", 0)] }
 ];
 
+await evaluate(`(() => { const previous = document.documentElement.dataset.appearance; window.__snapshotAppearance = previous; document.documentElement.dataset.appearance = ${JSON.stringify(appearance)}; return true; })()`);
 const summary = [];
 await setViewport(1440, 900);
 for (const state of STATES) {
@@ -179,8 +182,8 @@ for (const state of STATES) {
   }
   await sleep(500);
   await evaluate(FREEZE);
-  // 焦点环取决于上一步点了什么：统一失焦，只比较静止外观。
-  await evaluate(`(() => { document.activeElement?.blur?.(); return true; })()`);
+  // 焦点与滚动位置都取决于上一步：统一失焦并滚回顶部，只比较静止外观。
+  await evaluate(`(() => { document.activeElement?.blur?.(); document.querySelectorAll("*").forEach((node) => { if (node.scrollTop) node.scrollTop = 0; }); return true; })()`);
   await sleep(120);
   const toastText = await evaluate(`[...document.querySelectorAll(".toast")].map((node) => node.innerText.trim()).join(" | ")`);
   if (toastText) notes.push(`toast: ${toastText}`);
@@ -202,7 +205,7 @@ await evaluate(click("button.meeting-row", 0));
 await sleep(300);
 await send("Emulation.clearDeviceMetricsOverride");
 await send("Emulation.setEmulatedMedia", { features: [] });
-await evaluate(`document.getElementById("__snapshot_freeze")?.remove(); true`);
+await evaluate(`(() => { document.getElementById("__snapshot_freeze")?.remove(); if (window.__snapshotAppearance) document.documentElement.dataset.appearance = window.__snapshotAppearance; else delete document.documentElement.dataset.appearance; return true; })()`);
 console.log(summary.join("\n"));
 console.log(`→ ${outDir}`);
 socket.close();

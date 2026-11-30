@@ -47,7 +47,7 @@ import { managedFfmpegPath } from "./services/local-models.mjs";
 import { configureImportQueue, wakeImportQueue } from "./services/import-queue.mjs";
 import { recordingFiles, runtime } from "./app/state.mjs";
 import { notifyImportOutcome, pruneExpiredRecordings } from "./app/library.mjs";
-import { loadPreferences, persistPreferences } from "./app/preferences.mjs";
+import { applyAppearance, loadPreferences, persistPreferences } from "./app/preferences.mjs";
 import { createMainWindow, buildApplicationMenu, configurePermissions } from "./app/windows.mjs";
 import { UPDATE_PLATFORMS, runUpdateCheck } from "./app/update-flow.mjs";
 import { registerIpc } from "./ipc/index.mjs";
@@ -109,6 +109,8 @@ app.whenReady().then(async () => {
   normalizeExclusiveModelProfiles();
   // 读取一次偏好，把音频增强/静音跳过开关同步进主进程模块单例（首块录音前就绪）。
   const preferences = await loadPreferences();
+  // 创建窗口前同步外观，避免深色系统下先闪一帧浅色窗口底。
+  applyAppearance(preferences.appearance);
   // 出厂初始化最多一次。用户删除最后一个档案后，空列表是合法状态。
   if (process.platform === "darwin" && !preferences.appleSpeechBootstrapCompleted) {
     const sttCount = listModelProfiles().filter((profile) => profile.kind === "stt").length;

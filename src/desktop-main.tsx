@@ -15,8 +15,10 @@ import { App } from "./App";
 import { PermissionDragHelper } from "./components/PermissionDragHelper";
 import "./styles/tokens.css";
 import "./styles/app.css";
+import { restoreAppearance } from "./lib/appearance";
 
 document.documentElement.dataset.platform = api.system.platform;
+restoreAppearance();
 const requestedSurface = new URLSearchParams(window.location.search).get("surface");
 if (requestedSurface) document.documentElement.dataset.surface = requestedSurface;
 

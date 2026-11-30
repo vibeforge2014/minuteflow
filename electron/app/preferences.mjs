@@ -1,15 +1,30 @@
 /** 偏好设置：默认值、读取与串行落盘。 */
 import { SUMMARY_TEMPLATE_IDS } from "../../shared/summary-templates.mjs";
 import { HOTWORD_DOMAIN_IDS } from "../../shared/hotword-domains.mjs";
-import { app } from "electron";
+import { app, nativeTheme } from "electron";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setAudioQualityPreferences } from "../services/audio-quality.mjs";
+import { runtime } from "./state.mjs";
+
+const APPEARANCES = ["light", "dark", "system"];
+
+/**
+ * 外观同步到 Electron nativeTheme：原生菜单、对话框、macOS 标题栏与窗口底色跟随应用外观，
+ * 渲染层自身由 <html data-appearance> 切换。
+ * @param {"light"|"dark"|"system"} appearance
+ */
+export function applyAppearance(appearance) {
+  const mode = APPEARANCES.includes(appearance) ? appearance : "system";
+  nativeTheme.themeSource = mode;
+  runtime.mainWindow?.setBackgroundColor(nativeTheme.shouldUseDarkColors ? "#1c1a18" : "#fdfcfa");
+}
 
 /** 偏好设置默认值；字段集合需与 persistPreferences 的校验白名单保持一致。 */
 export const defaultPreferences = {
   summaryIntervalSeconds: 60,
   summaryCadenceVersion: 1,
+  appearance: "system",
   // 纪要模板：渲染层选项与主进程白名单共用 shared/summary-templates.mjs 的 id 集合。
   summaryTemplate: "general",
   defaultMode: "online",
@@ -77,6 +92,7 @@ export async function persistPreferences(preferences) {
   const validated = {
     summaryIntervalSeconds: Math.max(30, Number(preferences.summaryIntervalSeconds) || 60),
     summaryCadenceVersion: 1,
+    appearance: APPEARANCES.includes(preferences.appearance) ? preferences.appearance : "system",
     // 纪要模板必须原样落盘：漏掉这一项时 preferences:save 的回执会把渲染层的选择
     // 覆盖回默认值，用户看到的就是「选了又跳回去」。
     summaryTemplate: SUMMARY_TEMPLATE_IDS.includes(preferences.summaryTemplate)
@@ -129,5 +145,6 @@ export async function persistPreferences(preferences) {
   await rename(temporary, target);
   // 实时录音与导入队列都在主进程内，偏好一落盘就同步音频质量开关，下一次切块立即生效。
   setAudioQualityPreferences(validated);
+  applyAppearance(validated.appearance);
   return validated;
 }
