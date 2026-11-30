@@ -5,7 +5,7 @@
  */
 import { useEffect, useRef } from "react";
 import { api } from "../../lib/api";
-import type { SettingsTab } from "../../components/SettingsDialog";
+import type { SettingsTab } from "../../components/settings/profile-catalog";
 import type { Notify } from "./useToast";
 
 export function useUpdateNotices(notify: Notify, openSettings: (tab?: SettingsTab) => void, busy: boolean) {

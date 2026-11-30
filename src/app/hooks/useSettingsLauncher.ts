@@ -2,7 +2,7 @@
  * 设置对话框的打开意图：初始标签页、直达表单、是否引导模式，以及「从导入抽屉进入后回到抽屉」。
  */
 import { useCallback, useRef, useState } from "react";
-import type { SettingsFocus, SettingsTab } from "../../components/SettingsDialog";
+import type { SettingsFocus, SettingsTab } from "../../components/settings/profile-catalog";
 
 export function useSettingsLauncher() {
   const [settingsOpen, setSettingsOpen] = useState(false);
