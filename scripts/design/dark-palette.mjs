@@ -76,7 +76,11 @@ export function darkVariant(literal, role) {
   const parsed = parseColor(literal);
   if (!parsed) return null;
   const [r, g, b, alpha] = parsed;
-  // 纯白高光与透明白：多叠加在强调色/深色控件上，深色模式保持不变。
+  // 半透明白作为「毛玻璃表面」（导航条、次级按钮、胶囊）时换成暖调深色玻璃；
+  // 低透明度的白是叠在强调色上的高光，与白字一样保持不变。
+  if (r === 255 && g === 255 && b === 255 && alpha < 1 && alpha >= 0.5 && role === "surface") {
+    return format([38, 34, 31], alpha);
+  }
   if (r === 255 && g === 255 && b === 255 && (alpha < 1 || role === "ink")) return null;
   const [L, C, H] = rgbToOklch([r, g, b]);
 

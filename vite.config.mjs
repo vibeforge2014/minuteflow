@@ -18,7 +18,7 @@ export default defineConfig({
   build: {
     outDir: "dist/client",
     // 官网（index.html）与桌面工作台（desktop.html）各自独立入口：官网专属的
-    // MarketingSite / marketing.css 不会再混进桌面入口的静态依赖图。
+    // MarketingSite / site/site.css 不会再混进桌面入口的静态依赖图。
     rollupOptions: {
       input: {
         main: fileURLToPath(new URL("./index.html", import.meta.url)),

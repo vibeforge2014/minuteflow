@@ -11,6 +11,10 @@ import productWorkspace from "../assets/product-workspace.webp";
 import productMinutes from "../assets/product-minutes.webp";
 import productTranscript from "../assets/product-transcript.webp";
 import productVisualSummary from "../assets/product-visual-summary.webp";
+import productWorkspaceDark from "../assets/product-workspace-dark.webp";
+import productMinutesDark from "../assets/product-minutes-dark.webp";
+import productTranscriptDark from "../assets/product-transcript-dark.webp";
+import productVisualSummaryDark from "../assets/product-visual-summary-dark.webp";
 import { PolicyRoute } from "./routing";
 
 /** 实机截图展示的四个核心视图：实时双栏 / 正式纪要 / 校对与声纹 / 视觉纪要。 */
@@ -26,6 +30,8 @@ export const showcaseViews: {
   description: string;
   points: string[];
   image: string;
+  /** 深色系统外观下展示的同场景截图。 */
+  imageDark: string;
   alt: string;
 }[] = [
   {
@@ -37,6 +43,7 @@ export const showcaseViews: {
     description: "麦克风与系统音频双轨采集，左右双栏独立滚动：左侧逐句实时转写，右侧约每分钟滚动总结，并可随时针对当前会议发起 AI 问答。",
     points: ["8 秒音频块持续落盘 · 异常不丢块", "导入音频同样边转写边出滚动纪要", "悬浮录音栏与一键展开个人笔记"],
     image: productWorkspace,
+    imageDark: productWorkspaceDark,
     alt: "MinuteFlow 双栏实时工作区：左侧实时转写与悬浮录音工具栏，右侧实时总结与 AI 问答输入框"
   },
   {
@@ -48,6 +55,7 @@ export const showcaseViews: {
     description: "自动识别复盘、评审、访谈等会议类型；长会议按语义全量分章提取，高精度模式独立核验数字与责任人，点击时间戳直达原声。",
     points: ["100% 语义分章提取 · 覆盖整场讨论", "独立事实核验 · 自动标注「已核验」", "单章节局部重生成 · 锁定人工编辑"],
     image: productMinutes,
+    imageDark: productMinutesDark,
     alt: "MinuteFlow 正式 AI 纪要视图：会议概览、已核验关键结论、结构化对比表与右侧 AI 问答"
   },
   {
@@ -59,6 +67,7 @@ export const showcaseViews: {
     description: "内置 5 大行业领域热词库与自定义同音别名，受控 AI 校对严守数值与否定护栏并保留原稿；本地声纹分离并行运行，跨会记忆说话人。",
     points: ["软件 / AI / 金融 / 医疗 / 法律领域热词", "自定义同音别名 · 保留原稿一键撤销", "本地声纹簿 + 单段局部重识别"],
     image: productTranscript,
+    imageDark: productTranscriptDark,
     alt: "MinuteFlow 智能转写阅读视图：折叠纪要概览、AI 校对工具栏、已校对标记与发言人段落"
   },
   {
@@ -70,6 +79,7 @@ export const showcaseViews: {
     description: "把结构化会议结论自动编排为高可读性的原生视觉纪要，含对比表、状态卡片与重点定调；需要归档或二次编辑时，支持全格式开放导出。",
     points: ["对比表、状态卡与定调高亮自动排版", "支持 Markdown / PDF / DOCX 导出", "支持 SRT / VTT / JSON / ZIP 完整备份"],
     image: productVisualSummary,
+    imageDark: productVisualSummaryDark,
     alt: "MinuteFlow 原生视觉纪要海报视图：顶部摘要横幅、方案与风险对比表、系统对接卡片"
   }
 ];

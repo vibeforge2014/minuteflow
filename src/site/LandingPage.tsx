@@ -18,6 +18,8 @@ import {
   WindowsLogo
 } from "@phosphor-icons/react";
 import productWorkspace from "../assets/product-workspace.webp";
+import productWorkspaceDark from "../assets/product-workspace-dark.webp";
+import { ProductShot } from "./ProductShot";
 import { siteHref, desktopDownloadHref } from "./routing";
 import { ShowcaseId, showcaseViews, capabilityCards } from "./content";
 
@@ -87,12 +89,11 @@ export function LandingPage() {
               <span>产品团队周会 · 双栏实时工作区</span>
               <span className="window-live"><i /> LIVE</span>
             </div>
-            <img
-              src={productWorkspace}
+            <ProductShot
+              light={productWorkspace}
+              dark={productWorkspaceDark}
               alt="MinuteFlow 桌面端双栏实时会议工作区：左侧实时转写与悬浮录音栏，右侧实时总结与 AI 问答"
-              width={1440}
-              height={900}
-              fetchPriority="high"
+              priority
             />
           </div>
           <div className="floating-note floating-note--summary">
@@ -180,13 +181,7 @@ export function LandingPage() {
                       <span>{item.windowTitle}</span>
                       <span className="showcase-frame__tag">{item.badge}</span>
                     </div>
-                    <img
-                      src={item.image}
-                      alt={item.alt}
-                      width={1440}
-                      height={900}
-                      loading="lazy"
-                    />
+                    <ProductShot light={item.image} dark={item.imageDark} alt={item.alt} />
                   </div>
                 </div>
               </div>

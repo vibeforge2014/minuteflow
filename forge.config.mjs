@@ -109,7 +109,7 @@ export default {
       // recursively embedded when a release is built from a reused checkout.
       /^\/(?:ios|release|artifacts|\.build)(?:\/|$)/,
       // 桌面工作台只加载 dist/client/desktop.html；官网入口及其专属 chunk
-      // （MarketingSite / marketing.css）不再随安装包分发。
+      // （MarketingSite / site/site.css）不再随安装包分发。
       ...siteOnlyAssets
     ],
     appBundleId: "com.meetingassistant.desktop",
