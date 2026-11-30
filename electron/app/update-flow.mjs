@@ -6,7 +6,7 @@ import {
   downloadMacUpdate,
   macDownloadedUpdateVersion
 } from "../services/auto-update.mjs";
-import { runtime } from "../app/state.mjs";
+import { runtime } from "./state.mjs";
 
 /** 提供官网更新检测的桌面平台（macOS DMG / Windows squirrel 安装器）。 */
 export const UPDATE_PLATFORMS = new Set(["darwin", "win32"]);

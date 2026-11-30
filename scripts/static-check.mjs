@@ -14,7 +14,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (relative) => readFileSync(path.join(root, relative), "utf8");
@@ -63,6 +63,17 @@ for (const match of mainSource.matchAll(/ipcMain\.on(?:ce)?\(\s*([A-Za-z_$][\w$]
   if (declaration) listenedInMain.add(declaration[1]);
 }
 const pushedToRenderer = collect(mainSource, /\.send\(\s*["']([\w:.-]+:[\w:.-]+)["']/g);
+
+// 契约对账：preload 暴露的 invoke 通道必须在 shared/ipc-contract.mjs 声明，契约里也不能有孤儿通道。
+const { IPC_CHANNELS } = await import(pathToFileURL(path.join(root, "shared", "ipc-contract.mjs")).href);
+const contracted = new Set(IPC_CHANNELS);
+for (const channel of invoked) {
+  if (!contracted.has(channel)) failures.push(`preload invoke("${channel}") 未在 IPC 契约中声明`);
+}
+for (const channel of contracted) {
+  if (!invoked.has(channel)) failures.push(`IPC 契约声明了 "${channel}"，但 preload 未暴露`);
+  if (!handled.has(channel)) failures.push(`IPC 契约声明了 "${channel}"，但主进程没有 handler`);
+}
 
 for (const channel of invoked) {
   if (!handled.has(channel)) failures.push(`preload invoke("${channel}") 在主进程没有对应 handler`);

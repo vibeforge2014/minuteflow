@@ -7,8 +7,8 @@ import {
   listMeetingAudioAssets,
   listMeetingAudioPaths
 } from "../database.mjs";
-import { lastImportStatus, runtime } from "../app/state.mjs";
-import { loadPreferences } from "../app/preferences.mjs";
+import { lastImportStatus, runtime } from "./state.mjs";
+import { loadPreferences } from "./preferences.mjs";
 
 /**
  * 后台导入结束提醒：窗口未聚焦时才发系统通知（聚焦时渲染层已有 Toast）。

@@ -2,9 +2,9 @@
 import { app, BrowserWindow, desktopCapturer, Menu, screen, session, shell } from "electron";
 import path from "node:path";
 import { isTrustedPermissionRequest } from "../services/permissions.mjs";
-import { currentDirectory, trustedRendererFileUrl } from "../app/paths.mjs";
-import { isTrustedRenderer } from "../app/guards.mjs";
-import { runtime } from "../app/state.mjs";
+import { currentDirectory, trustedRendererFileUrl } from "./paths.mjs";
+import { isTrustedRenderer } from "./guards.mjs";
+import { runtime } from "./state.mjs";
 
 /**
  * 创建主窗口并加载渲染层（dev server 或打包产物 dist/client/index.html）。
