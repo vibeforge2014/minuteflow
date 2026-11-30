@@ -32,6 +32,9 @@ struct RecorderBar: View {
   @State private var errorMessage: String?
   /// 是否正在停止并固化本地录音（防重复点击）。
   @State private var isFinishing = false
+  /// 待机 ⇄ 录音的形变命名空间：麦克风图标变成红点、「开始录音」胶囊变成停止控件，
+  /// 让用户看到的是同一个控件换了状态，而不是两套界面切换。
+  @Namespace private var morph
 
   // MARK: - 视图内容
 
@@ -43,6 +46,7 @@ struct RecorderBar: View {
           .fill(.red)
           .frame(width: 9, height: 9)
           .shadow(color: .red.opacity(0.4), radius: 4)
+          .matchedGeometryEffect(id: "indicator", in: morph)
         Text(MeetingFormatters.timestamp(TimeInterval(recorder.elapsedSeconds)))
           .font(.headline.monospacedDigit())
           .contentTransition(.numericText())
@@ -50,6 +54,7 @@ struct RecorderBar: View {
         Image(systemName: "mic.circle.fill")
           .font(.title2)
           .foregroundStyle(MeetingTheme.primary)
+          .matchedGeometryEffect(id: "indicator", in: morph)
         Text("准备录音")
           .font(.subheadline.weight(.semibold))
       }
@@ -79,6 +84,7 @@ struct RecorderBar: View {
             recorder.isPaused ? "继续" : "暂停",
             systemImage: recorder.isPaused ? "play.fill" : "pause.fill"
           )
+          .contentTransition(.symbolEffect(.replace))
         }
         .buttonStyle(.borderless)
 
@@ -94,6 +100,7 @@ struct RecorderBar: View {
         .buttonStyle(.bordered)
         .tint(.red)
         .disabled(isFinishing)
+        .matchedGeometryEffect(id: "primary-control", in: morph)
         .accessibilityIdentifier("stop-recording-button")
       } else {
         // 开始录音是核心动作：深珊瑚大胶囊 + 加粗字重，在工具条里一眼可辨。
@@ -110,6 +117,7 @@ struct RecorderBar: View {
         .controlSize(.large)
         .tint(MeetingTheme.primaryStrong)
         .disabled(recorder.isRecording)
+        .matchedGeometryEffect(id: "primary-control", in: morph)
         .accessibilityIdentifier("start-recording-button")
       }
     }
@@ -126,6 +134,10 @@ struct RecorderBar: View {
       }
     }
     .shadow(color: .black.opacity(0.1), radius: 14, y: 5)
+    // 开始/停止录音：同一控件以弹簧形变（减弱动态效果时退化为淡入淡出），并给一次轻触觉反馈。
+    .animation(reduceMotion ? .easeInOut(duration: 0.15) : ContentMotion.morph, value: isCurrentSession)
+    .animation(ContentMotion.quick, value: recorder.isPaused)
+    .sensoryFeedback(.impact(weight: .light), trigger: isCurrentSession)
     // 录音错误提示；权限被拒时提供「打开系统设置」直达，而不是只留文字死胡同。
     .alert(
       "录音错误",
