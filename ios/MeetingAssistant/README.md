@@ -43,6 +43,20 @@ xcodebuild test \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
 ```
 
+## 设计令牌与动效
+
+颜色与弹簧参数不在 Swift 里手写：`Views/DesignSystem/DesignTokens.generated.swift` 与
+`AccentColor` / `LaunchBackground` 资产颜色由桌面端 `src/styles/tokens.css` 生成，
+桌面、官网与 iOS 共用同一套暖色色板（含深色模式）和弹簧（response / dampingFraction）。
+
+```bash
+node scripts/design/generate-ios-tokens.mjs          # 修改 tokens.css 后重新生成
+node scripts/design/generate-ios-tokens.mjs --check  # 检查两端是否一致（npm test 也会检查）
+```
+
+视图按功能分目录：`DesignSystem`、`Settings`、`Sheets`、`Onboarding`、`Transcript`、`Summary`。
+新增文件后运行 `xcodegen generate` 更新工程。
+
 ## 平台限制
 
 - iOS 版本录制麦克风输入，不捕获其他 App 的受保护系统音频。
