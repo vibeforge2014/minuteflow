@@ -12,7 +12,8 @@ import { createRoot, type Root as ReactRoot } from "react-dom/client";
 import { api, isElectronRuntime } from "./lib/api";
 import { MarketingSite } from "./MarketingSite";
 import { PermissionDragHelper } from "./components/PermissionDragHelper";
-import "./styles.css";
+import "./styles/tokens.css";
+import "./styles/app.css";
 import "./marketing.css";
 
 // 桌面工作台体量较大，用 React.lazy 拆成独立 chunk，首屏（官网）不加载它。

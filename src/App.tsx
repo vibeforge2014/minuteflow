@@ -52,11 +52,6 @@ import type { CreateMeetingInput, Meeting, ModelProfile, SystemPermissionStatus 
 import { buildRecordingReadiness, deriveWorkspaceStage, isImportedMeeting, isLocalTranscriptionTransport, shouldAutoOpenRightPanel, shouldUseTranscriptionWorkspace, type WorkspaceStage } from "./lib/workspace";
 import { describeImportProcessing, isActiveImportJob, selectMeetingImportJob, shouldRollImportSummary } from "./lib/import-status";
 import { finishPermissionSetup, shouldOpenPermissionSetup } from "./lib/permissions";
-// 工作台主题覆盖层放在 App 内：开发态 Electron 走 main.tsx + lazy App、生产态走
-// desktop-main.tsx，两者都会加载它；官网只渲染 MarketingSite、不加载 App，因此零影响。
-import "./styles-professional.css";
-// Warm Studio 视觉刷新层：只调整表面、强调色用量与组件形态，删除此行即可回滚。
-import "./styles-refresh.css";
 
 export function App() {
   const forceMacPermissionPreview = import.meta.env.DEV

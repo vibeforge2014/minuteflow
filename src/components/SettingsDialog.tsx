@@ -36,7 +36,6 @@ import {
   type SettingsServiceChoice,
   type SettingsServiceItem
 } from "./settings/SettingsServices";
-import "./settings/settings.css";
 import { api, isElectronRuntime } from "../lib/api";
 import {
   hasSettingsDraftChanges,
