@@ -1,0 +1,97 @@
+/**
+ * 交互动效原语：让界面变化表达「空间」与「同一对象的形变」，而不是凭空切换。
+ *
+ * 1. withViewTransition —— 离散的视图切换（换会议、切标签页）。基于 View Transitions API：
+ *    浏览器先截取旧画面，再同步提交 React 更新，最后按 CSS 里的方向类型播放进出场。
+ *    方向由调用方给出（列表往下 → 新内容从下方进入），保持空间关系一致。
+ * 2. rememberMorphOrigin / morphFromOrigin —— 跨组件的形态延续（「开始录音」按钮 → 录音条）。
+ *    发起方记录自己的屏幕位置与圆角，接收方挂载时以 clip-path 从这个形状展开到完整尺寸。
+ *    clip-path 不缩放内容，文字与图标不会被拉伸，观感接近 Dynamic Island 的展开。
+ *
+ * 一律尊重「减弱动态效果」：系统开启后直接提交更新、不播放形变。
+ */
+import { flushSync } from "react-dom";
+
+type ViewTransitionDocument = Document & {
+  startViewTransition?: (
+    options: (() => void) | { update: () => void; types?: string[] }
+  ) => { finished: Promise<void> };
+};
+
+export function prefersReducedMotion() {
+  return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+}
+
+/** 读取 tokens.css 中由真实弹簧生成的缓动与时长。 */
+export function springToken(name: "snappy" | "smooth" | "bouncy" | "morph") {
+  const style = getComputedStyle(document.documentElement);
+  const easing = style.getPropertyValue(`--spring-${name}`).trim() || "cubic-bezier(0.2, 0, 0, 1)";
+  const duration = parseFloat(style.getPropertyValue(`--spring-${name}-duration`)) || 420;
+  return { easing, duration };
+}
+
+/**
+ * 在视图切换中提交一次 React 更新。types 会成为 :active-view-transition-type() 的匹配值，
+ * CSS 据此决定哪些区域参与以及往哪个方向移动。
+ */
+export function withViewTransition(update: () => void, types: string[] = []) {
+  const doc = document as ViewTransitionDocument;
+  if (!doc.startViewTransition || prefersReducedMotion() || document.visibilityState === "hidden") {
+    update();
+    return;
+  }
+  try {
+    doc.startViewTransition({ update: () => flushSync(update), types });
+  } catch {
+    // 不支持 types 的旧实现：退化为无方向的视图切换。
+    doc.startViewTransition(() => flushSync(update));
+  }
+}
+
+type MorphOrigin = { rect: DOMRect; radius: number; at: number };
+const origins = new Map<string, MorphOrigin>();
+
+/** 发起方：记录形变起点（屏幕坐标与圆角）。 */
+export function rememberMorphOrigin(key: string, element: Element | null) {
+  if (!element) return;
+  const radius = parseFloat(getComputedStyle(element).borderTopLeftRadius) || 0;
+  origins.set(key, { rect: element.getBoundingClientRect(), radius, at: performance.now() });
+}
+
+/** 接收方：取出并消费起点；超过 maxAgeMs 视为过期（期间可能经历了权限弹窗等打断）。 */
+export function takeMorphOrigin(key: string, maxAgeMs = 4000) {
+  const origin = origins.get(key);
+  origins.delete(key);
+  if (!origin || performance.now() - origin.at > maxAgeMs) return null;
+  return origin;
+}
+
+/**
+ * 让 element 从 origin 的形状展开到自身完整尺寸。
+ * 外形用 clip-path 插值（含圆角），内容稍后淡入，避免展开初期挤在小形状里。
+ */
+export function morphFromOrigin(element: HTMLElement, origin: MorphOrigin) {
+  if (prefersReducedMotion() || typeof element.animate !== "function") return;
+  const target = element.getBoundingClientRect();
+  if (!target.width || !target.height) return;
+  const top = Math.max(0, origin.rect.top - target.top);
+  const left = Math.max(0, origin.rect.left - target.left);
+  const right = Math.max(0, target.right - origin.rect.right);
+  const bottom = Math.max(0, target.bottom - origin.rect.bottom);
+  const finalRadius = getComputedStyle(element).borderTopLeftRadius || "0px";
+  const { easing, duration } = springToken("morph");
+  element.animate(
+    [
+      { clipPath: `inset(${top}px ${right}px ${bottom}px ${left}px round ${origin.radius}px)` },
+      { clipPath: `inset(0px 0px 0px 0px round ${finalRadius})` }
+    ],
+    { duration, easing }
+  );
+  const content = [...element.children] as HTMLElement[];
+  for (const child of content) {
+    child.animate(
+      [{ opacity: 0, transform: "scale(0.96)" }, { opacity: 1, transform: "none" }],
+      { duration: duration * 0.6, delay: duration * 0.12, easing: springToken("smooth").easing, fill: "backwards" }
+    );
+  }
+}

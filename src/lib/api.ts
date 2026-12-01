@@ -24,6 +24,7 @@ const voiceprintsKey = "meeting-assistant-demo-voiceprints-v1";
 const importListeners = new Set<(job: ImportJob) => void>();
 const defaultPreferences: MeetingPreferences = {
   summaryIntervalSeconds: 60,
+  appearance: "system",
   summaryCadenceVersion: 1,
   defaultMode: "online",
   glossary: [],

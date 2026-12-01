@@ -1,5 +1,5 @@
 import { ArrowClockwise, GearSix, ShieldCheck, Sparkle, Waveform } from "@phosphor-icons/react";
-import type { SettingsTab } from "../SettingsDialog";
+import type { SettingsTab } from "./profile-catalog";
 
 export const SETTINGS_PAGES = [
   { id: "general", title: "通用设置", description: "会议偏好、常用术语与应用授权。", icon: GearSix },

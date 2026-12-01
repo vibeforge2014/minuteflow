@@ -1,0 +1,114 @@
+/**
+ * MinuteFlow 设计令牌（Warm Studio）
+ *
+ * 唯一的令牌来源：颜色、文字、圆角、阴影、动效。组件样式只引用这里的语义变量，
+ * 不直接写色值。
+ *
+ * 外观（浅色 / 深色 / 跟随系统）只由根元素的 color-scheme 决定：
+ *   <html data-appearance="light|dark|system">
+ * 每个颜色令牌写成 light-dark(浅色值, 深色值)，浏览器按 color-scheme 取值，
+ * 原生滚动条、表单控件与选区也随之切换。组件里残留的字面色值同样由
+ * scripts/design/apply-dark-palette.mjs 包成 light-dark()，深色值在 OKLCH 中按用途推导。
+ *
+ * 强调色（TuneSync 珊瑚橙 #E76F51）只留给「唯一主操作 / 当前选中 / 焦点」；
+ * 蓝色变量 --blue-* 是历史别名，统一指向强调色，只有发言人身份等语义类别才另用色。
+ */
+:root {
+  color-scheme: light;
+}
+:root[data-appearance="dark"] {
+  color-scheme: dark;
+}
+:root[data-appearance="system"] {
+  color-scheme: light dark;
+}
+
+:root {
+  /* —— 强调色 —— 深色下略提亮，保证在深底上的对比与温度 */
+  --accent: light-dark(#e76f51, #ef7f61);
+  --accent-strong: light-dark(#cf5a3d, #e2694b);
+  --accent-pressed: light-dark(#b84b31, #c9583c);
+  --accent-soft: light-dark(#fdf2ec, #35231d);
+  --accent-tint: light-dark(#fbe7dd, #452a20);
+  /* 强调色文字与填充按钮底色分开，便于单独保证可读性。 */
+  --accent-text: light-dark(#c2512f, #f59b80);
+  --accent-gradient: linear-gradient(180deg, light-dark(#e46a4c, #ec7656) 0%, light-dark(#d65a3e, #db6244) 100%);
+  --blue: var(--accent);
+  --blue-strong: var(--accent-strong);
+  --blue-pressed: var(--accent-pressed);
+  --blue-soft: var(--accent-soft);
+
+  /* —— 语义状态 —— */
+  --green: light-dark(#31a45b, #4fc27a);
+  --green-soft: light-dark(#edf8f0, #1b3124);
+  --red: light-dark(#e54043, #f26466);
+  --amber: light-dark(#bc7b13, #e0a540);
+
+  /* —— 文字（由深到浅） —— */
+  --ink: light-dark(#1c1b19, #f3eee8);
+  --ink-soft: light-dark(#3a3733, #d9d2ca);
+  --ink-muted: light-dark(#6e6862, #a59c93);
+  --muted: light-dark(#6e6862, #a59c93);
+  --ink-faint: light-dark(#9a948c, #78706a);
+
+  /* —— 表面与分隔 —— 深色下越抬升越亮：卡片 > 页面 > 侧栏/凹陷 */
+  --surface: light-dark(#ffffff, #23201d);
+  --surface-raised: light-dark(#fdfcfa, #1c1a18);
+  --surface-hover: light-dark(#f5f3ef, #2c2825);
+  --surface-sunken: light-dark(#f6f4f0, #171513);
+  --sidebar: light-dark(#f6f4f0, #181614);
+  --line: light-dark(#e8e4de, #36312d);
+  --line-soft: light-dark(#efebe6, #2b2724);
+  --border-strong: light-dark(#d9d3cb, #4a433d);
+
+  /* —— 阴影：「细环 + 柔影」，靠层级而不是色块分区；深色下阴影更重、细环改为亮边 —— */
+  --ring: 0 0 0 1px light-dark(rgba(45, 33, 22, .07), rgba(255, 255, 255, .07));
+  --shadow-xs: 0 1px 2px light-dark(rgba(45, 33, 22, .05), rgba(0, 0, 0, .3));
+  --shadow-sm: 0 1px 2px light-dark(rgba(45, 33, 22, .04), rgba(0, 0, 0, .28)), 0 4px 12px -4px light-dark(rgba(45, 33, 22, .08), rgba(0, 0, 0, .4));
+  --shadow-md: 0 2px 6px light-dark(rgba(45, 33, 22, .04), rgba(0, 0, 0, .3)), 0 14px 32px -10px light-dark(rgba(45, 33, 22, .16), rgba(0, 0, 0, .55));
+  --shadow-lg: 0 4px 12px light-dark(rgba(45, 33, 22, .05), rgba(0, 0, 0, .35)), 0 28px 64px -16px light-dark(rgba(45, 33, 22, .24), rgba(0, 0, 0, .65));
+  --shadow-card: var(--ring), var(--shadow-xs);
+  --shadow-pop: var(--ring), var(--shadow-md);
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+
+  /* —— 圆角阶梯 —— */
+  --r-sm: 7px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --r-xl: 18px;
+
+  /* —— 小字三档：控件标签 / 跟随标签的数据 / 状态与约束（均满足 WCAG AA 4.5:1） —— */
+  --text-label: 12px;
+  --text-data: 11.5px;
+  --text-state: 11px;
+
+  /* —— 布局 —— */
+  --sidebar-width: 252px;
+  --panel-width: clamp(340px, 25vw, 380px);
+
+  /* —— 动效 ——
+     emphasized 承担空间位移（面板/对话框减速进场）；spring 带轻微过冲，只用于小元素的形态反馈。 */
+  --motion-fast: 160ms;
+  --motion-content: 220ms;
+  --motion-view: 180ms;
+  --motion-dialog: 320ms;
+  --motion-panel: 300ms;
+  --ease-out-ui: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out-ui: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-emphasized: cubic-bezier(0.2, 0, 0, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  /* —— 弹簧（generate-spring-easings.mjs 生成，勿手改） —— */
+  /* snappy: response 0.32s, dampingFraction 0.86 */
+  --spring-snappy: linear(0, 0.0101 1.6%, 0.0413 3.1%, 0.0773 4.7%, 0.1204 6.3%, 0.1684 7.8%, 0.2327 9.4%, 0.3917 14.1%, 0.4556 15.6%, 0.5512 18.8%, 0.5952 20.3%, 0.6464 21.9%, 0.719 25%, 0.7587 26.6%, 0.8135 29.7%, 0.8635 32.8%, 0.9295 39.1%, 0.9681 45.3%, 0.9971 56.3%, 1);
+  --spring-snappy-duration: 457ms;
+  /* smooth: response 0.42s, dampingFraction 1 */
+  --spring-smooth: linear(0, 0.012 1.6%, 0.0403 3.1%, 0.0801 4.7%, 0.1275 6.3%, 0.3971 14.1%, 0.4966 17.2%, 0.5847 20.3%, 0.6606 23.4%, 0.7249 26.6%, 0.7784 29.7%, 0.8224 32.8%, 0.8737 37.5%, 0.9208 43.8%, 0.9614 53.1%, 1);
+  --spring-smooth-duration: 642ms;
+  /* bouncy: response 0.38s, dampingFraction 0.68 */
+  --spring-bouncy: linear(0, 0.015 1.6%, 0.0513 3.1%, 0.1038 4.7%, 0.1678 6.3%, 0.2394 7.8%, 0.469 12.5%, 0.531 14.1%, 0.602 15.6%, 0.6683 17.2%, 0.7293 18.8%, 0.7845 20.3%, 0.8337 21.9%, 0.877 23.4%, 0.9145 25%, 0.9465 26.6%, 0.9732 28.1%, 0.9951 29.7%, 1.0263 32.8%, 1.0437 35.9%, 1.0515 40.6%, 0.9976 78.1%, 1);
+  --spring-bouncy-duration: 635ms;
+  /* morph: response 0.5s, dampingFraction 0.78 */
+  --spring-morph: linear(0, 0.0087 1.6%, 0.0349 3.1%, 0.0681 4.7%, 0.1634 7.8%, 0.2229 9.4%, 0.2761 10.9%, 0.3394 12.5%, 0.3934 14.1%, 0.4552 15.6%, 0.5064 17.2%, 0.5635 18.8%, 0.6098 20.3%, 0.6604 21.9%, 0.744 25%, 0.8416 29.7%, 0.8925 32.8%, 0.9321 35.9%, 0.962 39.1%, 0.9837 42.2%, 1.0087 48.4%, 1);
+  --spring-morph-duration: 692ms;
+}

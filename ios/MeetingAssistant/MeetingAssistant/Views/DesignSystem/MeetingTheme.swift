@@ -16,26 +16,26 @@ import UIKit
 enum MeetingTheme {
   /// 主色：TuneSync 风格暖珊瑚橙（#E76F51 一线），用于主按钮、tint 与强调。
   // TuneSync-inspired palette: warm coral actions on quiet, system-native surfaces.
-  static let primary = Color(red: 0.906, green: 0.435, blue: 0.318)
-  /// 填充动作色：更深的可访问珊瑚（与桌面端 --accent-strong #C65138 对齐），
-  /// 白字对比达标，用于「开始录音」这类核心填充按钮。
-  static let primaryStrong = Color(red: 0.776, green: 0.318, blue: 0.220)
-  /// 主色 12% 透明度的柔和底色（选中态/软卡片）。
-  static let primarySoft = primary.opacity(0.12)
-  /// 页面画布底色（systemGroupedBackground）。
-  static let canvas = Color(uiColor: .systemGroupedBackground)
-  /// 卡片表面色（secondarySystemGroupedBackground）。
-  static let surface = Color(uiColor: .secondarySystemGroupedBackground)
-  /// 更高一层的表面色（tertiarySystemGroupedBackground）。
-  static let surfaceRaised = Color(uiColor: .tertiarySystemGroupedBackground)
+  // 色值全部来自与桌面端共用的 DesignTokens（浅色/深色成对），这里只做语义映射。
+  static let primary = DesignTokens.accent
+  /// 填充动作色：更深的可访问珊瑚（桌面端 --accent-strong），白字对比达标，用于「开始录音」等核心填充按钮。
+  static let primaryStrong = DesignTokens.accentStrong
+  /// 柔和底色（选中态/软卡片）。
+  static let primarySoft = DesignTokens.accentSoft
+  /// 页面画布底色：暖调凹陷面（浅色 #F6F4F0 / 深色 #171513）。
+  static let canvas = DesignTokens.surfaceSunken
+  /// 卡片表面色：浅色纯白、深色抬升一层的暖灰。
+  static let surface = DesignTokens.surface
+  /// 更高一层的表面色（悬停/嵌套卡片）。
+  static let surfaceRaised = DesignTokens.surfaceHover
   /// 侧栏背景色。
-  static let sidebar = Color(uiColor: .secondarySystemGroupedBackground)
-  /// 分隔线颜色（separator 18% 透明度；极简风只保留发丝级提示）。
-  static let divider = Color(uiColor: .separator).opacity(0.18)
-  /// 语义色：成功/录音中（绿色系）。
-  static let success = Color(red: 0.20, green: 0.58, blue: 0.36)
-  /// 语义色：警告/整理中（琥珀色系）。
-  static let warning = Color(red: 0.86, green: 0.49, blue: 0.14)
+  static let sidebar = DesignTokens.sidebar
+  /// 分隔线颜色（发丝级提示）。
+  static let divider = DesignTokens.line
+  /// 语义色：成功/录音中。
+  static let success = DesignTokens.green
+  /// 语义色：警告/整理中。
+  static let warning = DesignTokens.amber
   /// 语义色：信息（蓝色系）。
   static let info = Color(red: 0.25, green: 0.52, blue: 0.82)
   /// 说话人专属紫色（示例说话人“刘婷”）；蓝色仅用于说话人身份等语义。
@@ -123,5 +123,15 @@ struct StatusPill: View {
     case .processing: MeetingTheme.warning
     case .completed: MeetingTheme.primary
     }
+  }
+}
+
+extension View {
+  /// 列表 / 表单使用与文档页一致的暖调画布，而不是系统默认的冷灰分组底色。
+  /// 行卡片保留系统分组样式（浅色纯白、深色抬升灰），与 surface 令牌几乎一致。
+  func themedList() -> some View {
+    self
+      .scrollContentBackground(.hidden)
+      .background(MeetingTheme.canvas)
   }
 }

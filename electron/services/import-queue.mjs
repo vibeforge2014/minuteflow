@@ -163,6 +163,15 @@ const activeControllers = new Map();
 const activeProcesses = new Map();
 // 说话人识别的独立中止器：跳过识别只终止这个阶段，不取消整条导入任务。
 const activeDiarizationSkips = new Map();
+
+/** 将阶段性纪要绑定到当前正在转写或识别的导入任务。 */
+export function getRollingImportSignal(id, meetingId) {
+  const job = loadJob(id);
+  if (!job || job.meetingId !== meetingId || job.autoSummarize === false || job.stage === "summarizing"
+    || (job.status !== "transcribing" && job.status !== "diarizing")) return undefined;
+  const signal = activeControllers.get(id)?.signal;
+  return signal?.aborted ? undefined : signal;
+}
 // 单 worker 门闩：同一时刻只有一个 runQueue 循环在消费队列，保证任务串行、互不抢占。
 let running = false;
 // 任务状态变化回调，由 main.mjs 注入（转发为 imports:job-updated 推送）。
@@ -1193,8 +1202,8 @@ async function processJob(initial) {
       }
     }
   } finally {
+    controller.abort();
     if (nextPreparedChunk) {
-      controller.abort();
       await nextPreparedChunk.catch(() => {});
     }
     activeControllers.delete(initial.id);

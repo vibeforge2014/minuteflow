@@ -1,0 +1,210 @@
+/** summary:* IPC 通道。由 ipc/index.mjs 统一注册，全部经 trustedHandle 校验发送方。 */
+import { SUMMARY_TEMPLATE_IDS } from "../../shared/summary-templates.mjs";
+import { listModelProfiles, loadMeeting, saveMeeting } from "../database.mjs";
+import { resolveProfile } from "../services/import-profiles.mjs";
+import { getRollingImportSignal } from "../services/import-queue.mjs";
+import { readSecret } from "../services/secrets.mjs";
+import {
+  generateVisualSummaryWithOpenAICompatible,
+  isVisualSummaryProfileVerified,
+  refineKeyPointsWithOpenAICompatible
+} from "../services/providers.mjs";
+import {
+  regenerateSummarySectionWithLLM,
+  runSummaryPipeline
+} from "../services/summary-pipeline.mjs";
+import { requireLicense } from "../services/licensing.mjs";
+import { activeSummaryRequests, activeVisualSummaryRequests } from "../app/state.mjs";
+import { assertUuid, trustedHandle } from "../app/guards.mjs";
+import { loadPreferences } from "../app/preferences.mjs";
+
+export function registerSummaryIpc() {
+  trustedHandle("summary:generate", async (event, payload) => {
+    await requireLicense();
+    // 入参防御：转写段必须是数组且逐条至少有文本，避免把任意结构喂给模型或规则引擎。
+    const input = payload?.input;
+    if (!input || !Array.isArray(input.transcript)) {
+      throw new Error("总结请求缺少会议上下文。");
+    }
+    const sanitized = {
+      title: String(input.title ?? ""),
+      participants: Array.isArray(input.participants) ? input.participants.map((item) => String(item)) : [],
+      goals: Array.isArray(input.goals) ? input.goals.map((item) => String(item)) : [],
+      notes: Array.isArray(input.notes) ? input.notes.map((item) => String(item)) : [],
+      transcript: input.transcript.filter((segment) => segment && typeof segment.text === "string"),
+      previousSummary: input.previousSummary ?? {},
+      // 模板只接受白名单 id：旧数据/手工载荷里的未知值回落为通用会议，而不是让提示词带进自由文本。
+      template: SUMMARY_TEMPLATE_IDS.includes(input.template) ? input.template : undefined
+    };
+    const sourceThroughMs = sanitized.transcript.reduce(
+      (maximum, segment) => Math.max(maximum, Number(segment.endMs) || 0),
+      0
+    );
+    const finishedAt = () => new Date().toISOString();
+    const profiles = listModelProfiles().filter((item) => item.transport !== "local-summary");
+    const profile = resolveProfile(profiles, "llm", payload.profileId);
+    if (!profile) throw new Error("请先在「设置 → AI 总结」配置 Ollama 或在线总结模型。");
+    const preferences = await loadPreferences();
+    const qualityMode = ["fast", "standard", "high"].includes(preferences.processingQuality)
+      ? preferences.processingQuality
+      : "standard";
+    const reviewProfile = preferences.reviewProfileId
+      ? profiles.find((item) => item.id === preferences.reviewProfileId && item.kind === "llm")
+      : undefined;
+    const meetingKey = typeof payload.meetingId === "string" ? payload.meetingId : "default";
+    const importSignal = payload.importJobId ? getRollingImportSignal(payload.importJobId, meetingKey) : undefined;
+    if (payload.importJobId && !importSignal) throw new DOMException("Import summary aborted", "AbortError");
+    const controller = new AbortController();
+    const signal = importSignal ? AbortSignal.any([controller.signal, importSignal]) : controller.signal;
+    activeSummaryRequests.set(meetingKey, controller);
+    try {
+      const summary = await runSummaryPipeline(
+        profile,
+        profile.transport === "ollama" ? "" : readSecret(profile.secretId),
+        sanitized,
+        {
+          final: Boolean(payload.final),
+          qualityMode,
+          reviewProfile,
+          reviewApiKey: reviewProfile ? (reviewProfile.transport === "ollama" ? "" : readSecret(reviewProfile.secretId)) : undefined,
+          signal,
+          onOutput: () => {
+            if (!event.sender.isDestroyed()) event.sender.send("summary:output", meetingKey);
+          }
+        }
+      );
+      signal.throwIfAborted();
+      if (importSignal && getRollingImportSignal(payload.importJobId, meetingKey) !== importSignal) {
+        throw new DOMException("Import summary aborted", "AbortError");
+      }
+      return { ...summary, updatedAt: finishedAt(), generationMode: "online", sourceThroughMs, stale: false };
+    } finally {
+      if (activeSummaryRequests.get(meetingKey) === controller) activeSummaryRequests.delete(meetingKey);
+    }
+  });
+
+  // summary:regenerate-section — 局部重生成单个讨论议题章节（付费功能）：
+  // 仅更新 discussionSections[sectionIndex]，不影响其他已确认章节和手动锁定条目。
+  trustedHandle("summary:regenerate-section", async (_event, payload) => {
+    await requireLicense();
+    const meetingId = typeof payload?.meetingId === "string" ? payload.meetingId : "";
+    const sectionIndex = Number(payload?.sectionIndex);
+    assertUuid(meetingId, "会议 ID");
+    const meeting = loadMeeting(meetingId);
+    if (!meeting) throw new Error("未找到会议记录。");
+    const llmProfiles = listModelProfiles().filter((item) => item.kind === "llm" && item.transport !== "local-summary");
+    const profile = resolveProfile(llmProfiles, "llm", payload?.profileId);
+    if (!profile) throw new Error("请先在「设置 → AI 总结」配置 Ollama 或在线总结模型。");
+    const controller = new AbortController();
+    activeSummaryRequests.set(meetingId, controller);
+    try {
+      const section = await regenerateSummarySectionWithLLM(
+        profile,
+        profile.transport === "ollama" ? "" : readSecret(profile.secretId),
+        { meeting, sectionIndex, signal: controller.signal }
+      );
+      const latest = loadMeeting(meetingId) || meeting;
+      const sections = Array.isArray(latest.summary?.discussionSections)
+        ? [...latest.summary.discussionSections]
+        : [];
+      if (sectionIndex < 0 || sectionIndex >= sections.length) {
+        throw new Error("目标议题章节已变更，请重试。");
+      }
+      sections[sectionIndex] = section;
+      const saved = saveMeeting({
+        ...latest,
+        summary: {
+          ...latest.summary,
+          discussionSections: sections,
+          updatedAt: new Date().toISOString()
+        }
+      });
+      return { meeting: saved, section };
+    } finally {
+      if (activeSummaryRequests.get(meetingId) === controller) activeSummaryRequests.delete(meetingId);
+    }
+  });
+
+  // summary:refine-key-points — 「AI 深度提炼关键结论」：读整份纪要 + 转录，
+  // 用专门的归纳提示词只重炼关键结论这一节。刻意不复用 summary:generate 的整篇结果，
+  // 避免覆盖用户手改过的概览/决策/行动项；也不做本地降级——本机规则正是粗劣结论的来源，
+  // 提炼失败就直接告诉用户，让用户决定重试或换模型。
+  trustedHandle("summary:refine-key-points", async (_event, payload) => {
+    await requireLicense();
+    const input = payload?.input;
+    if (!input || !Array.isArray(input.transcript) || !input.transcript.length) {
+      throw new Error("会议还没有可归纳的转写内容，无法深度提炼。");
+    }
+    const sanitized = {
+      title: String(input.title ?? ""),
+      participants: Array.isArray(input.participants) ? input.participants.map((item) => String(item)) : [],
+      goals: Array.isArray(input.goals) ? input.goals.map((item) => String(item)) : [],
+      notes: Array.isArray(input.notes) ? input.notes.map((item) => String(item)) : [],
+      transcript: input.transcript.filter((segment) => segment && typeof segment.text === "string"),
+      previousSummary: input.previousSummary ?? {},
+      template: SUMMARY_TEMPLATE_IDS.includes(input.template) ? input.template : undefined
+    };
+    const profiles = listModelProfiles();
+    const profile = profiles.find((item) => item.id === payload.profileId && item.kind === "llm")
+      ?? profiles.find((item) => item.isDefault && item.kind === "llm" && item.transport !== "local-summary");
+    if (!profile || profile.transport === "local-summary") {
+      throw new Error("请先在「设置 → AI 总结」配置在线总结模型，再用 AI 深度提炼关键结论。");
+    }
+    const meetingKey = typeof payload.meetingId === "string" ? payload.meetingId : "default";
+    const controller = new AbortController();
+    activeSummaryRequests.set(meetingKey, controller);
+    try {
+      const result = await refineKeyPointsWithOpenAICompatible(
+        profile,
+        readSecret(profile.secretId),
+        sanitized,
+        controller.signal
+      );
+      return {
+        keyPoints: result.keyPoints,
+        keyPointTimes: result.keyPointTimes ?? [],
+        keyPointHeadlines: result.keyPointHeadlines ?? [],
+        generationMode: "online",
+        updatedAt: new Date().toISOString()
+      };
+    } finally {
+      if (activeSummaryRequests.get(meetingKey) === controller) activeSummaryRequests.delete(meetingKey);
+    }
+  });
+
+  // summary:generate-visual — 仅用已保存的普通纪要重试视觉版，不读取或上传完整转录。
+  trustedHandle("summary:generate-visual", async (_event, payload) => {
+    await requireLicense();
+    const profile = listModelProfiles().find((item) => item.id === payload?.profileId && item.kind === "llm");
+    if (!profile || !isVisualSummaryProfileVerified(profile)) {
+      throw new Error("当前总结模型尚未通过视觉纪要能力验证，请先在设置中开启并测试连接。");
+    }
+    const meetingKey = typeof payload?.meetingId === "string" ? payload.meetingId : "default";
+    const controller = new AbortController();
+    activeVisualSummaryRequests.get(meetingKey)?.abort();
+    activeVisualSummaryRequests.set(meetingKey, controller);
+    try {
+      return await generateVisualSummaryWithOpenAICompatible(
+        profile,
+        readSecret(profile.secretId),
+        {
+          title: String(payload?.title ?? ""),
+          participants: Array.isArray(payload?.participants) ? payload.participants.map(String) : [],
+          summary: payload?.summary ?? {}
+        },
+        controller.signal
+      );
+    } finally {
+      if (activeVisualSummaryRequests.get(meetingKey) === controller) activeVisualSummaryRequests.delete(meetingKey);
+    }
+  });
+
+  // summary:cancel — 取消一场会议进行中的总结请求（含普通纪要与视觉纪要，无付费墙）。
+  trustedHandle("summary:cancel", (_event, meetingId) => {
+    if (typeof meetingId === "string") {
+      activeSummaryRequests.get(meetingId)?.abort();
+      activeVisualSummaryRequests.get(meetingId)?.abort();
+    }
+    return { ok: true };
+  });
+}

@@ -15,6 +15,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { simplifyChinese, simplifyMeetingAiText, simplifySummary } from "./services/chinese.mjs";
+import { buildFtsQuery } from "./services/search-query.mjs";
 
 let database;
 // node:sqlite's DatabaseSync is a single shared connection and all its
@@ -544,7 +545,7 @@ function migrateAiTextToSimplified(db) {
 }
 
 /**
- * 列出/搜索会议。带关键词时走 FTS5 MATCH（尾部加 * 做前缀匹配，引号转义防止语法注入），
+ * 列出/搜索会议。带关键词时走 FTS5 MATCH（每个词作为带引号的短语并做前缀匹配，见 buildFtsQuery），
  * 否则全量按开始时间倒序；includeDeleted 控制是否包含回收站项。
  * @param {string} query 搜索关键词，空串表示全部
  * @returns {Array<object>} 会议对象数组
@@ -552,14 +553,15 @@ function migrateAiTextToSimplified(db) {
 export function listMeetings(query = "", includeDeleted = false) {
   const db = openDatabase();
   let rows;
-  if (query.trim()) {
+  const match = buildFtsQuery(query);
+  if (match) {
     rows = db.prepare(`
       SELECT m.* FROM meetings m
       JOIN meeting_search s ON s.meeting_id = m.id
       WHERE meeting_search MATCH ?
         AND (? = 1 OR m.deleted_at IS NULL)
       ORDER BY m.scheduled_at DESC
-    `).all(`${query.trim().replaceAll('"', '""')}*`, includeDeleted ? 1 : 0);
+    `).all(match, includeDeleted ? 1 : 0);
   } else {
     rows = db.prepare(`
       SELECT * FROM meetings

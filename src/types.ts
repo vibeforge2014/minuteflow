@@ -418,9 +418,14 @@ export interface CreateMeetingInput {
  * 用户偏好设置：滚动纪要频率、默认会议形式、术语表、保留策略与首run引导状态。
  * permissionsVersion 用于版本化首run权限流程（升级到新流程时重新弹出）。
  */
+/** 应用外观。写到 <html data-appearance>，并同步 Electron nativeTheme。 */
+export type AppearanceMode = "light" | "dark" | "system";
+
 export interface MeetingPreferences {
   /** 滚动 AI 纪要的生成间隔（秒）。 */
   summaryIntervalSeconds: number;
+  /** 外观：浅色 / 深色 / 跟随系统；缺省跟随系统。 */
+  appearance?: AppearanceMode;
   /** 上一次选择的纪要模板；下次生成沿用，缺省为通用会议。 */
   summaryTemplate?: SummaryTemplateId;
   /** 智能滚动纪要节奏版本；升级时把旧默认值迁移为约 1 分钟。 */
@@ -888,6 +893,7 @@ export interface MeetingAPI {
   summary: {
     generate(payload: {
       meetingId: string;
+      importJobId?: string;
       profileId?: string;
       final: boolean;
       input: {

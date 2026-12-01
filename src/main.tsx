@@ -3,7 +3,7 @@
  *
  * 所属层：渲染层入口（React root / 路由分流）。
  * 打包后的桌面应用走独立入口 desktop.html / desktop-main.tsx，不加载本模块，
- * 因此官网的 MarketingSite 与 marketing.css 不会进入桌面运行时。
+ * 因此官网的 MarketingSite 与 site/site.css 不会进入桌面运行时。
  * 本入口保留 isElectronRuntime 与 ?preview=desktop 分支，供 Vite dev server
  * 与浏览器本地预览工作台使用（开发期才需要，不进桌面生产包）。
  */
@@ -12,8 +12,9 @@ import { createRoot, type Root as ReactRoot } from "react-dom/client";
 import { api, isElectronRuntime } from "./lib/api";
 import { MarketingSite } from "./MarketingSite";
 import { PermissionDragHelper } from "./components/PermissionDragHelper";
-import "./styles.css";
-import "./marketing.css";
+import "./styles/tokens.css";
+import "./styles/app.css";
+import "./site/site.css";
 
 // 桌面工作台体量较大，用 React.lazy 拆成独立 chunk，首屏（官网）不加载它。
 const DesktopApp = lazy(() => import("./App").then((module) => ({ default: module.App })));

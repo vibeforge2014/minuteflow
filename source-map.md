@@ -19,13 +19,19 @@ MinuteFlow 是**本地优先**的会议助手，一份代码库包含三个产�
 ```
 src/（渲染层，React）
   main.tsx ──按环境分流──▶ App.tsx（桌面工作台） 或 MarketingSite.tsx（官网）
-  App.tsx ──组装──▶ Sidebar │ DocumentWorkspace │ TranscriptPanel │ RecorderBar
+  App.tsx ──组装──▶ Sidebar │ MeetingHeader │ DocumentWorkspace │ TranscriptPanel │ RecorderBar
+                 ├─ app/hooks：useToast / useSettingsLauncher / useLicenseGate / useImportQueue /
+                 │             usePlayback / useUpdateNotices / useExitFlush / useFileDrop
                  └─ 弹窗：NewMeeting/Settings/ImportDrawer/Paywall/SystemPermissions/Onboarding/Deleted
   store/meetingStore.ts（Zustand 全局状态）
   hooks/useMeetingRecorder.ts ──驱动──▶ services/recording.ts（MediaRecorder 录音引擎）
                     │
                     ▼  api = window.meetingAPI ?? browserApi
-  lib/api.ts（环境桥）─── preload.cjs（contextBridge）───▶ electron/main.mjs（主进程）
+  lib/api.ts（环境桥）─── preload.cjs（contextBridge）───▶ electron/main.mjs（启动装配）
+                                                            ├─ ipc/<领域>.mjs（每个通道前缀一个模块）
+                                                            │    └─ app/guards.mjs trustedHandle
+                                                            │       = 发送方校验 + shared/ipc-contract.mjs 参数校验
+                                                            ├─ app/（运行时状态、窗口、偏好、更新、本地转写）
                                                             ├─ database.mjs（SQLite + FTS5）
                                                             └─ services/（providers/secrets/licensing/
                                                                         local-models/import-queue/
@@ -54,7 +60,11 @@ MeetingAssistantApp.swift（入口，装配 SwiftData 容器与环境对象）
 
 | 文件 | 职责 | 关键符号 |
 |---|---|---|
-| `main.mjs` | 主进程入口：窗口创建、特权媒体协议、session 权限收紧、全部 IPC 通道注册与付费墙前置 | `trustedHandle`、`recordings:* / transcription:chunk / summary:generate / summary:cancel / models:* / imports:* / licensing:* / updates:* / window:toggle-mini`；录音首块写盘失败经 `recordings:write-error` 即时推送；总结失败回退本地引擎并带 degraded 标记；`recordings:start` 清理同会议遗留会话 |
+| `main.mjs` | 主进程启动装配：崩溃守卫、特权媒体协议、启动恢复、创建窗口与菜单、退出前冲刷握手 | `app.whenReady`、`before-quit` |
+| `app/state.mjs` | 共享运行时状态：可变单例挂在 `runtime` 上（窗口、更新下载句柄、偏好写队列），在途请求 Map 直接导出 | `runtime`、`recordingFiles`、`activeSummaryRequests` |
+| `app/guards.mjs` | IPC 安全边界：受信任页面判定、`trustedHandle`（发送方校验 + 契约校验）、`assertUuid` | `trustedHandle` |
+| `app/windows.mjs` / `app/preferences.mjs` / `app/update-flow.mjs` / `app/local-transcription.mjs` / `app/library.mjs` | 主窗口与菜单、偏好读写、更新检查与下载、本地转写调度、会议库维护 | |
+| `ipc/index.mjs` + `ipc/<领域>.mjs` | 每个通道前缀一个 `register*Ipc`：meetings / voiceprints / recordings / transcription / summary / chat / models / notes / imports / exports / preferences / updates / licensing / system / window | `trustedHandle`、`recordings:* / transcription:chunk / summary:generate / summary:cancel / models:* / imports:* / licensing:* / updates:* / window:toggle-mini`；录音首块写盘失败经 `recordings:write-error` 即时推送；总结失败回退本地引擎并带 degraded 标记；`recordings:start` 清理同会议遗留会话 |
 | `database.mjs` | node:sqlite 本地数据层：会议/转录段/模型档案/音频资产/任务表 + FTS5 全文索引；转录段按 id 差量增删改（长会议滚动保存不再全表重写） | `openDatabase`、`saveMeeting`、`listMeetings`、`saveJob`、`markInterruptedRecordings` |
 | `services/providers.mjs` | 转录与纪要的模型调用层：OpenAI 兼容远程（含 New API 网关预设）、Anthropic/Gemini 原生协议、真实 WAV 转录连接测试 + 四种本地 Whisper 运行时 + 本地规则纪要（120 段窗口）+ robust JSON 提取 | `summarizeWithOpenAICompatible`、`summarizeLocally`、`extractJson`、`transcribeRemote`、`transcribeWithWhisperCpp`、`resolveProviderEndpoint`、`testModelProfile` |
 | `services/secrets.mjs` | 密钥保险库：safeStorage 加密、明文降级、串行原子写盘、内存缓存 | `storeSecret`、`readSecret`、`flushSecrets` |
@@ -155,12 +165,12 @@ MeetingAssistantApp.swift（入口，装配 SwiftData 容器与环境对象）
 
 | 需求 | 位置 |
 |---|---|
-| 新增/修改一个 IPC 通道 | `electron/main.mjs`（注册）+ `src/types.ts`（MeetingAPI 契约）+ `electron/preload.cjs`（暴露） |
+| 新增/修改一个 IPC 通道 | `shared/ipc-contract.mjs`（参数契约）+ `electron/ipc/<领域>.mjs`（注册）+ `src/types.ts`（MeetingAPI 类型）+ `electron/preload.cjs`（暴露）；`npm run check:main` 三方对账 |
 | 调整 AI 总结提示词/响应解析 | `electron/services/providers.mjs`（`summarizeWithOpenAICompatible`） |
 | 新增一个服务提供商预设 | `src/components/SettingsDialog.tsx`（`providerPresets` + `llmProviderGroups`） |
-| 本地 Whisper 下载目录/下载源/运行时探测 | `electron/services/local-models.mjs`（源偏好持久化在 `main.mjs` persistPreferences 白名单） |
+| 本地 Whisper 下载目录/下载源/运行时探测 | `electron/services/local-models.mjs`（源偏好持久化在 `app/preferences.mjs` persistPreferences 白名单） |
 | 录音分块时长/停止收尾逻辑 | `src/services/recording.ts`（15s 归档块 / 8s 转写块 / `stop()`） |
-| 音频块落盘与产物合并 | `electron/main.mjs`（recordings:append/stop 处理器） |
+| 音频块落盘与产物合并 | `electron/ipc/recordings.mjs`（recordings:append/stop 处理器） |
 | 说话人分离/合并标签 | `electron/services/diarization.mjs` + `src/lib/transcript.ts` + `src/components/TranscriptPanel.tsx` |
 | 纪要手动锁定（防 AI 覆盖） | `src/lib/summary.ts` + `src/components/DocumentWorkspace.tsx` |
 | 笔记 Markdown 导入/渲染 | `src/components/DocumentWorkspace.tsx`（marked + DOMPurify + turndown） |
@@ -172,7 +182,7 @@ MeetingAssistantApp.swift（入口，装配 SwiftData 容器与环境对象）
 | 官网首页文案/区块 | `src/MarketingSite.tsx`（LandingPage） |
 | 官网政策页（定价/条款/隐私/退款） | `src/MarketingSite.tsx`（PolicyPage + 四个 *Content） |
 | 数据库表结构/搜索索引 | `electron/database.mjs` |
-| macOS 窗口红绿灯留白/标题栏 | `electron/main.mjs`（窗口创建）+ `src/styles.css`（`[data-platform="darwin"]`） |
+| macOS 窗口红绿灯留白/标题栏 | `electron/app/windows.mjs`（窗口创建）+ `src/styles.css`（`[data-platform="darwin"]`） |
 | iOS 录音/实时转录 | `ios/.../Services/RecordingCoordinator.swift` |
 | iOS 三栏/标签自适应布局 | `ios/.../Views/AppRootView.swift` + `WorkspaceViews.swift` |
 | iOS 主题配色 | `ios/.../Views/MeetingTheme.swift` |

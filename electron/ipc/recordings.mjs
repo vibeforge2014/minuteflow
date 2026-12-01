@@ -1,0 +1,325 @@
+/** recordings:* IPC 通道。由 ipc/index.mjs 统一注册，全部经 trustedHandle 校验发送方。 */
+import { app, shell } from "electron";
+import { mkdir, open, rename, stat, statfs, unlink } from "node:fs/promises";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import {
+  appendAudioChunk,
+  finalizeAudioPath,
+  listMeetingAudioAssets,
+  listMeetingAudioPaths,
+  listModelProfiles,
+  listVoiceprintSamples,
+  loadMeeting,
+  saveAudioAsset,
+  saveMeeting
+} from "../database.mjs";
+import { resolveProfile } from "../services/import-profiles.mjs";
+import { requireLicense } from "../services/licensing.mjs";
+import { enqueueRecordingBackfill } from "../services/import-queue.mjs";
+import { applyDiarization, diarizeWithSherpa } from "../services/diarization.mjs";
+import { resetLiveSession } from "../services/live-diarization.mjs";
+import { groupTranscriptSegments } from "../services/transcript-grouping.mjs";
+import { recordingFiles, activePostRecordingDiarizations, runtime } from "../app/state.mjs";
+import { assertUuid, trustedHandle } from "../app/guards.mjs";
+
+/** 中止某场会议在途的录音后后台说话人分离（继续录音或开启新一轮分离前调用）。 */
+function cancelPostRecordingDiarization(meetingId) {
+  const active = activePostRecordingDiarizations.get(meetingId);
+  if (!active) return;
+  activePostRecordingDiarizations.delete(meetingId);
+  active.abort();
+}
+
+/**
+ * 录音结束后的本地说话人分离（线下多人会议）：整段麦克风音频过分离模型，
+ * 高置信聚类按声纹簿套真实姓名，其余标「发言人N」，用户在转写里改名即注册声纹。
+ * 全程本地、后台执行，不阻塞 recordings:stop 返回；失败只记日志，录音本身不受影响。
+ * 单聚类（全场只有一人说话）保留原「我」标签，不给独白换占位名。
+ * 若用户期间继续录音（多段音频/状态回到 recording），自动中止或放弃本次回填，
+ * 避免用单段音频的时间轴去错贴跨会话的新段落；用户已手工改名的段落同样保留。
+ */
+async function runPostRecordingDiarization(meetingId, microphonePath) {
+  cancelPostRecordingDiarization(meetingId);
+  const controller = new AbortController();
+  activePostRecordingDiarizations.set(meetingId, controller);
+  try {
+    const meeting = loadMeeting(meetingId);
+    if (!meeting?.transcript?.length) return;
+    // 续录产生的多份录音文件时间轴各自从 0 开始，与累计转写时间轴不对齐，
+    // 此时不做单文件整场重贴，避免把旧段落和新段落互相错标。
+    const micAssets = listMeetingAudioAssets(meetingId)
+      .filter((asset) => asset.track === "microphone" && asset.sourceType === "recording");
+    if (micAssets.length > 1) return;
+    const profile = resolveProfile(listModelProfiles(), "diarization");
+    if (!profile) return; // 未配置分离模型：保留按轨标签，不额外打扰。
+    // 转写引擎识别出语音的区间就是最可靠的 VAD：pyannote 在 WebRTC NS/AGC
+    // 处理过的直播麦克风音频上会漏检大部分语音（实测 452s 里只检出 24s），
+    // 碎片声纹不可靠、聚类塌缩成 1 人。窗口化路径以转写区间为准。
+    const transcriptSpans = meeting.transcript
+      .filter((segment) => segment?.endMs > segment?.startMs)
+      .map((segment) => ({ startMs: segment.startMs, endMs: segment.endMs }));
+    const maxSpanEndMs = transcriptSpans.reduce((max, span) => Math.max(max, span.endMs), 0);
+    const turns = await diarizeWithSherpa(profile, microphonePath, {
+      expectedSpeakers: -1,
+      voiceprints: listVoiceprintSamples(),
+      transcriptSpans,
+      signal: controller.signal
+    });
+    if (controller.signal.aborted) return;
+    if (new Set(turns.map((turn) => turn.speakerId)).size <= 1) return;
+    // 分离可能跑几分钟。必须重新读取会议，用最新快照承载说话人标签，
+    // 否则整场 UPSERT 会把这段时间内用户改过的标题、笔记和逐字稿全部回滚。
+    const latest = loadMeeting(meetingId);
+    if (!latest || latest.deletedAt || latest.status === "recording" || !latest.transcript?.length) return;
+    // 若后台运行期间用户继续录音并写入了更晚的新段落，放弃本次过期回填。
+    const hasNewerRecording = latest.transcript.some((segment) => segment.startMs > maxSpanEndMs + 1_000)
+      || listMeetingAudioAssets(meetingId).filter((asset) => asset.track === "microphone" && asset.sourceType === "recording").length > 1;
+    if (hasNewerRecording) return;
+    const updated = saveMeeting({
+      ...latest,
+      transcript: groupTranscriptSegments(applyDiarization(latest.transcript, turns, { preserveManualLabels: true }))
+    });
+    if (runtime.mainWindow && !runtime.mainWindow.isDestroyed()) {
+      runtime.mainWindow.webContents.send("imports:meeting-updated", updated);
+    }
+    console.log(`[diarization] 会议 ${meetingId} 录音后分离完成：${new Set(turns.map((turn) => turn.speakerId)).size} 位说话人。`);
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    console.log(`[diarization] 会议 ${meetingId} 录音后分离跳过：${error?.message ?? error}`);
+  } finally {
+    if (activePostRecordingDiarizations.get(meetingId) === controller) {
+      activePostRecordingDiarizations.delete(meetingId);
+    }
+  }
+}
+
+export function registerRecordingsIpc() {
+  // recordings:start — 开始录音（付费功能）：校验授权后为麦克风/系统双轨各建一个
+  // .partial 文件与串行写队列；渲染层录音工具栏调用。
+  trustedHandle("recordings:start", async (_event, meetingId) => {
+    await requireLicense();
+    assertUuid(meetingId, "会议 ID");
+    const meeting = loadMeeting(meetingId);
+    if (!meeting) throw new Error("会议不存在。");
+    // 继续录音立即中止同会议在途的后台分离，避免旧分离完成后反写污染新会话。
+    cancelPostRecordingDiarization(meetingId);
+    // 同一场会议同时只允许一个活跃录音会话：清理异常路径遗留的旧会话句柄
+    // （否则文件句柄与写队列会一直泄漏到应用退出）。
+    for (const [staleKey, staleRecord] of recordingFiles) {
+      if (staleRecord.meetingId !== meetingId) continue;
+      staleRecord.closing = true;
+      await staleRecord.writeQueue.catch(() => {});
+      await staleRecord.handle.close().catch(() => {});
+      await unlink(staleRecord.filePath).catch(() => {});
+      recordingFiles.delete(staleKey);
+    }
+    const sessionId = randomUUID();
+    const directory = path.join(app.getPath("userData"), "meetings", meetingId, "audio");
+    await mkdir(directory, { recursive: true });
+    // 双轨录音：microphone 为本机麦克风，system 为系统/远端声音。先以 .partial 后缀
+    // 落盘，stop 成功后才原子改名为最终扩展名，避免半截文件被当作完整录音。
+    for (const track of ["microphone", "system"]) {
+      const filePath = path.join(directory, `${sessionId}-${track}.partial`);
+      recordingFiles.set(`${sessionId}:${track}`, {
+        meetingId,
+        filePath,
+        handle: await open(filePath, "a"),
+        mimeType: "audio/webm",
+        writeQueue: Promise.resolve(),
+        closing: false,
+        lastError: null
+      });
+    }
+    saveMeeting({ ...meeting, status: "recording", updatedAt: new Date().toISOString() });
+    // 直播逐块说话人标注：新录音会话从零开始积累质心（继续录音即重建）。
+    resetLiveSession(meetingId);
+    return { sessionId, startedAt: Date.now() };
+  });
+
+  // recordings:append — 追加一段音频块（付费功能）：进入该轨的串行写队列，写前检查
+  // 磁盘剩余空间；瞬时错误只记录在会话上（首个错误即时经 recordings:write-error 推送），
+  // stop 时统一上报，避免单个坏块毒化整个会话。
+  trustedHandle("recordings:append", async (event, payload) => {
+    await requireLicense();
+    assertUuid(payload.sessionId, "录音会话 ID");
+    assertUuid(payload.meetingId, "会议 ID");
+    const record = recordingFiles.get(`${payload.sessionId}:${payload.track}`);
+    if (!record) throw new Error("录音会话已失效。");
+    if (record.closing) throw new Error("录音正在完成写盘，请勿重复提交音频块。");
+    record.mimeType = payload.mimeType || record.mimeType;
+    // Recover the chain after any prior rejection so a single transient write
+    // failure (e.g. low disk) does not permanently poison every later chunk.
+    // Record the first error on the session and surface it at stop time.
+    record.writeQueue = record.writeQueue.catch(() => {}).then(async () => {
+      const fileSystem = await statfs(path.dirname(record.filePath));
+      const availableBytes = Number(fileSystem.bavail) * Number(fileSystem.bsize);
+      if (availableBytes < 256 * 1024 * 1024) {
+        throw new Error("磁盘剩余空间低于 256MB，请尽快停止录音并清理空间。");
+      }
+      const buffer = Buffer.from(payload.data);
+      await record.handle.write(buffer);
+      appendAudioChunk({
+        meetingId: payload.meetingId,
+        sessionId: payload.sessionId,
+        track: payload.track,
+        sequence: payload.sequence,
+        byteLength: buffer.byteLength,
+        path: record.filePath
+      });
+      // A successful write clears a prior transient error so the session can
+      // recover instead of being permanently poisoned.
+      record.lastError = null;
+    }).catch((error) => {
+      const isFirstError = record.lastError === null;
+      record.lastError ??= error instanceof Error ? error : new Error(String(error));
+      // 首次写盘失败立即推送给渲染层，让用户在录音过程中就看到磁盘告警
+      // （而不是等 stop 收尾时才知道）；写链恢复成功后上面会清掉 lastError。
+      if (isFirstError && !event.sender.isDestroyed()) {
+        event.sender.send("recordings:write-error", {
+          track: payload.track,
+          message: record.lastError.message
+        });
+      }
+    });
+    await record.writeQueue;
+    // A successful write clears a transient error (e.g. disk freed up), so the
+    // session can recover instead of being permanently poisoned. The error is
+    // still surfaced at stop time if it was never recovered.
+    return { ok: true };
+  });
+
+  // recordings:stop — 结束录音：等待该会话全部写队列排空、关闭句柄、原子改名为
+  // .webm/.m4a 并更新数据库路径；任一轨失败则会议标记 interrupted 并保留 .partial 供诊断。
+  trustedHandle("recordings:stop", async (_event, payload) => {
+    assertUuid(payload.sessionId, "录音会话 ID");
+    assertUuid(payload.meetingId, "会议 ID");
+    const output = {};
+    const errors = [];
+    for (const track of ["microphone", "system"]) {
+      const key = `${payload.sessionId}:${track}`;
+      const record = recordingFiles.get(key);
+      if (!record) continue;
+      if (record.meetingId !== payload.meetingId) throw new Error("录音会话与会议不匹配。");
+      record.closing = true;
+      await record.writeQueue.catch((error) => {
+        record.lastError ??= error instanceof Error ? error : new Error(String(error));
+      });
+      await record.handle.close().catch((error) => {
+        record.lastError ??= error instanceof Error ? error : new Error(String(error));
+      });
+      if (record.lastError) {
+        // Keep the .partial file for diagnostics; do not finalize a corrupted
+        // track. Surface the error at the end so the meeting is marked
+        // interrupted rather than silently complete.
+        errors.push(`${track}: ${record.lastError.message}`);
+        recordingFiles.delete(key);
+        continue;
+      }
+      // 依据实际 MIME 类型决定最终扩展名；只有写入了数据的文件才改名归档，
+      // 空文件直接清理，避免留下 0 字节的"完整"录音。
+      const extension = record.mimeType?.includes("mp4") ? ".m4a" : ".webm";
+      const target = record.filePath.replace(/\.partial$/, extension);
+      const fileStat = await stat(record.filePath).catch(() => null);
+      if (fileStat?.size) {
+        await rename(record.filePath, target);
+        finalizeAudioPath(payload.sessionId, track, target);
+        // 注册为音频资产：录音会议才有「回放」，改名说话人时才有可提取声纹的本地音频。
+        // id 用 会话:轨道 保证重试/重放 stop 时幂等更新而不是堆叠重复资产。
+        saveAudioAsset({
+          id: `${payload.sessionId}:${track}`,
+          meetingId: payload.meetingId,
+          path: target,
+          playbackPath: target,
+          track,
+          sourceType: "recording",
+          originalName: track === "microphone" ? "现场麦克风录音" : "系统声音录音",
+          mimeType: record.mimeType,
+          byteLength: fileStat.size,
+          durationMs: Math.round((Number(payload.durationSeconds) || 0) * 1000)
+        });
+        output[track] = target;
+      } else {
+        await unlink(record.filePath).catch(() => {});
+      }
+      recordingFiles.delete(key);
+    }
+    const meeting = loadMeeting(payload.meetingId);
+    if (meeting) {
+      const hasError = errors.length > 0;
+      saveMeeting({
+        ...meeting,
+        status: hasError ? "interrupted" : "complete",
+        durationSeconds: payload.durationSeconds,
+        notes: hasError
+          ? [...meeting.notes, `[${new Date().toISOString()}] 录音未完整写盘：${errors.join("；")}`]
+          : meeting.notes,
+        updatedAt: new Date().toISOString()
+      });
+      if (hasError) {
+        throw new Error(`录音文件写入未完成：${errors.join("；")}`);
+      }
+      if (Array.isArray(payload.transcriptionBackfill?.ranges)) {
+        enqueueRecordingBackfill(payload.meetingId, payload.sessionId, payload.transcriptionBackfill, output);
+      }
+      // 线下多人会议：录音安全落盘后，后台跑本地说话人分离并按声纹簿命名。
+      // 线上会议保持按轨「我/远端」标签——双轨已天然区分本机与远端，再分离反而容易误标。
+      if (meeting.mode === "offline" && output.microphone) {
+        void runPostRecordingDiarization(payload.meetingId, output.microphone);
+      }
+      // 直播逐块标注的会话质心就此作废：录音后的全量窗口化分离才是最终口径。
+      resetLiveSession(payload.meetingId);
+    }
+    return output;
+  });
+
+  // recordings:abort — 放弃录音：排空在途写入后删除 .partial 文件，会议回到 draft 状态。
+  trustedHandle("recordings:abort", async (_event, payload) => {
+    assertUuid(payload.sessionId, "录音会话 ID");
+    assertUuid(payload.meetingId, "会议 ID");
+    for (const track of ["microphone", "system"]) {
+      const key = `${payload.sessionId}:${track}`;
+      const record = recordingFiles.get(key);
+      if (!record) continue;
+      // Drain pending writes before unlinking so an in-flight buffer write
+      // cannot race with the close/unlink below.
+      await record.writeQueue.catch(() => {});
+      await record.handle.close().catch(() => {});
+      await unlink(record.filePath).catch(() => {});
+      recordingFiles.delete(key);
+    }
+    const meeting = loadMeeting(payload.meetingId);
+    if (meeting) {
+      saveMeeting({ ...meeting, status: "draft", updatedAt: new Date().toISOString() });
+    }
+    return { ok: true };
+  });
+
+  // recordings:open — 在系统文件管理器中定位显示该会议的首个录音文件。
+  trustedHandle("recordings:open", async (_event, meetingId) => {
+    assertUuid(meetingId, "会议 ID");
+    const paths = listMeetingAudioPaths(meetingId);
+    const target = paths[0];
+    if (!target) throw new Error("这场会议还没有可访问的录音文件。");
+    shell.showItemInFolder(target);
+    return { path: target };
+  });
+
+  // recordings:assets — 列出会议音频资产并生成 minuteflow-media:// 播放地址，会议播放器调用。
+  trustedHandle("recordings:assets", async (_event, meetingId) => {
+    assertUuid(meetingId, "会议 ID");
+    const assets = await Promise.all(listMeetingAudioAssets(meetingId).map(async (asset) => {
+      const playablePath = asset.playbackPath || asset.path;
+      const fileStat = await stat(playablePath).catch(() => null);
+      if (!fileStat?.isFile() || fileStat.size <= 0) return null;
+      return {
+        id: asset.id,
+        track: asset.track,
+        originalName: asset.originalName,
+        durationMs: asset.durationMs,
+        url: `minuteflow-media://audio/${asset.id}`
+      };
+    }));
+    return assets.filter(Boolean);
+  });
+}

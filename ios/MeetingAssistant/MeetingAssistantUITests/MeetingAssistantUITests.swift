@@ -22,7 +22,7 @@ final class MeetingAssistantUITests: XCTestCase {
     XCTAssertTrue(
       app.buttons["start-recording-button"].waitForExistence(timeout: 5)
     )
-    XCTAssertTrue(app.segmentedControls.buttons["转录"].exists)
+    XCTAssertTrue(app.segmentedControls.buttons["转写"].exists)
     XCTAssertTrue(app.segmentedControls.buttons["AI 纪要"].exists)
     XCTAssertFalse(app.segmentedControls.buttons["文档"].exists)
     XCTAssertFalse(app.segmentedControls.buttons["AI 问答"].exists)
@@ -64,9 +64,16 @@ final class MeetingAssistantUITests: XCTestCase {
     XCTAssertTrue(app.buttons["onboarding-transcription-next"].exists)
     app.buttons["onboarding-transcription-next"].tap()
 
-    XCTAssertTrue(app.segmentedControls["onboarding-summary-provider"].waitForExistence(timeout: 5))
-    XCTAssertTrue(app.buttons["onboarding-summary-finish"].exists)
-    app.buttons["onboarding-summary-finish"].tap()
+    // AI 总结只提供在线服务（不再有本机/在线切换）；未填写服务地址与模型时「完成」不可用，
+    // 此时用「稍后配置」离开引导。
+    let finish = app.buttons["onboarding-summary-finish"]
+    XCTAssertTrue(finish.waitForExistence(timeout: 5))
+    if finish.isEnabled {
+      finish.tap()
+    } else {
+      XCTAssertTrue(app.buttons["onboarding-skip"].exists)
+      app.buttons["onboarding-skip"].tap()
+    }
 
     if UIDevice.current.userInterfaceIdiom == .pad {
       XCTAssertTrue(app.textFields["meeting-title-field"].waitForExistence(timeout: 5))
@@ -135,7 +142,7 @@ final class MeetingAssistantUITests: XCTestCase {
     XCTAssertTrue(
       app.textFields["meeting-title-field"].waitForExistence(timeout: 5)
     )
-    XCTAssertTrue(app.segmentedControls.buttons["转录"].exists)
+    XCTAssertTrue(app.segmentedControls.buttons["转写"].exists)
     XCTAssertTrue(app.segmentedControls.buttons["AI 纪要"].exists)
     XCTAssertTrue(
       app.buttons["start-recording-button"].waitForExistence(timeout: 5)

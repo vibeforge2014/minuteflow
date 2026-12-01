@@ -20,7 +20,7 @@ import {
   isOnboardingSummaryReady,
   isOnboardingTranscriptionReady
 } from "../lib/onboarding";
-import type { SettingsFocus, SettingsTab } from "./SettingsDialog";
+import type { SettingsFocus, SettingsTab } from "./settings/profile-catalog";
 import { api, isElectronRuntime } from "../lib/api";
 import { DIARIZATION_SETUP_MODELS, diarizationSlotOf, prepareDiarizationModels } from "../lib/diarization-setup";
 import { useMeetingStore } from "../store/meetingStore";
