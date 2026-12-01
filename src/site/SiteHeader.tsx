@@ -4,7 +4,7 @@ import { ArrowUpRight, List, X } from "@phosphor-icons/react";
 import { BrandMark } from "../components/BrandMark";
 import { SiteRoute, siteHref, scrollToSection, desktopDownloadHref } from "./routing";
 
-/** 顶部导航：品牌、主导航（含首页锚点滚动）、外链（下载/GitHub）、移动端汉堡菜单。 */
+/** 顶部导航：品牌、首页锚点、下载入口与移动端菜单。 */
 export function SiteHeader({
   route,
   menuOpen,
@@ -69,14 +69,6 @@ export function SiteHeader({
           <a href={siteHref("/pricing/")} onClick={() => setMenuOpen(false)} aria-current={route === "pricing" ? "page" : undefined}>定价</a>
           <a href={desktopDownloadHref()} target="_blank" rel="noreferrer" onClick={() => setMenuOpen(false)}>
             下载 <ArrowUpRight size={13} />
-          </a>
-          <a
-            href="https://github.com/vibeforge2014/minuteflow"
-            target="_blank"
-            rel="noreferrer"
-            onClick={() => setMenuOpen(false)}
-          >
-            GitHub <ArrowUpRight size={13} />
           </a>
         </nav>
 

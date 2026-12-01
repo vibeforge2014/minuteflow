@@ -1,5 +1,4 @@
 /** 官网页脚。 */
-import { GithubLogo } from "@phosphor-icons/react";
 import { BrandMark } from "../components/BrandMark";
 import { siteHref, desktopDownloadHref } from "./routing";
 
@@ -19,9 +18,6 @@ export function SiteFooter() {
         <a href={siteHref("/privacy/")}>隐私政策</a>
         <a href={siteHref("/refund/")}>退款政策</a>
         <a href={desktopDownloadHref()} target="_blank" rel="noreferrer">下载桌面版</a>
-        <a href="https://github.com/vibeforge2014/minuteflow" target="_blank" rel="noreferrer">
-          <GithubLogo size={16} /> GitHub
-        </a>
       </div>
       <p>
         © 2026 绍兴市臻书科技有限公司 · 版权所有 ·{" "}

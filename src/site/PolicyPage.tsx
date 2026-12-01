@@ -31,7 +31,7 @@ export function PolicyPage({ route }: { route: PolicyRoute }) {
 export function PricingContent() {
   return <article className="policy-document pricing-document">
     <section className="price-card">
-      <div><span>MinuteFlow 桌面版</span><h2><b>¥99</b> 人民币</h2><p>一次性购买 · 非订阅 · 不自动续费</p></div>
+      <div><span>MinuteFlow 桌面版</span><h2><b>¥99</b> 人民币</h2><p>一次性付费，不自动续费</p></div>
       <ul><li><Check size={18} weight="bold" /> 完整桌面会议工作台</li><li><Check size={18} weight="bold" /> 本地录音、笔记与会议库</li><li><Check size={18} weight="bold" /> 自带模型或配置第三方 AI 服务</li><li><Check size={18} weight="bold" /> 7 天退款申请期</li></ul>
       <a className="site-button site-button--primary" href={siteHref("/buy/")}>立即购买 <ArrowUpRight size={16} /></a>
       <a className="price-card__secondary" href={desktopDownloadHref()} target="_blank" rel="noreferrer">先下载试用（免费版可录音与记笔记）</a>

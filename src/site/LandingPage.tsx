@@ -19,6 +19,10 @@ import {
 } from "@phosphor-icons/react";
 import productWorkspace from "../assets/product-workspace.webp";
 import productWorkspaceDark from "../assets/product-workspace-dark.webp";
+import platformDesktop from "../assets/platform-desktop.webp";
+import platformDesktopDark from "../assets/platform-desktop-dark.webp";
+import platformIPad from "../assets/platform-ipad.webp";
+import platformIPadDark from "../assets/platform-ipad-dark.webp";
 import { ProductShot } from "./ProductShot";
 import { siteHref, desktopDownloadHref } from "./routing";
 import { ShowcaseId, showcaseViews, capabilityCards } from "./content";
@@ -53,7 +57,7 @@ export function LandingPage() {
 
   return (
     <main id="main-content" tabIndex={-1}>
-      {/* —— Hero：主张、下载与买断按钮、平台徽标、实机桌面端截图 —— */}
+      {/* —— Hero：主张、下载与定价入口、平台徽标、桌面端截图 —— */}
       <section className="hero">
         <div className="hero__ambient hero__ambient--one" />
         <div className="hero__ambient hero__ambient--two" />
@@ -71,7 +75,7 @@ export function LandingPage() {
               <Desktop size={17} weight="bold" /> 下载桌面版
             </a>
             <a className="site-button site-button--ghost" href={siteHref("/pricing/")}>
-              ¥99 一次买断 <ArrowRight size={15} />
+              查看定价 <ArrowRight size={15} />
             </a>
           </div>
           <div className="hero__meta" aria-label="平台与隐私特性">
@@ -107,12 +111,12 @@ export function LandingPage() {
         </div>
       </section>
 
-      {/* —— 特性信号条：多引擎转写 / 热词校对 / 核验纪要 / 一次买断 —— */}
+      {/* —— 特性信号条 —— */}
       <section className="signal-strip" aria-label="核心特性">
         <div><Waveform size={21} /><span><strong>多引擎本地转写</strong> Whisper · Apple · SenseVoice</span></div>
         <div><MagicWand size={21} /><span><strong>热词与 AI 校对</strong> 5 大领域热词 · 留原稿</span></div>
         <div><Sparkle size={21} /><span><strong>多阶段核验纪要</strong> 长会分章 · 视觉海报</span></div>
-        <div><CloudSlash size={21} /><span><strong>本地优先买断</strong> 数据存本机 · ¥99 无订阅</span></div>
+        <div><CloudSlash size={21} /><span><strong>本地资料库</strong> 录音 · 转写 · 纪要</span></div>
       </section>
 
       {/* —— 四视图实机展示：实时双栏 / 正式纪要 / 校对与声纹 / 视觉纪要 —— */}
@@ -255,9 +259,14 @@ export function LandingPage() {
             </div>
             <h3>双栏实时与会后整理</h3>
             <p>麦克风与系统音频双轨录制、非阻塞音频导入队列、本地多引擎转写、声纹分离与应用内自动更新。</p>
-            <div className="desktop-mini">
-              <i /><b /><span />
-            </div>
+            <ProductShot
+              className="platform-card__media"
+              light={platformDesktop}
+              dark={platformDesktopDark}
+              width={1440}
+              height={960}
+              alt="MinuteFlow 桌面版会后工作区，包含会议库、AI 纪要、原音回放和 AI 问答"
+            />
           </article>
           <article className="platform-card platform-card--mobile">
             <div className="platform-card__top">
@@ -266,9 +275,14 @@ export function LandingPage() {
             </div>
             <h3>原生 SwiftUI 体验</h3>
             <p>iPhone 极简记录、iPad 三栏工作区；支持后台连续录音、中断自动恢复与停录后 Apple Speech 断档补转。</p>
-            <div className="mobile-mini">
-              <i /><b /><span />
-            </div>
+            <ProductShot
+              className="platform-card__media"
+              light={platformIPad}
+              dark={platformIPadDark}
+              width={1440}
+              height={1080}
+              alt="MinuteFlow 原生 iPad 版，横屏显示会议库、AI 纪要和 AI 问答三栏"
+            />
           </article>
         </div>
       </section>
@@ -278,7 +292,6 @@ export function LandingPage() {
         <div className="closing-cta__orb" />
         <span className="section-kicker">少一点整理，多一点推进</span>
         <h2>下一场会议，<br />让结果自然留下来。</h2>
-        <p>下载桌面版即可开始本地记录；¥99 一次买断，最多激活 2 台个人设备。</p>
         <div className="hero__actions">
           <a className="site-button site-button--primary" href={desktopDownloadHref()} target="_blank" rel="noreferrer">
             <Desktop size={17} weight="bold" /> 下载桌面版

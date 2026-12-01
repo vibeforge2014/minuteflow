@@ -259,7 +259,7 @@ export function BuyPage() {
       <header className="buy-hero">
         <span className="section-kicker">购买 MinuteFlow</span>
         <h1>
-          {formatFen(discount?.amountFen ?? priceFen)}，一次买断。
+          桌面版个人授权 {formatFen(discount?.amountFen ?? priceFen)}
           {discount && <s className="buy-list-price" aria-label={`原价 ${formatFen(priceFen)}`}>{formatFen(priceFen)}</s>}
         </h1>
         <p>扫码支付后立即获得激活码，可在最多 2 台你个人的设备上使用。支付由微信支付 / 支付宝安全处理，7 天内支持退款。</p>
