@@ -131,7 +131,7 @@ export const specSections = [
 
 /** 政策四页（定价/条款/隐私/退款）的头部元信息。 */
 export const policyMeta: Record<PolicyRoute, { eyebrow: string; title: string; summary: string }> = {
-  pricing: { eyebrow: "清晰定价", title: "一次购买，长期使用。", summary: "没有隐藏套餐，也没有自动续费。以人民币一次性购买 MinuteFlow 桌面版授权。" },
+  pricing: { eyebrow: "定价", title: "桌面版个人授权", summary: "一次性付费，可在最多 2 台个人设备激活。" },
   terms: { eyebrow: "服务条款", title: "使用 MinuteFlow 前，请了解这些约定。", summary: "本条款说明软件许可、可接受的使用方式、交易关系和双方责任。" },
   privacy: { eyebrow: "隐私政策", title: "你的会议内容，默认留在你的设备上。", summary: "本政策说明 MinuteFlow 处理哪些信息、为什么处理，以及你可以如何联系我们行使权利。" },
   refund: { eyebrow: "退款政策", title: "购买后 7 天内，可申请退款。", summary: "如果 MinuteFlow 不适合你，可在符合以下条件时通过邮件申请，款项按原支付渠道退回。" }

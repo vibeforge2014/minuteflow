@@ -1060,9 +1060,10 @@ html.marketing-mode body.site-menu-open {
 }
 
 .platform-card {
-  min-height: 460px;
-  padding: 34px;
-  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: clamp(20px, 3vw, 34px);
   background: light-dark(#f5f1ec, rgb(26 23 20));
   border: 1px solid var(--site-line);
   border-radius: 25px;
@@ -1110,84 +1111,18 @@ html.marketing-mode body.site-menu-open {
   line-height: 1.75;
 }
 
-.desktop-mini,
-.mobile-mini {
-  position: relative;
-  height: 230px;
-  margin: 35px 10px -65px;
-  overflow: hidden;
-  background: light-dark(white, rgb(31 31 31));
-  border: 1px solid light-dark(rgba(24, 30, 42, 0.1), rgb(49 43 39 / 0.1));
-  border-radius: 15px 15px 0 0;
-  box-shadow: 0 22px 45px light-dark(rgba(30, 37, 52, 0.12), rgb(0 0 0 / 0.368));
+.platform-card__media {
+  display: block;
+  margin-top: auto;
+  padding-top: 26px;
 }
 
-.desktop-mini {
-  display: grid;
-  grid-template-columns: 28% 1fr 30%;
-}
-
-.desktop-mini i {
-  background: light-dark(#f5f6f8, rgb(27 26 25));
-  border-right: 1px solid light-dark(#e5e7ea, rgb(41 38 37));
-}
-
-.desktop-mini b {
-  position: relative;
-  background:
-    linear-gradient(light-dark(#252a33, rgb(62 56 51)) 0 0) 22px 27px / 45% 8px no-repeat,
-    repeating-linear-gradient(to bottom, light-dark(#e5e7ea, rgb(41 38 37)) 0 4px, transparent 4px 13px) 22px 58px / calc(100% - 44px) 70px no-repeat;
-}
-
-.desktop-mini span {
-  background: light-dark(#fafafa, rgb(28 28 28));
-  border-left: 1px solid light-dark(#e5e7ea, rgb(41 38 37));
-}
-
-.mobile-mini {
-  width: 190px;
-  height: 275px;
-  margin: 30px auto -85px;
-  border-radius: 28px 28px 0 0;
-  box-shadow: 0 22px 45px light-dark(rgba(71, 45, 29, 0.14), rgb(0 0 0 / 0.416));
-}
-
-.mobile-mini::before {
-  position: absolute;
-  content: "";
-  width: 62px;
-  height: 16px;
-  top: 8px;
-  left: 50%;
-  transform: translateX(-50%);
-  border-radius: 10px;
-  background: light-dark(#17191d, rgb(42 38 35));
-}
-
-.mobile-mini i {
-  position: absolute;
-  width: 65%;
-  height: 10px;
-  left: 20px;
-  top: 48px;
-  border-radius: 5px;
-  background: light-dark(#262a31, rgb(62 56 51));
-}
-
-.mobile-mini b,
-.mobile-mini span {
-  position: absolute;
-  left: 20px;
-  right: 20px;
-  height: 55px;
-  top: 79px;
-  border-radius: 11px;
-  background: light-dark(#f9eee6, rgb(27 22 17));
-}
-
-.mobile-mini span {
-  top: 144px;
-  background: light-dark(#f3f4f5, rgb(25 25 24));
+.platform-card__media img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--site-line);
+  border-radius: 12px;
 }
 
 .closing-cta {
@@ -1217,12 +1152,6 @@ html.marketing-mode body.site-menu-open {
 
 .closing-cta > *:not(.closing-cta__orb) {
   position: relative;
-}
-
-.closing-cta p {
-  margin: 22px 0 0;
-  color: light-dark(#6e7480, rgb(166 154 145));
-  font-size: 14px;
 }
 
 .policy-page {
