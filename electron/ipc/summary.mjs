@@ -74,6 +74,9 @@ export function registerSummaryIpc() {
         }
       );
       signal.throwIfAborted();
+      if (importSignal && getRollingImportSignal(payload.importJobId, meetingKey) !== importSignal) {
+        throw new DOMException("Import summary aborted", "AbortError");
+      }
       return { ...summary, updatedAt: finishedAt(), generationMode: "online", sourceThroughMs, stale: false };
     } finally {
       if (activeSummaryRequests.get(meetingKey) === controller) activeSummaryRequests.delete(meetingKey);

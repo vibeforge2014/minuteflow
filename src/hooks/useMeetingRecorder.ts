@@ -196,7 +196,8 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
     // 录音滚动与手动生成保持既有行为不变。
     if (rollingImport && !llmProfile) return;
     const importStillRolling = () => !rollingImport
-      || (importJobRef.current?.id === rollingImport.id && shouldRollImportSummary(importJobRef.current));
+      || importJobRef.current?.id !== rollingImport.id
+      || shouldRollImportSummary(importJobRef.current);
     const isFinal = final ?? !["recording", "paused"].includes(current.status);
     const finalTranscript = current.transcript.filter((segment) => segment.status === "final");
     const sourceThroughMs = finalTranscript.reduce((maximum, segment) => Math.max(maximum, segment.endMs), 0);
