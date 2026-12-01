@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.49",
+  "version": "0.1.50",
   "platform": "darwin",
   "architectures": [
     "arm64"
   ],
-  "publishedAt": "2026-11-26T07:59:25Z",
+  "publishedAt": "2026-12-01T16:20:38Z",
   "minimumSystemVersion": "14.2",
-  "notes": "MinuteFlow 0.1.49 已发布。包含最新的功能改进、兼容性优化与问题修复。",
+  "notes": "MinuteFlow 0.1.50 已发布。包含最新的功能改进、兼容性优化与问题修复。",
   "downloadUrl": "../downloads/macos/latest/",
-  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.49",
-  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.49/MinuteFlow-0.1.49-macOS-arm64.dmg",
-  "sha256": "fd33f6a4bfaa5a13b97c48051904f6079c37903b1d568b7f9c6aa2d3452f0342"
+  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.50",
+  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.50/MinuteFlow-0.1.50-macOS-arm64.dmg",
+  "sha256": "92eaaf426247ccc04fcfb8539c6c1eb95912c7cb0096a68cefac8be91bd2f591"
 }
