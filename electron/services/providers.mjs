@@ -353,6 +353,23 @@ function coerceStringList(value) {
     .filter((item) => typeof item === "string" && item.trim());
 }
 
+/**
+ * 证据编号归一：模型常把 ["S3","S7"] 写成 "S3, S7"、单个 "S3" 或数字。
+ * 一律转成字符串数组；无法识别时给空数组——证据缺失只影响回溯，不能让整份纪要被拒。
+ */
+export function coerceEvidenceIds(value) {
+  const list = Array.isArray(value)
+    ? value
+    : typeof value === "string"
+      ? value.split(/[\s,，;；、]+/)
+      : typeof value === "number"
+        ? [value]
+        : [];
+  return list
+    .map((item) => (typeof item === "number" ? String(item) : typeof item === "string" ? item.trim() : ""))
+    .filter(Boolean);
+}
+
 /** 行动项常见变体归一：标题别名、负责人别名、中文/英文状态值；无法辨认的字段落默认值。 */
 function coerceActionItems(value) {
   if (!Array.isArray(value)) return value;
@@ -376,10 +393,14 @@ function coerceActionItems(value) {
       const status = statusMap.find(([pattern]) => pattern.test(rawStatus ?? ""))?.[1] ?? "todo";
       return {
         ...item,
+        // 模型偶尔给数字 id：转成字符串而不是让整份纪要校验失败。
+        id: typeof item.id === "number" ? String(item.id) : typeof item.id === "string" ? item.id : undefined,
         title,
         owner: pickString(item, ["owner", "assignee", "person", "负责人"]) ?? "待确认",
         dueDate: pickString(item, ["dueDate", "due", "deadline", "期限", "时间"]) ?? "待确认",
-        status
+        status,
+        done: typeof item.done === "boolean" ? item.done : item.done === "true" || status === "done",
+        evidenceSegmentIds: coerceEvidenceIds(item.evidenceSegmentIds ?? item.evidence ?? item.segmentIds)
       };
     })
     .filter(Boolean);
@@ -441,7 +462,9 @@ export function validateOnlineSummary(value, sources) {
   }));
   summary.actionItems = summary.actionItems.map((item) => ({
     ...item,
-    evidenceSegmentIds: [...new Set(item.evidenceSegmentIds.map((reference) => ids.get(reference.trim())).filter(Boolean))]
+    evidenceSegmentIds: [...new Set(item.evidenceSegmentIds.map((reference) =>
+      ids.get(reference) ?? (/^\d+$/.test(reference) ? ids.get(`S${reference}`) : undefined)
+    ).filter(Boolean))]
   }));
   const times = new Map();
   for (const { time, timeMs } of sources) {

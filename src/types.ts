@@ -893,6 +893,7 @@ export interface MeetingAPI {
   summary: {
     generate(payload: {
       meetingId: string;
+      importJobId?: string;
       profileId?: string;
       final: boolean;
       input: {

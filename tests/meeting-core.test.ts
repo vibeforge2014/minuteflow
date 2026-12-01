@@ -3035,15 +3035,21 @@ describe("导入任务的进度与可操作性文案", () => {
     expect(isActiveImportJob(base({ status: "complete" }))).toBe(false);
   });
 
-  it("只在转写阶段滚动生成阶段性纪要，识别/总结阶段交给主进程终稿", () => {
+  it("转写与说话人识别阶段滚动生成阶段性纪要，总结阶段交给主进程终稿", () => {
     expect(shouldRollImportSummary(undefined)).toBe(false);
     expect(shouldRollImportSummary(base({ status: "transcribing" }))).toBe(true);
     // 分段推送时 status 可能已推进但 stage 仍是 transcribing。
     expect(shouldRollImportSummary(base({ status: "diarizing", stage: "transcribing" }))).toBe(true);
-    expect(shouldRollImportSummary(base({ status: "diarizing", stage: "diarizing" }))).toBe(false);
+    // 识别在长音频上可能需要数分钟：期间继续滚动，右侧 AI 纪要不再长时间空白。
+    expect(shouldRollImportSummary(base({ status: "diarizing", stage: "diarizing" }))).toBe(true);
     expect(shouldRollImportSummary(base({ status: "summarizing", stage: "summarizing" }))).toBe(false);
     expect(shouldRollImportSummary(base({ status: "complete", stage: "complete" }))).toBe(false);
     expect(shouldRollImportSummary(base({ status: "transcribing", autoSummarize: false }))).toBe(false);
+    expect(shouldRollImportSummary(base({ status: "diarizing", stage: "summarizing" }))).toBe(false);
+    for (const status of ["cancelled", "failed", "waiting_for_network", "queued", "summarizing"] as const) {
+      expect(shouldRollImportSummary(base({ status, stage: "transcribing" }))).toBe(false);
+      expect(shouldRollImportSummary(base({ status, stage: "diarizing" }))).toBe(false);
+    }
   });
 
   it("重试会清掉上一轮分离的耗时/阶段字段，避免界面继续显示旧进度", () => {

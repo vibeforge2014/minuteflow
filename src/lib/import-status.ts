@@ -26,13 +26,11 @@ export function isActiveImportJob(job?: ImportJob) {
 }
 
 /**
- * 导入转写期间是否应滚动生成阶段性纪要。
- * 仅「正在转写」阶段启用：说话人识别/生成终稿阶段交给主进程终稿，避免两条写路径
- * 互相覆盖；用户关闭了自动生成时不启用。
+ * 转写和说话人识别进行中可生成阶段性纪要。stage 保留断点，取消或失败后仍可能指向原阶段。
  */
 export function shouldRollImportSummary(job?: ImportJob) {
-  if (!job || job.autoSummarize === false) return false;
-  return job.status === "transcribing" || job.stage === "transcribing";
+  return Boolean(job && job.autoSummarize !== false && job.stage !== "summarizing"
+    && (job.status === "transcribing" || job.status === "diarizing"));
 }
 
 export function isRetryableImportJob(job?: ImportJob) {

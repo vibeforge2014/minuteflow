@@ -2,6 +2,7 @@
 import { SUMMARY_TEMPLATE_IDS } from "../../shared/summary-templates.mjs";
 import { listModelProfiles, loadMeeting, saveMeeting } from "../database.mjs";
 import { resolveProfile } from "../services/import-profiles.mjs";
+import { getRollingImportSignal } from "../services/import-queue.mjs";
 import { readSecret } from "../services/secrets.mjs";
 import {
   generateVisualSummaryWithOpenAICompatible,
@@ -51,7 +52,10 @@ export function registerSummaryIpc() {
       ? profiles.find((item) => item.id === preferences.reviewProfileId && item.kind === "llm")
       : undefined;
     const meetingKey = typeof payload.meetingId === "string" ? payload.meetingId : "default";
+    const importSignal = payload.importJobId ? getRollingImportSignal(payload.importJobId, meetingKey) : undefined;
+    if (payload.importJobId && !importSignal) throw new DOMException("Import summary aborted", "AbortError");
     const controller = new AbortController();
+    const signal = importSignal ? AbortSignal.any([controller.signal, importSignal]) : controller.signal;
     activeSummaryRequests.set(meetingKey, controller);
     try {
       const summary = await runSummaryPipeline(
@@ -63,12 +67,13 @@ export function registerSummaryIpc() {
           qualityMode,
           reviewProfile,
           reviewApiKey: reviewProfile ? (reviewProfile.transport === "ollama" ? "" : readSecret(reviewProfile.secretId)) : undefined,
-          signal: controller.signal,
+          signal,
           onOutput: () => {
             if (!event.sender.isDestroyed()) event.sender.send("summary:output", meetingKey);
           }
         }
       );
+      signal.throwIfAborted();
       return { ...summary, updatedAt: finishedAt(), generationMode: "online", sourceThroughMs, stale: false };
     } finally {
       if (activeSummaryRequests.get(meetingKey) === controller) activeSummaryRequests.delete(meetingKey);

@@ -16,6 +16,7 @@ import { useMeetingStore } from "../store/meetingStore";
 import type { ImportJob, Meeting } from "../types";
 import { mergeSummaryRevision } from "../lib/summary";
 import { formatDuration } from "../lib/format";
+import { shouldRollImportSummary } from "../lib/import-status";
 
 export interface AudioLevels { microphone: number; system: number }
 
@@ -185,16 +186,17 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
     // 定时滚动纪要：录音会话总结正在录的那场（即使界面已切走）；导入转写总结当前
     // 正在看的那场（没有 recording meeting 时回退）。手动点击总结当前查看的会议。
     const selected = meetingRef.current;
-    const current = automatic ? (resolveRecordingMeeting()
-      ?? (importTranscribingRef.current
-        ? useMeetingStore.getState().meetings.find((item) => item.id === selected?.id)
-        : undefined))
-      : useMeetingStore.getState().meetings.find((item) => item.id === selected?.id);
+    const recording = automatic ? resolveRecordingMeeting() : undefined;
+    const rollingImport = automatic && !recording && importTranscribingRef.current ? importJobRef.current : undefined;
+    const meetingId = automatic ? rollingImport?.meetingId : selected?.id;
+    const current = recording ?? useMeetingStore.getState().meetings.find((item) => item.id === meetingId);
     if (!current || summaryBusyRef.current) return;
     // 导入转写的自动滚动没配总结模型时静默跳过：定时器每间隔触发，否则会反复弹
     // 「请先配置」toast。转写完成后主进程会进入 waiting_for_summary_model 给出明确提示；
     // 录音滚动与手动生成保持既有行为不变。
-    if (automatic && !llmProfile && importTranscribingRef.current) return;
+    if (rollingImport && !llmProfile) return;
+    const importStillRolling = () => !rollingImport
+      || (importJobRef.current?.id === rollingImport.id && shouldRollImportSummary(importJobRef.current));
     const isFinal = final ?? !["recording", "paused"].includes(current.status);
     const finalTranscript = current.transcript.filter((segment) => segment.status === "final");
     const sourceThroughMs = finalTranscript.reduce((maximum, segment) => Math.max(maximum, segment.endMs), 0);
@@ -216,6 +218,7 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
     try {
       const { degraded, degradedReason, visualDegraded, visualDegradedReason, ...summary } = await api.summary.generate({
         meetingId: current.id,
+        importJobId: rollingImport?.id,
         profileId: llmProfile?.id,
         final: isFinal,
         input: {
@@ -231,7 +234,7 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
       const latest = useMeetingStore.getState().meetings.find((item) => item.id === current.id);
       // 新转录在模型生成期间到达是正常情况：把结果合入最新快照，并将尚未覆盖部分标记
       // 为 stale。人工锁定字段始终由 mergeSummaryRevision 保留，不再整次丢弃结果。
-      if (!latest) return;
+      if (!latest || !importStillRolling()) return;
       // 导入期间：若主进程已进入终稿总结或已完成终稿（generationMode=online 且覆盖到本次或更晚），
       // 丢弃迟到的阶段性滚动结果，避免覆盖终稿；在 diarizing 阶段允许在途阶段性纪要正常落盘展示。
       const activeJob = importJobRef.current;
@@ -261,7 +264,7 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
       // 「取消生成」触发的 AbortError 是用户主动结束请求，不是失败，静默收尾即可。
       const abort = (error as { name?: string })?.name === "AbortError"
         || /abort/i.test(String((error as Error)?.message ?? ""));
-      if (!abort) setWarning(error instanceof Error ? error.message : "生成纪要失败");
+      if (!abort && importStillRolling()) setWarning(error instanceof Error ? error.message : "生成纪要失败");
     } finally {
       summaryBusyRef.current = false;
       setSummaryProgress(null);

@@ -80,6 +80,7 @@ export const IPC_CONTRACT = {
   // —— 纪要 ——
   "summary:generate": z.tuple([loose({
     meetingId: id,
+    importJobId: optionalId,
     profileId: optionalId,
     final: z.boolean().nullish(),
     input: loose({ transcript: z.array(z.unknown()) })
