@@ -1,8 +1,8 @@
 name: Sync release assets to zensoft.top
 
 # 把 GitHub Release 的安装包同步到官网下载目录 /minuteflow/dl/<tag>/，
-# 并把两个更新清单（latest-macos.json / latest-windows.json）的 assetUrl
-# 改写为官网地址。发布（release published）自动触发；也可手动补同步历史版本。
+# 并把随该版本发布的平台更新清单改写为官网地址。只有 macOS 安装包时保留 Windows 清单。
+# 发布（release published）自动触发；也可手动补同步历史版本。
 # 下载侧仍保留 GitHub Releases 兜底：清单 assetUrl 可用 --asset-source github
 # 临时回退，redirect 页对两种地址都信任。
 
@@ -72,8 +72,8 @@ jobs:
           cd release
           dmg="$(find . -maxdepth 1 -name '*.dmg' -print -quit)"
           exe="$(find . -maxdepth 1 -name '*Setup*.exe' -print -quit)"
-          if [ -z "$dmg" ] || [ -z "$exe" ]; then
-            echo "::error::Release must contain a .dmg and a *Setup*.exe asset"
+          if [ -z "$dmg" ]; then
+            echo "::error::Release must contain a macOS .dmg asset"
             exit 1
           fi
           # 校验文件里的路径可能带生成目录前缀（如 release/xxx.dmg），
@@ -96,10 +96,12 @@ jobs:
             fi
             echo "$label 校验通过。"
           }
-          if [ -f "${exe}.sha256" ]; then
-            verify_sums "$exe" "${exe}.sha256" "Windows 安装包"
-          else
-            echo "::warning::No .sha256 sidecar for the Windows installer"
+          if [ -n "$exe" ]; then
+            if [ -f "${exe}.sha256" ]; then
+              verify_sums "$exe" "${exe}.sha256" "Windows 安装包"
+            else
+              echo "::warning::No .sha256 sidecar for the Windows installer"
+            fi
           fi
           sums="$(find . -maxdepth 1 -iname '*SHA256*.txt' -print -quit)"
           if [ -n "$sums" ]; then
@@ -159,10 +161,10 @@ jobs:
             -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30" \
             release/ "$SSH_USER@$SSH_HOST:/var/www/zensoft/sites/minuteflow/dl/$TAG/"
           # electron-updater feed 常驻稳定路径（不随版本变化），app-update.yml 指向这里。
-          if [ -f public/releases/latest-mac.yml ]; then
+          if [ -f release/latest-mac.yml ]; then
             $SSH_CMD "mkdir -p /var/www/zensoft/sites/minuteflow/dl/auto-update"
             rsync -az -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new" \
-              public/releases/latest-mac.yml \
+              release/latest-mac.yml \
               "$SSH_USER@$SSH_HOST:/var/www/zensoft/sites/minuteflow/dl/auto-update/latest-mac.yml"
           fi
           echo "files<<EOF" >> "$GITHUB_OUTPUT"
@@ -187,8 +189,8 @@ jobs:
           fi
           aws s3 cp release/ "s3://minuteflow-releases/$TAG/" --recursive \
             --endpoint-url "$R2_S3_ENDPOINT" --content-type "application/octet-stream"
-          if [ -f public/releases/latest-mac.yml ]; then
-            aws s3 cp public/releases/latest-mac.yml "s3://minuteflow-releases/auto-update/latest-mac.yml" \
+          if [ -f release/latest-mac.yml ]; then
+            aws s3 cp release/latest-mac.yml "s3://minuteflow-releases/auto-update/latest-mac.yml" \
               --endpoint-url "$R2_S3_ENDPOINT" --content-type "text/yaml"
           fi
           echo "R2 同步完成：s3://minuteflow-releases/$TAG/"
@@ -214,7 +216,7 @@ jobs:
               fail=1
             fi
           done <<< "${{ steps.upload.outputs.files }}"
-          if [ -f public/releases/latest-mac.yml ]; then
+          if [ -f release/latest-mac.yml ]; then
             feed_status="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 60 \
               "https://zensoft.top/minuteflow/dl/auto-update/latest-mac.yml")"
             if [ "$feed_status" = "200" ]; then
@@ -249,15 +251,22 @@ jobs:
           git pull --ff-only origin main
           node scripts/write-release-manifest.mjs \
             --version "$VERSION" --dmg "$dmg" --published-at "$published_at"
-          node scripts/write-release-manifest.mjs \
-            --version "$VERSION" --setup "$exe" --published-at "$published_at"
+          if [ -f release/latest-mac.yml ]; then
+            cp release/latest-mac.yml public/releases/latest-mac.yml
+          fi
+          if [ -n "$exe" ]; then
+            node scripts/write-release-manifest.mjs \
+              --version "$VERSION" --setup "$exe" --published-at "$published_at"
+          fi
           # R2 的 Worker 对 /releases/* 只缓存 60 秒，清单必须每次同步进 R2，
           # 否则 Worker 上线后清单会停留在旧版本。
           if [ -n "$R2_S3_ENDPOINT" ]; then
             aws s3 cp public/releases/latest-macos.json "s3://minuteflow-releases/releases/" \
               --endpoint-url "$R2_S3_ENDPOINT" --content-type "application/json"
-            aws s3 cp public/releases/latest-windows.json "s3://minuteflow-releases/releases/" \
-              --endpoint-url "$R2_S3_ENDPOINT" --content-type "application/json"
+            if [ -n "$exe" ]; then
+              aws s3 cp public/releases/latest-windows.json "s3://minuteflow-releases/releases/" \
+                --endpoint-url "$R2_S3_ENDPOINT" --content-type "application/json"
+            fi
           fi
           if git diff --quiet -- public/releases/; then
             echo "清单已是最新。"

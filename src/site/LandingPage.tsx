@@ -64,7 +64,7 @@ export function LandingPage() {
         <div className="hero__content">
           <div className="eyebrow-chip">
             <span className="status-dot" />
-            v0.1.49 · 本地优先 · 为中文会议而生
+            本地优先 · 为中文会议而生
           </div>
           <h1>会议在流动，<br />好想法不再溜走。</h1>
           <p className="hero__lede">

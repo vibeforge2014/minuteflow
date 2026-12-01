@@ -55,7 +55,7 @@ export function SpecsPage() {
   return (
     <main className="spec-page" id="main-content" tabIndex={-1}>
       <section className="spec-hero">
-        <span className="eyebrow-chip"><FileText size={15} weight="fill" /> 产品规格 · v0.1.49</span>
+        <span className="eyebrow-chip"><FileText size={15} weight="fill" /> 产品规格</span>
         <h1>功能边界，<br />清清楚楚。</h1>
         <p>从多引擎本地转写、领域热词校对、说话人声纹分离到多阶段核验纪要，一页了解 MinuteFlow 当前版本的完整能力。</p>
         <div className="spec-hero__meta">
