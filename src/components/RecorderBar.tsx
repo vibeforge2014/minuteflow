@@ -14,6 +14,7 @@ import {
   PencilSimple,
   Play,
   SpeakerHigh,
+  SpeakerSlash,
   Stop,
   WarningCircle,
   Waveform
@@ -45,6 +46,10 @@ interface RecorderBarProps {
   onSelectSttProfile(profileId: string): void;
   /** 打开设置 → 转录（未配置/异常时的去设置入口）。 */
   onManageTranscription(): void;
+  /** 当前会话是否正在采集系统/应用声音（支持录音中动态开关）。 */
+  systemAudioActive?: boolean;
+  systemAudioBusy?: boolean;
+  onToggleSystemAudio?(): void;
   /** 实时转写连续失败：徽标转为「转写异常 · 去修复」，点击直达本地 Whisper 配置。 */
   transcriptionFailed?: boolean;
   onFixTranscription?(): void;
@@ -68,6 +73,9 @@ export function RecorderBar({
   activeSttProfileName,
   onSelectSttProfile,
   onManageTranscription,
+  systemAudioActive = false,
+  systemAudioBusy = false,
+  onToggleSystemAudio,
   transcriptionFailed = false,
   onFixTranscription,
   onStart,
@@ -136,8 +144,24 @@ export function RecorderBar({
           <>
             {phase === "recording" && <div className="recorder-levels">
               <Level label="麦克风" icon={<Microphone size={14} />} levels={levels} track="microphone" />
-              {meeting.mode === "online" && <Level label="系统声音" icon={<SpeakerHigh size={14} />} levels={levels} track="system" />}
+              {systemAudioActive && <Level label="系统声音" icon={<SpeakerHigh size={14} />} levels={levels} track="system" />}
             </div>}
+            {active && onToggleSystemAudio && (
+              <button
+                type="button"
+                className={`system-audio-toggle ${systemAudioActive ? "is-active" : ""}`}
+                aria-pressed={systemAudioActive}
+                aria-label={systemAudioActive ? "已开启收录应用声音，点击关闭" : "未收录应用声音，点击开启"}
+                title={systemAudioActive
+                  ? "正在收录系统/应用声音（点击关闭，改为仅录麦克风）"
+                  : "开启收录系统/应用声音（腾讯会议、飞书、Zoom 等）"}
+                disabled={systemAudioBusy}
+                onClick={onToggleSystemAudio}
+              >
+                {systemAudioActive ? <SpeakerHigh size={16} weight="fill" /> : <SpeakerSlash size={16} />}
+                <span>应用声音</span>
+              </button>
+            )}
             {transcriptionFailed && transcriptionReady ? (
               <button
                 type="button"

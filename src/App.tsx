@@ -51,7 +51,7 @@ import { api } from "./lib/api";
 import type { CreateMeetingInput, Meeting, ModelProfile, SystemPermissionStatus } from "./types";
 import { buildRecordingReadiness, deriveWorkspaceStage, isImportedMeeting, isLocalTranscriptionTransport, shouldAutoOpenRightPanel, shouldUseTranscriptionWorkspace, type WorkspaceStage } from "./lib/workspace";
 import { describeImportProcessing, isActiveImportJob, selectMeetingImportJob, shouldRollImportSummary } from "./lib/import-status";
-import { finishPermissionSetup, shouldOpenPermissionSetup } from "./lib/permissions";
+import { finishPermissionSetup, shouldOpenPermissionSetup, SYSTEM_AUDIO_PERMISSION_REQUIRED } from "./lib/permissions";
 import { applyAppearance } from "./lib/appearance";
 import { withViewTransition } from "./lib/motion";
 
@@ -249,8 +249,10 @@ export function App() {
   const recordingReadiness = useMemo(() => meeting ? buildRecordingReadiness({
     mode: meeting.mode,
     microphone: permissionStatus?.microphone ?? null,
+    screen: permissionStatus?.screen ?? null,
+    systemAudioRequired: permissionStatus?.systemAudioRequired ?? false,
     transcriptionProfileName: transcriptionProfile?.name
-  }) : null, [meeting, permissionStatus?.microphone, transcriptionProfile?.name]);
+  }) : null, [meeting, permissionStatus?.microphone, permissionStatus?.screen, permissionStatus?.systemAudioRequired, transcriptionProfile?.name]);
 
   // 会前只读取权限状态，不触发系统授权；真正的麦克风请求仍由“开始录音”动作负责。
   const refreshPermissionStatus = useCallback(async () => {
@@ -301,6 +303,12 @@ export function App() {
     if (recorder.warning.startsWith("[MICROPHONE_PERMISSION_REQUIRED]")) {
       setPermissionsOpen(true);
       recorder.setWarning(null);
+      return;
+    }
+    if (recorder.warning.startsWith(SYSTEM_AUDIO_PERMISSION_REQUIRED)) {
+      const message = recorder.warning.replace(/^\[SYSTEM_AUDIO_PERMISSION_REQUIRED]\s*/, "");
+      recorder.setWarning(null);
+      notify(message, { label: "去授权", run: () => setPermissionsOpen(true) });
       return;
     }
     const message = recorder.warning;
@@ -355,11 +363,11 @@ export function App() {
     return created;
   };
 
-  /** 免填写的一键开会：自动命名、固定线下麦克风模式，创建后立即开始录音转录。 */
+  /** 免填写的一键开会：自动命名、沿用「新建会议默认模式」（默认线上麦克风 + 系统音频），创建后立即开始录音转录。 */
   const handleQuickStart = () => {
     void handleCreate({
       title: quickMeetingTitle(),
-      mode: "offline",
+      mode: preferences.defaultMode === "offline" ? "offline" : "online",
       participants: ["我"],
       goals: [],
       tags: []
@@ -691,6 +699,9 @@ export function App() {
                 activeSttProfileName={recorder.activeSttProfile?.name}
                 onSelectSttProfile={(profileId) => recorder.selectSttProfile(profileId)}
                 onManageTranscription={() => openSettings("transcription")}
+                systemAudioActive={recorder.systemAudioActive}
+                systemAudioBusy={recorder.systemAudioBusy}
+                onToggleSystemAudio={() => void recorder.toggleSystemAudio()}
                 transcriptionFailed={Boolean(recorder.transcriptionFailure)}
                 onFixTranscription={() => openSettings("transcription", "local-whisper")}
                 onStart={async () => {

@@ -41,6 +41,7 @@ export interface RecordingReadiness {
   items: RecordingReadinessItem[];
   hasTranscription: boolean;
   microphoneNeedsAttention: boolean;
+  systemAudioNeedsAttention: boolean;
 }
 
 /**
@@ -131,20 +132,30 @@ export function deriveWorkspaceStage(
 export function buildRecordingReadiness(input: {
   mode: MeetingMode;
   microphone: SystemPermissionValue | null;
+  screen?: SystemPermissionValue | null;
+  systemAudioRequired?: boolean;
   transcriptionProfileName?: string;
 }): RecordingReadiness {
   const microphone = describeMicrophone(input.microphone);
   const transcriptionReady = Boolean(input.transcriptionProfileName);
+  const systemAudioNeedsAttention = Boolean(
+    input.mode === "online"
+    && input.systemAudioRequired
+    && input.screen
+    && input.screen !== "granted"
+  );
 
   return {
     hasTranscription: transcriptionReady,
     microphoneNeedsAttention: microphone.tone === "attention",
+    systemAudioNeedsAttention,
     items: [
       {
         id: "capture",
         label: "录音范围",
         value: input.mode === "online" ? "麦克风 + 系统音频" : "仅麦克风",
-        tone: "ready"
+        detail: systemAudioNeedsAttention ? "系统音频尚未授权，开始时将先录麦克风。" : undefined,
+        tone: systemAudioNeedsAttention ? "attention" : "ready"
       },
       {
         id: "microphone",

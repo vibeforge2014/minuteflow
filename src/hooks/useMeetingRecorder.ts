@@ -58,6 +58,9 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
   // 待完成转写任务数，展示“转录队列”积压。
   const [queue, setQueue] = useState(0);
   const [warning, setWarning] = useState<string | null>(null);
+  /** 当前录音会话是否正在有效采集系统/应用音频轨（支持录音中动态开关，也反映权限降级态）。 */
+  const [systemAudioActive, setSystemAudioActive] = useState(false);
+  const [systemAudioBusy, setSystemAudioBusy] = useState(false);
   // 实时转写重试耗尽后的持久故障态：转写面板/录音条据此展示「改用本地 Whisper」等入口。
   // 与 warning（Toast）分离，避免失败提示 3 秒后消失、用户来不及处理。
   const [transcriptionFailure, setTranscriptionFailure] = useState<LiveTranscriptionFailure | null>(null);
@@ -461,6 +464,7 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
     stopRequestedDuringStartRef.current = false;
     setPhase("starting");
     setWarning(null);
+    setSystemAudioActive(false);
     transcriptionFailureDismissedRef.current = false;
     setTranscriptionFailure(null);
     try {
@@ -468,6 +472,7 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
         onLevel: publishLevels,
         onTranscriptionQueue: setQueue,
         onWarning: setWarning,
+        onSystemAudioChange: setSystemAudioActive,
         onTranscriptionFailure: (failure) => {
           if (!transcriptionFailureDismissedRef.current) setTranscriptionFailure(failure);
         },
@@ -572,9 +577,31 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
       recordingMeetingRef.current = null;
       setRecordingMeetingId(null);
       setPhase("idle");
+      setSystemAudioActive(false);
       publishLevels({ microphone: 0, system: 0 });
     }
   }, [dropProvisionalTranscript, elapsed, flushMeeting, meeting, phase, publishLevels, resolveRecordingMeeting, updateMeeting]);
+
+  /** 录音中实时开关系统/应用音频采集（无需停止重录）；成功切换后同步更新会议 mode。 */
+  const toggleSystemAudio = useCallback(async () => {
+    const recorder = recorderRef.current;
+    const target = resolveRecordingMeeting() ?? meeting;
+    if (!recorder || !target || !["recording", "paused"].includes(phase) || systemAudioBusy) return;
+    if (systemAudioActive) {
+      recorder.disableSystemAudio();
+      await updateMeeting(target.id, (current) => ({ ...current, mode: "offline" }));
+      return;
+    }
+    setSystemAudioBusy(true);
+    try {
+      const enabled = await recorder.enableSystemAudio();
+      if (enabled) {
+        await updateMeeting(target.id, (current) => ({ ...current, mode: "online" }));
+      }
+    } finally {
+      setSystemAudioBusy(false);
+    }
+  }, [meeting, phase, resolveRecordingMeeting, systemAudioActive, systemAudioBusy, updateMeeting]);
 
   useEffect(() => () => {
     if (timerRef.current) window.clearInterval(timerRef.current);
@@ -634,6 +661,9 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
     selectSttProfile: setRecordingSttProfileId,
     /** 本场实际使用的转写档案（勾选 > 默认档 > 第一条可用），录音条/准备卡展示用。 */
     activeSttProfile: sttProfile,
+    systemAudioActive,
+    systemAudioBusy,
+    toggleSystemAudio,
     warning,
     transcriptionFailure,
     summaryBusy,

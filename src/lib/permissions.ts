@@ -2,6 +2,8 @@ import type { MeetingPreferences, SystemPermissionValue } from "../types";
 
 /** 录音 hook/App 用它把普通采集失败和需要展示权限引导的失败区分开。 */
 export const MICROPHONE_PERMISSION_REQUIRED = "[MICROPHONE_PERMISSION_REQUIRED]";
+/** macOS 屏幕/系统音频权限未开启时的降级告警前缀：不阻断麦克风录音，只提示「去开启」引导。 */
+export const SYSTEM_AUDIO_PERMISSION_REQUIRED = "[SYSTEM_AUDIO_PERMISSION_REQUIRED]";
 
 /** 只要状态不是明确 granted 就尝试请求；真实可用性最终仍由 getUserMedia 决定。 */
 export function shouldRequestMicrophone(status: SystemPermissionValue) {

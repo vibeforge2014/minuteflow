@@ -10,7 +10,12 @@
 import { shouldShowTranscriptionPlaceholder } from "./audio-activity";
 import { resolveTranscriptionLanguage } from "../lib/transcription-presets";
 import { api } from "../lib/api";
-import { isMicrophonePermissionError, MICROPHONE_PERMISSION_REQUIRED, shouldRequestMicrophone } from "../lib/permissions";
+import {
+  isMicrophonePermissionError,
+  MICROPHONE_PERMISSION_REQUIRED,
+  shouldRequestMicrophone,
+  SYSTEM_AUDIO_PERMISSION_REQUIRED
+} from "../lib/permissions";
 import type { AudioTrackKind, Meeting, ModelProfile, TranscriptSegment, TranscriptionChunkResult, TranscriptionTimeRange } from "../types";
 
 /** 可直接采集的轨道类型（"mixed" 仅用于已落盘的合成产物，不能采集）。 */
@@ -52,12 +57,16 @@ interface RecordingCallbacks {
   onTranscriptionFailure?(failure: LiveTranscriptionFailure): void;
   /** 实时转写恢复成功（此前处于失败状态），UI 可收起失败提示。 */
   onTranscriptionRecovered?(): void;
+  /** 系统/应用音频轨实际采集状态变化（开启 / 关闭 / 权限降级），驱动录音条实时开关与电平显示。 */
+  onSystemAudioChange?(active: boolean): void;
 }
 
 /** 一条已绑定的采集轨道：流、归档录制器、块序号与在途落盘任务集合。 */
 interface RecorderBinding {
   track: CaptureTrack;
   stream: MediaStream;
+  /** 原始采集流（例如 getDisplayMedia 返回的含静默视频轨的流），收尾时一并释放防止轨道泄漏。 */
+  sourceStream?: MediaStream;
   archive: MediaRecorder;
   offsetMs: number;
   coveredThroughMs: number;
@@ -179,15 +188,25 @@ export class MeetingRecorder {
   private stopTranscription = false;
   private paused = false;
   private audioContext: AudioContext | null = null;
+  /** 各轨道的电平分析器：录音中途动态挂接系统音频轨时直接注册进来，无需重建 rAF 采样循环。 */
+  private analysers = new Map<CaptureTrack, AnalyserNode>();
   /** 电平表 rAF 句柄，stop 时取消。 */
   private analyserFrame = 0;
+  /** 系统/应用音频轨当前是否处于有效采集状态。 */
+  private systemAudioActive = false;
+  /** 用户在录音中手动暂停系统音频轨时为 true：保留既有容器句柄避免 WebM 拼接损坏。 */
+  private systemAudioMuted = false;
+  private systemAudioToggling = false;
   private transcriptionQueue = 0;
   /** 在途转录请求；停止时只在有限宽限期内等待，网关挂起不能拖住录音收尾。 */
   private pendingTranscriptions = new Set<Promise<void>>();
   /** 停止时仍有转写请求未返回：随后到达的结果直接丢弃，避免写入已收尾的会议。 */
   private discardLateTranscriptions = false;
-  /** 正在采集的 8 秒独立转写块；停止时立即停掉，不必等满 8 秒。 */
-  private standaloneRecorders = new Set<() => void>();
+  /** 正在采集的 8 秒独立转写块（按轨分组）；停止或关闭系统音时可定点立即结束。 */
+  private standaloneRecorders = new Map<CaptureTrack, Set<() => void>>([
+    ["microphone", new Set()],
+    ["system", new Set()]
+  ]);
   private transcriptionStates = new Map<CaptureTrack, TrackTranscriptionState>();
   /**
    * 每条轨道最近已定稿的文本尾部。Whisper 系引擎的 initial_prompt 带上前文后，
@@ -247,9 +266,9 @@ export class MeetingRecorder {
       // 让 Chromium 用实际采集结果纠正可能过期的 systemPreferences 状态。
       await api.system.requestMicrophone().catch(() => undefined);
     }
-    if (this.meeting.mode === "online" && permissions.systemAudioRequired && permissions.screen !== "granted") {
-      throw new Error("系统音频权限未就绪。请在系统设置中重新授权；MinuteFlow 不会在录音时弹出权限申请。");
-    }
+    const systemPermissionMissing = this.meeting.mode === "online"
+      && permissions.systemAudioRequired
+      && permissions.screen !== "granted";
     const session = await api.recordings.start(this.meeting.id);
     this.sessionId = session.sessionId;
     try {
@@ -277,28 +296,15 @@ export class MeetingRecorder {
       await this.bindStream("microphone", microphone);
 
       if (this.meeting.mode === "online") {
-        try {
-          // 屏幕采集只为了拿到系统音频轨：请求最小规格视频（部分平台强制要求视频轨）后立即禁用。
-          const display = await this.requestDisplayMedia({
-            video: { width: { ideal: 2 }, height: { ideal: 2 }, frameRate: { ideal: 1, max: 1 } },
-            audio: true
-          }, 30_000);
-          const audioTracks = display.getAudioTracks();
-          if (audioTracks.length) {
-            await this.bindStream("system", new MediaStream(audioTracks));
-            for (const videoTrack of display.getVideoTracks()) videoTrack.enabled = false;
-          } else {
-            this.callbacks.onWarning("系统音频流为空，将继续录制麦克风。请检查系统录音权限。");
-            for (const track of display.getTracks()) track.stop();
-          }
-        } catch (error) {
-          if (this.startCancelled) throw error;
-          this.callbacks.onWarning(
-            error instanceof Error && error.name === "NotAllowedError"
-              ? "未授权系统音频，将继续录制麦克风。"
-              : "系统音频启动失败，将继续录制麦克风。"
-          );
+        if (systemPermissionMissing) {
+          // 系统音频权限尚未开启时顺滑降级为先录麦克风，绝不阻断开会也不私自弹出系统权限框。
+          this.setSystemAudioActive(false);
+          this.callbacks.onWarning(`${SYSTEM_AUDIO_PERMISSION_REQUIRED} 系统音频权限未开启，当前仅录制麦克风。`);
+        } else {
+          await this.attachSystemAudioStream();
         }
+      } else {
+        this.setSystemAudioActive(false);
       }
       if (this.startCancelled) throw new Error("录音启动已取消。");
       this.startLevelMeter();
@@ -306,7 +312,7 @@ export class MeetingRecorder {
     } catch (error) {
       for (const binding of this.bindings) {
         if (binding.archive.state !== "inactive") binding.archive.stop();
-        for (const track of binding.stream.getTracks()) track.stop();
+        this.stopBindingTracks(binding);
       }
       await api.recordings.abort({
         meetingId: this.meeting.id,
@@ -316,13 +322,111 @@ export class MeetingRecorder {
     }
   }
 
+  private setSystemAudioActive(active: boolean) {
+    this.systemAudioActive = active;
+    this.callbacks.onSystemAudioChange?.(active);
+  }
+
+  private stopBindingTracks(binding: RecorderBinding) {
+    for (const track of binding.stream.getTracks()) track.stop();
+    if (binding.sourceStream) {
+      for (const track of binding.sourceStream.getTracks()) track.stop();
+    }
+  }
+
+  /** 请求系统音频回环流并绑定到 "system" 采集轨（启动与录音中动态开启共用）。 */
+  private async attachSystemAudioStream(): Promise<boolean> {
+    try {
+      // 屏幕采集只为了拿到系统音频轨：请求最小规格视频（部分平台强制要求视频轨）后立即禁用。
+      const display = await this.requestDisplayMedia({
+        video: { width: { ideal: 2 }, height: { ideal: 2 }, frameRate: { ideal: 1, max: 1 } },
+        audio: true
+      }, 30_000);
+      const audioTracks = display.getAudioTracks();
+      if (audioTracks.length) {
+        const audioStream = new MediaStream(audioTracks);
+        for (const videoTrack of display.getVideoTracks()) videoTrack.enabled = false;
+        this.systemAudioMuted = false;
+        const binding = await this.bindStream("system", audioStream, display);
+        if (this.paused && binding.archive.state === "recording") {
+          binding.archive.pause();
+        }
+        this.attachAnalyser(binding);
+        this.setSystemAudioActive(true);
+        audioTracks[0]?.addEventListener("ended", () => {
+          if (this.stopTranscription) return;
+          this.analysers.delete("system");
+          this.setSystemAudioActive(false);
+          this.callbacks.onWarning("系统音频采集已中断，将继续录制麦克风。");
+        }, { once: true });
+        return true;
+      }
+      this.setSystemAudioActive(false);
+      this.callbacks.onWarning("系统音频流为空，将继续录制麦克风。请检查系统录音权限。");
+      for (const track of display.getTracks()) track.stop();
+      return false;
+    } catch (error) {
+      if (this.startCancelled) throw error;
+      this.setSystemAudioActive(false);
+      this.callbacks.onWarning(
+        error instanceof Error && error.name === "NotAllowedError"
+          ? `${SYSTEM_AUDIO_PERMISSION_REQUIRED} 未授权系统音频，将继续录制麦克风。`
+          : "系统音频启动失败，将继续录制麦克风。"
+      );
+      return false;
+    }
+  }
+
+  /** 录音中动态开启系统/应用音频采集（无需停止重录）。 */
+  async enableSystemAudio(): Promise<boolean> {
+    if (this.stopTranscription || this.systemAudioToggling) return this.systemAudioActive;
+    const existing = this.bindings.find((binding) => binding.track === "system");
+    if (existing && existing.stream.active) {
+      this.systemAudioMuted = false;
+      for (const track of existing.stream.getAudioTracks()) track.enabled = true;
+      if (!this.paused && existing.archive.state === "paused") {
+        existing.archive.resume();
+      }
+      this.setSystemAudioActive(true);
+      this.wakeCaptureLoops();
+      return true;
+    }
+    this.systemAudioToggling = true;
+    try {
+      const permissions = await api.system.getPermissions();
+      if (permissions.systemAudioRequired && permissions.screen !== "granted") {
+        this.setSystemAudioActive(false);
+        this.callbacks.onWarning(`${SYSTEM_AUDIO_PERMISSION_REQUIRED} 系统音频权限未开启，请在系统设置中授权后再开启。`);
+        return false;
+      }
+      const attached = await this.attachSystemAudioStream();
+      if (attached) this.meeting = { ...this.meeting, mode: "online" };
+      return attached;
+    } finally {
+      this.systemAudioToggling = false;
+    }
+  }
+
+  /** 录音中关闭系统/应用音频采集：暂停系统轨归档与转写循环，保持 WebM 容器连续可随时重新开启。 */
+  disableSystemAudio() {
+    if (this.stopTranscription) return;
+    this.systemAudioMuted = true;
+    this.stopStandaloneRecorders("system");
+    const existing = this.bindings.find((binding) => binding.track === "system");
+    if (existing) {
+      if (existing.archive.state === "recording") existing.archive.pause();
+      for (const track of existing.stream.getAudioTracks()) track.enabled = false;
+    }
+    this.setSystemAudioActive(false);
+  }
+
   /** 用户主动取消启动：标记取消、reject 挂起的授权请求，并停掉已开的轨道。 */
   cancelStart() {
     this.startCancelled = true;
     this.rejectStart?.(new Error("录音启动已取消。"));
     for (const binding of this.bindings) {
       if (binding.archive.state !== "inactive") binding.archive.stop();
-      for (const track of binding.stream.getTracks()) track.stop();
+      this.stopBindingTracks(binding);
     }
   }
 
@@ -378,13 +482,14 @@ export class MeetingRecorder {
    * 绑定一条采集轨道：创建 15s 分块的归档录制器，dataavailable 时把块经 IPC 追加到主进程；
    * 若配置了 stt 档案，同时为该轨道启动独立的转写循环。
    */
-  private async bindStream(track: CaptureTrack, stream: MediaStream) {
+  private async bindStream(track: CaptureTrack, stream: MediaStream, sourceStream?: MediaStream) {
     const archive = createAudioRecorder(stream, 96_000);
     this.startedAt ??= performance.now();
     const offsetMs = this.positionMs();
     const binding: RecorderBinding = {
       track,
       stream,
+      sourceStream,
       archive,
       offsetMs,
       coveredThroughMs: offsetMs,
@@ -422,6 +527,7 @@ export class MeetingRecorder {
 
     this.transcriptionStates.set(track, { issued: 0, nextCommit: 0, completed: new Map(), backlog: [] });
     this.transcriptionLoops.push(this.runTranscriptionLoop(binding));
+    return binding;
   }
 
   /**
@@ -434,12 +540,12 @@ export class MeetingRecorder {
     const { track, stream, offsetMs } = binding;
     const state = this.transcriptionStates.get(track)!;
     while (!this.stopTranscription && stream.active) {
-      if (this.paused) {
+      if (this.paused || (track === "system" && this.systemAudioMuted)) {
         await new Promise<void>((resolve) => this.resumeListeners.add(resolve));
         continue;
       }
       const startMs = this.positionMs();
-      const chunk = await this.captureStandaloneChunk(stream, 8_000);
+      const chunk = await this.captureStandaloneChunk(track, stream, 8_000);
       if (this.discardLateTranscriptions) break;
       if (!chunk.blob?.size || chunk.endMs <= startMs) continue;
       this.noteCaptureGap(binding, startMs);
@@ -731,24 +837,25 @@ export class MeetingRecorder {
   }
 
   /** 单独录一个固定时长的自包含块（起止各产生一次事件），避免切割长录制流导致的时间戳错位。 */
-  private captureStandaloneChunk(stream: MediaStream, duration: number) {
+  private captureStandaloneChunk(track: CaptureTrack, stream: MediaStream, duration: number) {
     return new Promise<{ blob: Blob | null; endMs: number }>((resolve) => {
       let endMs: number | undefined;
       if (this.stopTranscription || !stream.active) return resolve({ blob: null, endMs: this.positionMs() });
       const chunks: BlobPart[] = [];
       const recorder = createAudioRecorder(stream, 64_000);
+      const trackSet = this.standaloneRecorders.get(track);
       const finish = () => {
         if (recorder.state === "inactive") return;
         endMs = this.positionMs();
         recorder.stop();
       };
-      this.standaloneRecorders.add(finish);
+      trackSet?.add(finish);
       recorder.addEventListener("dataavailable", (event) => {
         if (event.data.size) chunks.push(event.data);
       });
       recorder.addEventListener("stop", () => {
         window.clearTimeout(timeout);
-        this.standaloneRecorders.delete(finish);
+        trackSet?.delete(finish);
         const blob = chunks.length ? new Blob(chunks, { type: recorder.mimeType }) : null;
         resolve({ blob, endMs: endMs ?? this.positionMs() });
       }, { once: true });
@@ -757,19 +864,30 @@ export class MeetingRecorder {
     });
   }
 
-  /** 启动 rAF 电平表：每条轨接一个 AnalyserNode，按 RMS 计算输入电平（×4.5 增益后截断到 1）。 */
-  private startLevelMeter() {
-    if (!this.audioContext || this.audioContext.state === "closed") this.audioContext = new AudioContext();
-    const analysers = new Map<CaptureTrack, AnalyserNode>();
-    for (const binding of this.bindings) {
+  private attachAnalyser(binding: RecorderBinding) {
+    if (!this.audioContext || this.audioContext.state === "closed") return;
+    try {
       const analyser = this.audioContext.createAnalyser();
       analyser.fftSize = 512;
       this.audioContext.createMediaStreamSource(binding.stream).connect(analyser);
-      analysers.set(binding.track, analyser);
+      this.analysers.set(binding.track, analyser);
+    } catch {
+      // 某些无音频帧的虚拟流在部分环境下可能无法建源，忽略即可不影响录音。
     }
+  }
+
+  /** 启动 rAF 电平表：每条轨接一个 AnalyserNode，按 RMS 计算输入电平（×4.5 增益后截断到 1）。 */
+  private startLevelMeter() {
+    if (!this.audioContext || this.audioContext.state === "closed") this.audioContext = new AudioContext();
+    this.analysers.clear();
+    for (const binding of this.bindings) this.attachAnalyser(binding);
     const sample = () => {
       const levels = { microphone: 0, system: 0 };
-      for (const [track, analyser] of analysers.entries()) {
+      for (const [track, analyser] of this.analysers.entries()) {
+        if (track === "system" && this.systemAudioMuted) {
+          levels.system = 0;
+          continue;
+        }
         const values = new Uint8Array(analyser.fftSize);
         analyser.getByteTimeDomainData(values);
         const rms = Math.sqrt(values.reduce((sum, value) => {
@@ -802,6 +920,7 @@ export class MeetingRecorder {
     this.pausedAt = undefined;
     this.paused = false;
     for (const binding of this.bindings) {
+      if (binding.track === "system" && this.systemAudioMuted) continue;
       if (binding.archive.state === "paused") binding.archive.resume();
     }
     this.wakeCaptureLoops();
@@ -826,8 +945,10 @@ export class MeetingRecorder {
     }));
     await Promise.all(stops);
     for (const binding of this.bindings) {
-      for (const track of binding.stream.getTracks()) track.stop();
+      this.stopBindingTracks(binding);
     }
+    this.analysers.clear();
+    this.setSystemAudioActive(false);
     await this.audioContext?.close().catch(() => {});
     return api.recordings.abort({
       meetingId: this.meeting.id,
@@ -858,8 +979,10 @@ export class MeetingRecorder {
     // 音频块必须先全部落盘（AGENTS.md 的硬性要求），这一等待不设上限。
     await Promise.allSettled(this.bindings.flatMap((binding) => Array.from(binding.pendingWrites)));
     for (const binding of this.bindings) {
-      for (const track of binding.stream.getTracks()) track.stop();
+      this.stopBindingTracks(binding);
     }
+    this.analysers.clear();
+    this.setSystemAudioActive(false);
     await this.audioContext?.close().catch(() => {});
     await Promise.allSettled(this.transcriptionLoops);
     // 转写请求不参与“录音是否保存成功”的判定：远程网关最长可挂 330 秒，
@@ -894,8 +1017,14 @@ export class MeetingRecorder {
     });
   }
 
-  private stopStandaloneRecorders() {
-    for (const finish of this.standaloneRecorders) finish();
+  private stopStandaloneRecorders(track?: CaptureTrack) {
+    if (track) {
+      for (const finish of this.standaloneRecorders.get(track) ?? []) finish();
+      return;
+    }
+    for (const set of this.standaloneRecorders.values()) {
+      for (const finish of set) finish();
+    }
   }
 
   private wakeCaptureLoops() {

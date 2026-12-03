@@ -460,6 +460,20 @@ export function DocumentWorkspace({
                     <strong>{item.value}</strong>
                     {item.detail && <p>{item.detail}</p>}
                   </div>
+                  {item.id === "capture" && (
+                    <div className="readiness-item__actions">
+                      <button
+                        type="button"
+                        className="text-button"
+                        onClick={() => onChange({ ...meeting, mode: meeting.mode === "online" ? "offline" : "online" })}
+                      >
+                        {meeting.mode === "online" ? "仅录麦克风" : "同时收录应用声音"}
+                      </button>
+                      {readiness.systemAudioNeedsAttention && (
+                        <button type="button" className="text-button" onClick={onOpenPermissions}>去授权</button>
+                      )}
+                    </div>
+                  )}
                   {item.id === "microphone" && readiness.microphoneNeedsAttention && (
                     <button className="text-button" onClick={onOpenPermissions}>查看授权</button>
                   )}

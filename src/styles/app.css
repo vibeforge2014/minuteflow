@@ -2372,6 +2372,40 @@ button {
   padding-inline: 3px;
 }
 
+.system-audio-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  background: var(--surface-raised);
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 560;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--motion-fast), background-color var(--motion-fast), border-color var(--motion-fast);
+}
+
+.system-audio-toggle:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+
+.system-audio-toggle.is-active {
+  color: var(--accent-text);
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line-soft));
+  background: var(--accent-soft);
+}
+
+.system-audio-toggle:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .level-bars {
   height: 6px;
   display: flex;
@@ -6258,6 +6292,8 @@ html[data-surface="permission-helper"] #root {
   .document-header__title input { max-width: min(48vw, 340px); }
   .recorder-bar { gap: 5px; padding-inline: 8px; }
   .recorder-levels { display: none; }
+  .system-audio-toggle { padding: 0 8px; }
+  .system-audio-toggle span { display: none; }
   .record-state { gap: 5px; }
   .recorder-actions { gap: 1px; padding-left: 4px; }
   .stt-picker { position: static; }
