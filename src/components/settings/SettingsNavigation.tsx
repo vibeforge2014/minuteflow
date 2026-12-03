@@ -9,14 +9,18 @@ export const SETTINGS_PAGES = [
   { id: "updates", title: "软件更新", description: "获取 MinuteFlow 的最新版本。", icon: ArrowClockwise }
 ] as const;
 
-export function SettingsNavigation({ value, onChange, disabled, showUpdates }: {
-  value: SettingsTab; onChange(value: SettingsTab): void; disabled: boolean; showUpdates: boolean;
+export function SettingsNavigation({ value, onChange, disabled, showUpdates, updateReady = false }: {
+  value: SettingsTab; onChange(value: SettingsTab): void; disabled: boolean; showUpdates: boolean; updateReady?: boolean;
 }) {
   return <nav className="settings-nav" aria-label="设置分类">
     <div className="settings-nav__title"><span id="settings-dialog-title">设置</span></div>
     <div className="settings-nav__group">
       {SETTINGS_PAGES.filter((page) => page.id !== "updates" || showUpdates).map(({ id, title, icon: Icon }) => (
-        <button key={id} disabled={disabled} aria-current={value === id ? "page" : undefined} className={value === id ? "is-active" : ""} onClick={() => onChange(id)}><Icon size={19} /><span>{title}</span></button>
+        <button key={id} disabled={disabled} aria-current={value === id ? "page" : undefined} className={value === id ? "is-active" : ""} onClick={() => onChange(id)}>
+          <Icon size={19} />
+          <span>{title}</span>
+          {id === "updates" && updateReady && <span className="sidebar-update-dot" aria-label="有新版本待重启更新" />}
+        </button>
       ))}
     </div>
     <div className="settings-nav__brand"><Waveform size={18} /><span>MinuteFlow</span></div>

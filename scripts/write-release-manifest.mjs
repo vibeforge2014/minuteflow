@@ -17,9 +17,15 @@
  *    安装包；github 用于回退或资产尚未同步到官网时。）
  */
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  compareSemver,
+  findReleaseEntry,
+  formatReleaseSummaryText,
+  parseChangelog
+} from "../shared/changelog.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // 解析 --key value 形式的命令行参数。
@@ -57,6 +63,22 @@ if (assetSource !== "site" && assetSource !== "github") {
 const assetUrl = assetSource === "github"
   ? `https://github.com/vibeforge2014/minuteflow/releases/download/${tag}/${encodeURIComponent(fileName)}`
   : `https://zensoft.top/minuteflow/dl/${tag}/${encodeURIComponent(fileName)}`;
+const changelogPath = path.resolve(root, args.get("--changelog") || "CHANGELOG.md");
+const parsedReleases = existsSync(changelogPath)
+  ? parseChangelog(readFileSync(changelogPath, "utf8"))
+  : [];
+const releaseChangelog = parsedReleases
+  .filter((entry) => {
+    const cmp = compareSemver(entry.version, version);
+    return cmp !== null && cmp <= 0;
+  })
+  .slice(0, 12);
+const currentEntry = findReleaseEntry(releaseChangelog, version);
+if (!currentEntry) {
+  console.warn(`[write-release-manifest] 警告：${path.basename(changelogPath)} 中未找到 ${version} 条目，将回退默认发布说明。`);
+}
+const notes = formatReleaseSummaryText(currentEntry)
+  || `MinuteFlow ${version} 已发布。包含最新的功能改进、兼容性优化与问题修复。`;
 const manifest = {
   schemaVersion: 1,
   version,
@@ -65,7 +87,8 @@ const manifest = {
   architectures: platform === "win32" ? ["x64"] : [arch],
   publishedAt,
   minimumSystemVersion: platform === "win32" ? "10.0.19045" : "14.2",
-  notes: `MinuteFlow ${version} 已发布。包含最新的功能改进、兼容性优化与问题修复。`,
+  notes,
+  ...(releaseChangelog.length ? { changelog: releaseChangelog } : {}),
   downloadUrl: `../downloads/${platform === "win32" ? "windows" : "macos"}/latest/`,
   releasePageUrl: `https://github.com/vibeforge2014/minuteflow/releases/tag/${tag}`,
   assetUrl,

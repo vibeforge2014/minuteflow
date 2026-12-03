@@ -15,7 +15,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { simplifyChinese, simplifyMeetingAiText, simplifySummary } from "./services/chinese.mjs";
-import { buildFtsQuery } from "./services/search-query.mjs";
+import { buildMeetingSearchIndexRow, parseSearchTerms } from "../shared/meeting-search.mjs";
 
 let database;
 // node:sqlite's DatabaseSync is a single shared connection and all its
@@ -266,13 +266,15 @@ function createSchema(db) {
       ON jobs(type, status, updated_at);
     CREATE INDEX IF NOT EXISTS idx_audio_assets_meeting
       ON audio_assets(meeting_id, created_at);
-    CREATE VIRTUAL TABLE IF NOT EXISTS meeting_search USING fts5(
-      meeting_id UNINDEXED,
-      title,
-      notes,
-      summary,
-      transcript,
-      tokenize = 'unicode61'
+    CREATE TABLE IF NOT EXISTS meeting_search_docs (
+      meeting_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT '',
+      meta TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL DEFAULT '',
+      transcript TEXT NOT NULL DEFAULT '',
+      search_text TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT ''
     );
   `);
   const meetingColumns = db.prepare("PRAGMA table_info(meetings)").all();
@@ -337,18 +339,30 @@ function rowToMeeting(db, row) {
   };
 }
 
-/** 全量重建某会议的 FTS5 索引（先删后插，保证与主表一致）。失败只影响搜索，不影响数据。 */
+/** 更新某会议的纯文本检索索引（仅收录用户可读内容，不含 JSON 键名与内部元数据）。 */
 function indexMeeting(db, meeting) {
-  db.prepare("DELETE FROM meeting_search WHERE meeting_id = ?").run(meeting.id);
+  const row = buildMeetingSearchIndexRow(meeting);
   db.prepare(`
-    INSERT INTO meeting_search(meeting_id, title, notes, summary, transcript)
-    VALUES (?, ?, ?, ?, ?)
+    INSERT INTO meeting_search_docs(
+      meeting_id, title, meta, notes, summary, transcript, search_text, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(meeting_id) DO UPDATE SET
+      title = excluded.title,
+      meta = excluded.meta,
+      notes = excluded.notes,
+      summary = excluded.summary,
+      transcript = excluded.transcript,
+      search_text = excluded.search_text,
+      updated_at = excluded.updated_at
   `).run(
     meeting.id,
-    meeting.title,
-    meeting.notesMarkdown || meeting.notes.join("\n"),
-    JSON.stringify(meeting.summary),
-    meeting.transcript.map((item) => item.text).join("\n")
+    row.title,
+    row.meta,
+    row.notes,
+    row.summary,
+    row.transcript,
+    row.searchText,
+    meeting.updatedAt ?? nowIso()
   );
 }
 
@@ -487,14 +501,6 @@ export function openDatabase() {
   database = new DatabaseSync(path.join(dataDirectory, "meetings.sqlite"));
   createSchema(database);
 
-  // Rebuild the FTS5 index if it was left corrupt by a crash/force-quit.
-  // This is best-effort: a failure only degrades search, never core data.
-  try {
-    database.exec("INSERT INTO meeting_search(meeting_search) VALUES('rebuild')");
-  } catch (error) {
-    console.error("重建会议搜索索引失败：", error);
-  }
-
   const count = database.prepare("SELECT COUNT(*) AS count FROM meetings").get().count;
   if (count === 0) {
     // 空库才写种子数据，整体包在一个事务里，失败即回滚不留半截记录。
@@ -512,6 +518,7 @@ export function openDatabase() {
     }
   }
   migrateAiTextToSimplified(database);
+  migrateSearchIndex(database);
   return database;
 }
 
@@ -537,7 +544,6 @@ function migrateAiTextToSimplified(db) {
     }
     db.exec("PRAGMA user_version = 3");
     db.exec("COMMIT");
-    try { db.exec("INSERT INTO meeting_search(meeting_search) VALUES('rebuild')"); } catch {}
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;
@@ -545,30 +551,90 @@ function migrateAiTextToSimplified(db) {
 }
 
 /**
- * 列出/搜索会议。带关键词时走 FTS5 MATCH（每个词作为带引号的短语并做前缀匹配，见 buildFtsQuery），
- * 否则全量按开始时间倒序；includeDeleted 控制是否包含回收站项。
+ * 迁移并自愈纯文本搜索索引：
+ * - user_version < 4：从旧 FTS5 迁移到 meeting_search_docs，重算全部会议索引并清理旧虚表；
+ * - 每次启动补齐任何缺失的索引行（例如旧数据或崩溃后残留未索引记录）。
+ */
+function migrateSearchIndex(db) {
+  try {
+    const version = Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
+    if (version < 4) {
+      db.exec("BEGIN");
+      try {
+        db.exec("DELETE FROM meeting_search_docs");
+        for (const row of db.prepare("SELECT * FROM meetings").all()) {
+          indexMeeting(db, rowToMeeting(db, row));
+        }
+        db.exec("DROP TABLE IF EXISTS meeting_search");
+        db.exec("PRAGMA user_version = 4");
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+      return;
+    }
+    const missing = db.prepare(`
+      SELECT m.* FROM meetings m
+      LEFT JOIN meeting_search_docs s ON s.meeting_id = m.id
+      WHERE s.meeting_id IS NULL
+    `).all();
+    for (const row of missing) {
+      indexMeeting(db, rowToMeeting(db, row));
+    }
+  } catch (error) {
+    console.error("重建会议搜索索引失败：", error);
+  }
+}
+
+function queryMeetingsByTerms(db, terms, includeDeleted) {
+  const bounded = terms.slice(0, 24);
+  const allTitleExpr = bounded.map(() => "INSTR(s.title, ?) > 0").join(" AND ");
+  const anyTitleExpr = bounded.map(() => "INSTR(s.title, ?) > 0").join(" OR ");
+  const anySummaryMetaExpr = bounded.map(() => "(INSTR(s.summary, ?) > 0 OR INSTR(s.meta, ?) > 0)").join(" OR ");
+  const anyNotesExpr = bounded.map(() => "INSTR(s.notes, ?) > 0").join(" OR ");
+  const whereTerms = bounded.map(() => "INSTR(s.search_text, ?) > 0").join(" AND ");
+  const params = [
+    ...bounded,
+    ...bounded,
+    ...bounded.flatMap((term) => [term, term]),
+    ...bounded,
+    includeDeleted ? 1 : 0,
+    ...bounded
+  ];
+  return db.prepare(`
+    SELECT m.*,
+      CASE
+        WHEN (${allTitleExpr}) THEN 40
+        WHEN (${anyTitleExpr}) THEN 30
+        WHEN (${anySummaryMetaExpr}) THEN 20
+        WHEN (${anyNotesExpr}) THEN 15
+        ELSE 10
+      END AS search_score
+    FROM meetings m
+    JOIN meeting_search_docs s ON s.meeting_id = m.id
+    WHERE (? = 1 OR m.deleted_at IS NULL)
+      AND ${whereTerms}
+    ORDER BY search_score DESC, m.scheduled_at DESC
+  `).all(...params);
+}
+
+/**
+ * 列出/搜索会议。带关键词时按空白切词（AND 语义），对纯文本检索索引做大小写/全半角不敏感
+ * 精确子串匹配，并按「标题 > 纪要/元信息 > 笔记 > 逐字稿」相关度加时间倒序返回。
  * @param {string} query 搜索关键词，空串表示全部
  * @returns {Array<object>} 会议对象数组
  */
 export function listMeetings(query = "", includeDeleted = false) {
   const db = openDatabase();
-  let rows;
-  const match = buildFtsQuery(query);
-  if (match) {
-    rows = db.prepare(`
-      SELECT m.* FROM meetings m
-      JOIN meeting_search s ON s.meeting_id = m.id
-      WHERE meeting_search MATCH ?
-        AND (? = 1 OR m.deleted_at IS NULL)
-      ORDER BY m.scheduled_at DESC
-    `).all(match, includeDeleted ? 1 : 0);
-  } else {
-    rows = db.prepare(`
-      SELECT * FROM meetings
-      WHERE (? = 1 OR deleted_at IS NULL)
-      ORDER BY scheduled_at DESC
-    `).all(includeDeleted ? 1 : 0);
-  }
+  const terms = parseSearchTerms(query);
+  const rows = terms.length > 0
+    ? queryMeetingsByTerms(db, terms, includeDeleted)
+    : db.prepare(`
+        SELECT * FROM meetings
+        WHERE (? = 1 OR deleted_at IS NULL)
+        ORDER BY scheduled_at DESC
+      `).all(includeDeleted ? 1 : 0);
   return rows.map((row) => rowToMeeting(db, row));
 }
 
@@ -594,7 +660,13 @@ export function saveMeeting(meeting, options = {}) {
     // A re-entrant save would throw "cannot start a transaction within a
     // transaction". Persist directly without a nested transaction; the outer
     // transaction will make the change durable.
-    return persistMeeting(db, meeting, options);
+    const saved = persistMeeting(db, meeting, options);
+    try {
+      indexMeeting(db, saved);
+    } catch (error) {
+      console.error("更新会议搜索索引失败：", error);
+    }
+    return saved;
   }
   transactionInProgress = true;
   db.exec("BEGIN");

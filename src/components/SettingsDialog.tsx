@@ -100,6 +100,13 @@ import {
 import { VoiceprintBookCard } from "./settings/VoiceprintBookCard";
 import { LocalModelConfiguration, LocalModelManager } from "./settings/LocalModelManager";
 import { LocalAsrModelManager } from "./settings/LocalAsrModelManager";
+import { ReleaseNotesList } from "./settings/ReleaseNotesList";
+import {
+  bundledChangelog,
+  collectReleasesBetween,
+  findReleaseEntry,
+  mergeChangelogReleases
+} from "../lib/changelog";
 
 /** 外观三选一：浅色 / 深色 / 跟随系统。 */
 const APPEARANCE_OPTIONS = [
@@ -108,7 +115,7 @@ const APPEARANCE_OPTIONS = [
   { mode: "system", label: "跟随系统", Icon: Desktop }
 ] as const;
 
-export function SettingsDialog({ open, initialTab, initialFocus, guided = false, onOpenOnboarding, onGuidedSave, onClose, licenseStatus, onLicenseStatusChange, recordingActive = false, importActive = false }: { open: boolean; initialTab?: SettingsTab; initialFocus?: SettingsFocus; guided?: boolean; onOpenOnboarding?(): void; onGuidedSave?(profile: ModelProfile): void; onClose(): void; licenseStatus: LicenseStatus | null; onLicenseStatusChange(status: LicenseStatus): void; recordingActive?: boolean; importActive?: boolean }) {
+export function SettingsDialog({ open, initialTab, initialFocus, guided = false, onOpenOnboarding, onGuidedSave, onClose, licenseStatus, onLicenseStatusChange, recordingActive = false, importActive = false, updateReadyVersionHint = "", upgradedFromVersion = null }: { open: boolean; initialTab?: SettingsTab; initialFocus?: SettingsFocus; guided?: boolean; onOpenOnboarding?(): void; onGuidedSave?(profile: ModelProfile): void; onClose(): void; licenseStatus: LicenseStatus | null; onLicenseStatusChange(status: LicenseStatus): void; recordingActive?: boolean; importActive?: boolean; updateReadyVersionHint?: string; upgradedFromVersion?: string | null }) {
   const profiles = useMeetingStore((state) => state.profiles);
   const setProfiles = useMeetingStore((state) => state.setProfiles);
   const preferences = useMeetingStore((state) => state.preferences);
@@ -905,7 +912,17 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
   const checkUpdate = async () => {
     setCheckingUpdate(true);
     try {
-      setUpdateState(await api.updates.check());
+      const state = await api.updates.check();
+      setUpdateState(state);
+      if (state.readyVersion) {
+        setDownloadState({
+          status: "ready",
+          version: state.readyVersion,
+          receivedBytes: 0, totalBytes: 0, fraction: 1
+        });
+      } else if (state.downloading?.status === "downloading") {
+        setDownloadState(state.downloading);
+      }
     } catch (error) {
       setUpdateState({
         status: "error",
@@ -1011,16 +1028,39 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
                   : "安装包已打开：把 MinuteFlow 拖入“应用程序”即可完成升级。"
                 : downloadState.message || (downloadState.status === "cancelled" ? "已取消下载。" : "下载更新失败。");
 
-  /** 安装方式按平台区分：macOS 自动原地更新（无拖拽），Windows 运行 Squirrel 安装程序。 */
-  const updateInstallHint = api.system.platform === "win32"
-    ? "下载完成后打开安装程序即可升级，会议数据保留在本机。"
-    : api.system.platform === "darwin"
-      ? "新版本会在后台下载，并在退出应用时安装；录音期间不会自动重启。"
-      : "只接受 HTTPS 官网清单与官方发布地址。";
-  /** macOS 自动更新已就绪的版本（下载完成，等待重启安装）。 */
+  /** 安装方式：macOS 与 Windows 均支持后台自动下载并在退出时原地静默升级。 */
+  const updateInstallHint = api.system.platform === "win32" || api.system.platform === "darwin"
+    ? "新版本会在后台自动下载并校验完整性，退出应用时静默安装，也可随时点击立即重启完成升级。"
+    : "只接受 HTTPS 官网清单与官方发布地址。";
+  /** 后台自动更新已就绪的版本（下载校验完成，等待重启或退出时自动安装）。 */
   const updateReadyVersion = downloadState?.status === "ready"
     ? downloadState.version
-    : updateState?.readyVersion || "";
+    : updateState?.readyVersion || updateReadyVersionHint || "";
+
+  /** 合并远端更新清单与内置离线更新日志，供升级前跨版本汇总、升级后回看与历史列表复用。 */
+  const mergedChangelog = mergeChangelogReleases(updateState?.update?.changelog ?? [], bundledChangelog);
+  const targetUpdateVersion = updateReadyVersion || (updateState?.status === "available" ? updateState.update?.version || "" : "");
+  /** 升级前：汇总 (当前版本, 目标版本] 之间的全部变更；跨多版本升级也不漏项。 */
+  const pendingReleaseNotes = (() => {
+    if (!targetUpdateVersion) return [];
+    const range = collectReleasesBetween(mergedChangelog, updateState?.currentVersion, targetUpdateVersion);
+    if (range.length) return range;
+    const exact = findReleaseEntry(mergedChangelog, targetUpdateVersion);
+    return exact ? [exact] : [];
+  })();
+  /** 静默升级后首次启动：汇总 (上次运行版本, 当前版本] 之间的全部新功能与修复。 */
+  const recentlyUpgradedNotes = !targetUpdateVersion && upgradedFromVersion && updateState?.currentVersion
+    ? collectReleasesBetween(mergedChangelog, upgradedFromVersion, updateState.currentVersion)
+    : [];
+  /** 顶部卡片已展示的版本集合，下方历史日志排除重复，避免同一版本上下出现两次。 */
+  const featuredVersions = new Set([...pendingReleaseNotes, ...recentlyUpgradedNotes].map((item) => item.version));
+  const currentVersionRelease = (() => {
+    const entry = findReleaseEntry(mergedChangelog, updateState?.currentVersion || "") ?? bundledChangelog[0] ?? null;
+    return entry && !featuredVersions.has(entry.version) ? entry : null;
+  })();
+  const archivedReleases = mergedChangelog.filter(
+    (item) => !featuredVersions.has(item.version) && item.version !== currentVersionRelease?.version
+  );
 
   // 已保存档案按「本机 / 在线 / 说话人分离」分组展示：
   // 智谱式多可用——全部档案同时可用，组内默认档排在最前，任务开启时再按需勾选其他模型。
@@ -1124,7 +1164,7 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
     <div inert={!open} className={`modal-backdrop settings-backdrop ${closing ? "is-closing" : ""}`} onMouseDown={(event) => event.target === event.currentTarget && !guided && !closeBlocked && onClose()}>
       <div ref={dialogRef} className={`dialog settings-dialog${guided ? " settings-dialog--guided" : ""}`} role="dialog" aria-modal="true" aria-labelledby="settings-dialog-title">
         <div className="settings-layout">
-          {!guided && <SettingsNavigation value={tab} onChange={selectSettingsTab} disabled={busy} showUpdates={showUpdateSettings} />}
+          {!guided && <SettingsNavigation value={tab} onChange={selectSettingsTab} disabled={busy} showUpdates={showUpdateSettings} updateReady={Boolean(updateReadyVersion)} />}
           <main className="settings-main">
             <header className="settings-header">
               <div className="settings-header__title">
@@ -1495,28 +1535,46 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
             )}
             {tab === "updates" && (
               <div className="update-settings settings-page">
-                <div className={`update-card update-card--${updateState?.status || "idle"}`}>
+                <div className={`update-card update-card--${updateReadyVersion ? "available" : updateState?.status || "idle"}`}>
                   <div className="update-card__icon">
-                    {updateState?.status === "available"
-                      ? <CloudArrowDown size={28} weight="duotone" />
-                      : updateState?.status === "up-to-date" ? <CheckCircle size={28} weight="duotone" /> : <ArrowClockwise size={28} />}
+                    {updateReadyVersion
+                      ? <CheckCircle size={28} weight="duotone" />
+                      : updateState?.status === "available"
+                        ? <CloudArrowDown size={28} weight="duotone" />
+                        : updateState?.status === "up-to-date" ? <CheckCircle size={28} weight="duotone" /> : <ArrowClockwise size={28} />}
                   </div>
                   <div className="update-card__body">
                     <span className="update-card__eyebrow">当前版本 {updateState?.currentVersion || "读取中…"}</span>
-                    <h4>{updateState?.status === "available"
-                      ? `新版本 ${updateState.update?.version} 可用`
-                      : updateState?.status === "error"
-                        ? "暂时无法检查更新"
-                        : updateState?.status === "up-to-date"
-                          ? "已经是最新版本"
-                          : updateState?.status === "unsupported" ? "请在桌面应用中检查更新" : "尚未检查更新"}</h4>
-                    {updateState?.message && <p>{updateState.message}</p>}
-                    {updateState?.update?.notes && updateState.status === "available" && (
+                    <h4>{updateReadyVersion
+                      ? `新版本 ${updateReadyVersion} 已就绪`
+                      : updateState?.status === "available"
+                        ? `新版本 ${updateState.update?.version} 可用`
+                        : updateState?.status === "error"
+                          ? "暂时无法检查更新"
+                          : updateState?.status === "up-to-date"
+                            ? (recentlyUpgradedNotes.length ? `已更新至 ${updateState.currentVersion}` : "已经是最新版本")
+                            : updateState?.status === "unsupported" ? "请在桌面应用中检查更新" : "尚未检查更新"}</h4>
+                    {updateState?.message && !updateReadyVersion && <p>{updateState.message}</p>}
+                    {pendingReleaseNotes.length > 0 ? (
                       <div className="update-notes">
-                        <strong>本次更新</strong>
+                        <strong>
+                          {pendingReleaseNotes.length > 1
+                            ? `更新内容（含 ${pendingReleaseNotes.length} 个版本）`
+                            : "更新内容"}
+                        </strong>
+                        <ReleaseNotesList releases={pendingReleaseNotes} />
+                      </div>
+                    ) : updateState?.update?.notes && (updateState.status === "available" || Boolean(updateReadyVersion)) ? (
+                      <div className="update-notes">
+                        <strong>更新内容</strong>
                         <p>{updateState.update.notes}</p>
                       </div>
-                    )}
+                    ) : recentlyUpgradedNotes.length > 0 ? (
+                      <div className="update-notes">
+                        <strong>本次更新内容</strong>
+                        <ReleaseNotesList releases={recentlyUpgradedNotes} />
+                      </div>
+                    ) : null}
                     {updateState?.checkedAt && updateState.status !== "unsupported" && (
                       <small>上次检查：{new Date(updateState.checkedAt).toLocaleString("zh-CN")}</small>
                     )}
@@ -1564,6 +1622,34 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
                     </>
                   )}
                 </div>
+                {isElectronRuntime && (
+                  <label className="update-auto-toggle">
+                    <input
+                      type="checkbox"
+                      checked={preferences.autoDownloadUpdates !== false}
+                      onChange={(event) => void updatePreferences({
+                        ...preferences,
+                        autoDownloadUpdates: event.target.checked
+                      })}
+                    />
+                    <span>自动下载更新</span>
+                  </label>
+                )}
+                {currentVersionRelease && (
+                  <section className="update-history-current">
+                    <header className="update-history-current__head">
+                      <strong>当前版本更新内容 · v{currentVersionRelease.version}</strong>
+                      {currentVersionRelease.date && <time dateTime={currentVersionRelease.date}>{currentVersionRelease.date}</time>}
+                    </header>
+                    <ReleaseNotesList releases={[currentVersionRelease]} />
+                  </section>
+                )}
+                {archivedReleases.length > 0 && (
+                  <details className="update-history">
+                    <summary>历史版本更新日志（{archivedReleases.length} 个版本）</summary>
+                    <ReleaseNotesList releases={archivedReleases} compact />
+                  </details>
+                )}
                 {isElectronRuntime && <div className="update-security-note"><ShieldCheck size={17} /><p>{updateInstallHint}</p></div>}
               </div>
             )}

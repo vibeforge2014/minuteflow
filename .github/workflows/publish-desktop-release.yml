@@ -92,7 +92,19 @@ jobs:
               echo "macOS 首次打开若被系统拦截，请在「系统设置 → 隐私与安全性」中允许；Windows 可能出现 SmartScreen 提示。"
             fi
             echo
-            echo "更新内容见本版本包含的提交记录与更新日志。"
+            changelog_body="$(node -e '
+              import("node:fs").then(async ({ existsSync, readFileSync }) => {
+                if (!existsSync("CHANGELOG.md")) return;
+                const { findReleaseEntry, formatReleaseMarkdown, parseChangelog } = await import("./shared/changelog.mjs");
+                const entry = findReleaseEntry(parseChangelog(readFileSync("CHANGELOG.md", "utf8")), process.env.RELEASE_TAG || "");
+                if (entry) console.log(formatReleaseMarkdown(entry));
+              });
+            ')"
+            if [ -n "$changelog_body" ]; then
+              printf '%s\n' "$changelog_body"
+            else
+              echo "更新内容见本版本包含的提交记录与更新日志。"
+            fi
           } > "$notes"
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" release/* --clobber --repo "$GITHUB_REPOSITORY"

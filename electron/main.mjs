@@ -49,7 +49,7 @@ import { recordingFiles, runtime } from "./app/state.mjs";
 import { notifyImportOutcome, pruneExpiredRecordings } from "./app/library.mjs";
 import { applyAppearance, loadPreferences, persistPreferences } from "./app/preferences.mjs";
 import { createMainWindow, buildApplicationMenu, configurePermissions } from "./app/windows.mjs";
-import { UPDATE_PLATFORMS, runUpdateCheck } from "./app/update-flow.mjs";
+import { installWindowsUpdate, startPeriodicUpdateChecks } from "./app/update-flow.mjs";
 import { registerIpc } from "./ipc/index.mjs";
 
 // minuteflow-media:// 是音频播放专用自定义协议；必须在 app ready 之前注册为
@@ -162,12 +162,9 @@ app.whenReady().then(async () => {
   // 主窗口就绪后立即唤醒导入队列（含因缺模型/组件而暂停等待的任务）。
   wakeImportQueue();
 
-  // 打包后的 macOS / Windows 版本在启动 5 秒后静默检查一次更新：
-  // Windows 仅提醒（Setup.exe 手动升级）；macOS 提醒后由 startBackgroundMacUpdateDownload
-  // 后台静默下载，退出应用时自动安装，绝不自行重启。
-  if (UPDATE_PLATFORMS.has(process.platform) && app.isPackaged) {
-    setTimeout(() => runUpdateCheck({ notify: true }), 5_000);
-  }
+  // 打包后的 macOS / Windows 版本启动 5 秒后首次静默检查，此后每 4 小时定期及唤醒后补查；
+  // 开启自动下载时静默下载并校验，就绪后仅提示一次，退出时自动原地安装，绝不自发重启。
+  startPeriodicUpdateChecks(powerMonitor);
 
   // 系统休眠/唤醒事件转发给渲染层，便于暂停录音与恢复界面状态。
   powerMonitor.on("suspend", () => runtime.mainWindow?.webContents.send("system:suspend"));
@@ -232,6 +229,16 @@ app.on("before-quit", (event) => {
     recordingFiles.clear();
     await flushSecrets().catch(() => {});
     shutdownLocalAsr();
-    app.exit();
+    // Windows：若后台已下载校验好安装包且并非显式重启安装，普通退出时静默原地升级。
+    if (process.platform === "win32" && runtime.windowsReadyUpdate && !runtime.windowsUpdateInstallLaunched) {
+      try {
+        installWindowsUpdate({ silent: true });
+      } catch (error) {
+        console.warn("[updates] Windows 退出静默安装启动失败：", error?.message || error);
+      }
+    }
+    // 必须调用 app.quit() 而非 app.exit()：app.exit() 会跳过 will-quit，
+    // 导致 macOS electron-updater 的 autoInstallOnAppQuit 无法触发。
+    app.quit();
   })();
 });

@@ -50,6 +50,13 @@ export function hasUnassignedImportSpeakers(job?: ImportJob) {
     : !job.diarizationComplete || Boolean(job.diarizationSkipped);
 }
 
+/** 发言人识别仍在排队或执行中（含转写进行中尚未进入分离阶段），尚未产生最终分离结果。 */
+export function isImportDiarizationInProgress(job?: ImportJob) {
+  if (!job || job.recordingBackfill || job.diarizationSkipped) return false;
+  if (!isActiveImportJob(job)) return false;
+  return !job.diarizationOutcome || job.diarizationOutcome === "pending";
+}
+
 function jobTimestamp(job: ImportJob) {
   return job.updatedAt || job.createdAt || "";
 }

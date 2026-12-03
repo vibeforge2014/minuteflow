@@ -15,6 +15,7 @@ import { mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { parseChangelog, sanitizeChangelog } from "../../shared/changelog.mjs";
 // Public update sources, tried in order, selected per desktop platform. The
 // official product site (deployed to the operator's own server via rsync) is
 // primary; the GitHub API is the resilient fallback that always reflects the
@@ -169,6 +170,7 @@ export function validateUpdateManifest(
   if (input.assetUrl && !isOfficialHttpsUrl(input.assetUrl)) {
     throw new Error("安装包地址不是受信任的官方地址。");
   }
+  const changelog = sanitizeChangelog(input.changelog);
   return {
     schemaVersion: 1,
     version: String(input.version).replace(/^v/, ""),
@@ -176,6 +178,7 @@ export function validateUpdateManifest(
     architectures: input.architectures.map(String),
     publishedAt: typeof input.publishedAt === "string" ? input.publishedAt : "",
     notes: typeof input.notes === "string" ? input.notes.slice(0, 4000) : "",
+    ...(changelog.length ? { changelog } : {}),
     downloadUrl,
     releasePageUrl: input.releasePageUrl || input.downloadUrl,
     assetUrl: input.assetUrl || "",
@@ -224,9 +227,12 @@ export function normalizeGitHubRelease(
     }
   }
   if (!isOfficialHttpsUrl(input.html_url)) throw new Error("官方版本说明地址无效。");
+  const version = String(input.tag_name).replace(/^v/, "");
+  const body = typeof input.body === "string" ? input.body.slice(0, 4000) : "";
+  const changelog = body ? parseChangelog(`## ${version}\n${body}`) : [];
   return {
     schemaVersion: 1,
-    version: String(input.tag_name).replace(/^v/, ""),
+    version,
     platform,
     architectures: [
       platform === "win32"
@@ -234,7 +240,8 @@ export function normalizeGitHubRelease(
         : asset.name.includes("universal") ? "universal" : (arch === "x64" ? "x64" : "arm64")
     ],
     publishedAt: typeof input.published_at === "string" ? input.published_at : "",
-    notes: typeof input.body === "string" ? input.body.slice(0, 4000) : "",
+    notes: body,
+    ...(changelog.length ? { changelog } : {}),
     downloadUrl: asset.browser_download_url,
     releasePageUrl: input.html_url,
     assetUrl: asset.browser_download_url,

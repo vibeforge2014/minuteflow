@@ -68,6 +68,7 @@ export function App() {
   const profiles = useMeetingStore((state) => state.profiles);
   const preferences = useMeetingStore((state) => state.preferences);
   const search = useMeetingStore((state) => state.search);
+  const searchResultIds = useMeetingStore((state) => state.searchResultIds);
   const setSearch = useMeetingStore((state) => state.setSearch);
   const {
     initialize,
@@ -165,6 +166,13 @@ export function App() {
     () => meetings.find((item) => item.id === selectedId),
     [meetings, selectedId]
   );
+  const sidebarMeetings = useMemo(() => {
+    if (searchResultIds === null) return meetings;
+    const byId = new Map(meetings.map((item) => [item.id, item]));
+    return searchResultIds
+      .map((id) => byId.get(id))
+      .filter((item): item is Meeting => Boolean(item));
+  }, [meetings, searchResultIds]);
   const playback = usePlayback(meeting?.id, notify);
   const { playerAvailable, seekTo, jumpToMinutesSource } = playback;
   // 搜索词与清除入口：区分「没有任何会议」和「搜索无结果」两种空状态。
@@ -185,7 +193,14 @@ export function App() {
     dockPhase && recorder.recordingMeetingId && recorder.recordingMeetingId !== meeting?.id
   );
 
-  useUpdateNotices(notify, openSettings, recorder.phase !== "idle" || importJobs.some(isActiveImportJob));
+  const updateNotices = useUpdateNotices(
+    notify,
+    openSettings,
+    recorder.phase !== "idle" || importJobs.some(isActiveImportJob),
+    preferences,
+    !loading,
+    updatePreferences
+  );
   useExitFlush(recorder);
 
   const importedMeeting = Boolean(meeting && isImportedMeeting(meeting, meetingImportJob));
@@ -522,14 +537,14 @@ export function App() {
     >
       {splitWorkspace && libraryOpen && <div className="live-library-scrim" aria-hidden="true" onClick={closeLibrary} />}
       <Sidebar
-        meetings={meetings}
+        meetings={sidebarMeetings}
         selectedId={selectedId}
         onSelect={(id) => {
           if (splitWorkspace) closeLibrary();
           if (id === selectedId) return;
           // 空间连续：在列表里往下选，新会议从下方推入；往上选则从上方推入。
-          const from = meetings.findIndex((item) => item.id === selectedId);
-          const to = meetings.findIndex((item) => item.id === id);
+          const from = sidebarMeetings.findIndex((item) => item.id === selectedId);
+          const to = sidebarMeetings.findIndex((item) => item.id === id);
           withViewTransition(() => selectMeeting(id), ["meeting", to > from ? "forward" : "backward"]);
         }}
         onQuickStart={handleQuickStart}
@@ -541,6 +556,7 @@ export function App() {
         onDeleteMeeting={handleDeleteMeeting}
         onTrash={fromLibrary(() => setTrashOpen(true))}
         onSettings={fromLibrary(() => openSettings())}
+        updateReady={Boolean(updateNotices.updateReadyVersion)}
       />
 
       <main
@@ -793,6 +809,8 @@ export function App() {
         onLicenseStatusChange={license.setLicenseStatus}
         recordingActive={recorder.phase !== "idle"}
         importActive={importJobs.some(isActiveImportJob)}
+        updateReadyVersionHint={updateNotices.updateReadyVersion}
+        upgradedFromVersion={updateNotices.upgradedFromVersion}
         onClose={() => {
           settings.setSettingsOpen(false);
           // 从导入抽屉进入设置：保存/关闭后回到抽屉，候选文件与任务队列都还在。
@@ -877,13 +895,19 @@ export function App() {
         </div>
       )}
       {toast && (
-        <div className={`toast-stack ${toast.action ? "toast-stack--bottom" : ""}`}>
-          <Toast message={toast.message} action={toast.action} onClose={dismissToast} />
+        <div className={`toast-stack ${toast.action || toast.secondaryAction ? "toast-stack--bottom" : ""}`}>
+          <Toast message={toast.message} action={toast.action} secondaryAction={toast.secondaryAction} onClose={dismissToast} />
         </div>
       )}
 
-      <button className="floating-settings" aria-label="打开设置" onClick={() => openSettings()}>
+      <button
+        className="floating-settings"
+        aria-label={updateNotices.updateReadyVersion ? "打开设置（有新版本待重启更新）" : "打开设置"}
+        title={updateNotices.updateReadyVersion ? "新版本已就绪，点击查看更新内容或重启更新" : undefined}
+        onClick={() => openSettings()}
+      >
         <GearSix size={19} />
+        {updateNotices.updateReadyVersion && <span className="sidebar-update-dot sidebar-update-dot--floating" aria-hidden="true" />}
       </button>
       {!license.licensed && (
         <button className="floating-unlock" onClick={() => license.openPaywall("解锁完整工作流")}>

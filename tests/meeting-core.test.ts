@@ -85,6 +85,7 @@ import {
   describeImportProgressDetail,
   describeReviewProcessing,
   isActiveImportJob,
+  isImportDiarizationInProgress,
   isRetryableImportJob,
   mergeImportJob,
   mergeImportJobs,
@@ -2502,9 +2503,60 @@ describe("database transcript diff persistence", () => {
     expect(stored?.transcript.map((item) => item.text))
       .toEqual(["保留的段落", "已经改写的段落", "追加的段落"]);
 
-    // FTS 全文索引随保存同步：新文本可搜到，被删除的文本搜不到。
+    // 全文检索索引随保存同步：句首/句中任意中文子串均可搜到，被删除的文本搜不到。
     expect(listMeetings("已经改写").some((item) => item.id === id)).toBe(true);
+    expect(listMeetings("改写的段").some((item) => item.id === id)).toBe(true);
     expect(listMeetings("将被删除").some((item) => item.id === id)).toBe(false);
+  });
+
+  it("SQLite 会议检索支持中文句中子串、多词与相关度排序，且不被 JSON 键名误命中", () => {
+    const suffix = `${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+    const zhOnlyId = `search-zh-${suffix}`;
+    const titleHitId = `search-title-${suffix}`;
+    const bodyHitId = `search-body-${suffix}`;
+
+    saveMeeting({
+      ...buildMeeting(zhOnlyId, [segment(`${zhOnlyId}-s1`, 0, 4_000, "今天讨论供应链备货方案和交付节奏")]),
+      title: "季度供应链对齐会",
+      participants: ["赵六"],
+      summary: {
+        overview: "明确了备货安全库存红线",
+        topics: ["备货"],
+        keyPoints: ["缩短交付周期"],
+        decisions: [],
+        actionItems: [{ id: `act-${suffix}`, title: "核对库存台账", owner: "赵六", dueDate: "周五", status: "todo", done: false }],
+        openQuestions: [],
+        risks: [],
+        nextSteps: [],
+        stale: false
+      }
+    });
+
+    saveMeeting({
+      ...buildMeeting(bodyHitId, [segment(`${bodyHitId}-s1`, 0, 4_000, "附带提到了极光计划的测试安排")]),
+      title: "常规研发同步",
+      scheduledAt: "2026-09-02T10:00:00+08:00"
+    });
+
+    saveMeeting({
+      ...buildMeeting(titleHitId, [segment(`${titleHitId}-s1`, 0, 4_000, "会议正常推进")]),
+      title: "极光计划专项评审",
+      scheduledAt: "2026-09-01T10:00:00+08:00"
+    });
+
+    // 中文句中子串与跨字段多词匹配
+    expect(listMeetings("供应链备货").some((item) => item.id === zhOnlyId)).toBe(true);
+    expect(listMeetings("库存台账").some((item) => item.id === zhOnlyId)).toBe(true);
+    expect(listMeetings("赵六 交付周期").some((item) => item.id === zhOnlyId)).toBe(true);
+
+    // JSON 键名、布尔值与单英文字母绝不误命中纯中文会议
+    for (const noise of ["actionItems", "stale", "todo", "false", "a", "t", "s"]) {
+      expect(listMeetings(noise).some((item) => item.id === zhOnlyId)).toBe(false);
+    }
+
+    // 相关度排序：标题命中优先于仅逐字稿命中（即便逐字稿命中的会议时间更新）
+    const ranked = listMeetings("极光计划").filter((item) => item.id === titleHitId || item.id === bodyHitId);
+    expect(ranked.map((item) => item.id)).toEqual([titleHitId, bodyHitId]);
   });
 
   it("软删会议不会被迟到的整场保存复活，也不会被写回旧标题", () => {
@@ -2983,6 +3035,48 @@ describe("导入任务的进度与可操作性文案", () => {
     expect(describeImportProgressDetail(job, Date.parse(startedAt) + 125_000)).toBe("模型正在分析会议内容 · 已用 02:05");
     const pending = base({ status: "waiting_for_summary_model", stage: "summarizing" });
     expect(describeReviewProcessing({ meetingEnded: true, job: pending })?.detail).toContain("等待配置总结模型");
+  });
+
+  it("人声识别未完成时，段落上不显示「未分离」，顶部显示正在识别发言人", async () => {
+    expect(isImportDiarizationInProgress(base({ status: "transcribing", stage: "transcribing", diarizationOutcome: undefined }))).toBe(true);
+    expect(isImportDiarizationInProgress(base({ status: "diarizing", stage: "diarizing", diarizationOutcome: "pending" }))).toBe(true);
+    expect(isImportDiarizationInProgress(base({ status: "diarizing", diarizationSkipped: true }))).toBe(false);
+    expect(isImportDiarizationInProgress(base({ status: "complete", diarizationOutcome: "identified" }))).toBe(false);
+
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
+    try {
+      const { createElement } = await import("react");
+      const { renderToStaticMarkup } = await import("react-dom/server");
+      const { TranscriptView } = await import("../src/components/TranscriptPanel");
+      const inProgressJob = base({ status: "transcribing", stage: "transcribing", diarizationOutcome: undefined });
+      const sampleMeeting = {
+        ...meeting,
+        transcript: [
+          {
+            id: "seg-1", startMs: 8_000, endMs: 14_000,
+            speakerId: "speaker-1", speakerName: "发言人1",
+            text: "这是一段尚未分配发言人的转写文本。", status: "final" as const, track: "mixed" as const
+          },
+          {
+            id: "seg-2", startMs: 18_000, endMs: 24_000,
+            speakerId: "pending-speaker-1", speakerName: "发言人1",
+            text: "这是一段已有临时编号的转写文本。", status: "final" as const, track: "mixed" as const
+          }
+        ]
+      };
+      const html = renderToStaticMarkup(createElement(TranscriptView, {
+        meeting: sampleMeeting,
+        stage: "review",
+        splitWorkspace: true,
+        importJob: inProgressJob,
+        onChange: () => {}
+      }));
+      expect(html).not.toContain(">未分离<");
+      expect(html).toContain("正在识别发言人");
+      expect(html).toContain("发言人1 · 待校准");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("renders summary progress and pause once in the review and split workspaces", async () => {

@@ -43,7 +43,11 @@ export const defaultPreferences = {
   modelDownloadCustomBase: "",
   processingQuality: "standard",
   correctionProfileId: "",
-  reviewProfileId: ""
+  reviewProfileId: "",
+  // 后台静默下载新版本更新（默认开启；关闭后仍可手动检查与下载）。
+  autoDownloadUpdates: true,
+  // 上一次启动时运行的桌面版本号，用于静默升级后首次启动提示「已更新至 vX.Y.Z · 查看更新内容」。
+  lastLaunchedVersion: ""
 };
 
 /** 偏好设置 JSON 文件路径（userData/config/preferences.json）。 */
@@ -136,6 +140,10 @@ export async function persistPreferences(preferences) {
       : "",
     reviewProfileId: typeof preferences.reviewProfileId === "string"
       ? preferences.reviewProfileId.trim().slice(0, 128)
+      : "",
+    autoDownloadUpdates: preferences.autoDownloadUpdates !== false,
+    lastLaunchedVersion: typeof preferences.lastLaunchedVersion === "string"
+      ? preferences.lastLaunchedVersion.trim().slice(0, 32)
       : ""
   };
   const target = preferencesPath();

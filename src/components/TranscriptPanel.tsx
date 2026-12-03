@@ -41,6 +41,7 @@ import {
   describeImportProcessing,
   hasUnassignedImportSpeakers,
   isActiveImportJob,
+  isImportDiarizationInProgress,
   isRetryableImportJob
 } from "../lib/import-status";
 import { useStreamingTranscript } from "../hooks/useStreamingTranscript";
@@ -729,9 +730,10 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
           : meeting.transcript.length || (importJob && importJob.status !== "complete")
             ? null
             : { label: "等待内容", tone: "idle" };
+  const diarizationInProgress = isImportDiarizationInProgress(importJob);
   const transcriptSubtitle = meeting.transcript.length
     ? `${meeting.transcript.length} 段内容${speakersUnassigned
-      ? importJob?.diarizationOutcome === "pending" && isActiveImportJob(importJob) ? " · 正在分离发言人" : " · 未分离发言人"
+      ? diarizationInProgress ? " · 正在识别发言人" : " · 未分离发言人"
       : speakers.length ? ` · ${speakers.length} 位发言人` : ""}`
     : "语音与录音时间轴自动同步";
 
@@ -1040,9 +1042,9 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
         {visibleSegments.length ? visibleSegments.map((segment, index) => {
           const enteringIndex = enteringSequence.get(segment.id) ?? -1;
           const previous = visibleSegments[index - 1];
-          const continuation = previous?.speakerId === segment.speakerId && segment.startMs - previous.endMs < 1500;
           const segmentSpeakerColor = speakerColor(segment.speakerId);
           const speakerUnassigned = speakersUnassigned && segment.speakerId === "speaker-1" && segment.speakerName === "发言人1";
+          const continuation = !speakerUnassigned && previous?.speakerId === segment.speakerId && segment.startMs - previous.endMs < 1500;
           const isStreamingSegment = streamingSegmentId === segment.id && editingSegmentId !== segment.id;
           return (
             // is-playing：当前播放位置命中的段落整行高亮；data-segment-id 供回放跟随定位。
@@ -1053,9 +1055,7 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
               style={enteringIndex >= 0 ? { animationDelay: `${Math.min(enteringIndex, 2) * 40}ms` } : undefined}
             >
             <div className="transcript-item__meta">
-              {speakerUnassigned ? (
-                <span className="speaker-name">未分离</span>
-              ) : segment.speakerId.startsWith("pending-speaker-") ? (
+              {speakerUnassigned ? null : segment.speakerId.startsWith("pending-speaker-") ? (
                 <span className={`speaker-name speaker-name--${segmentSpeakerColor}`} title="同一人可能暂时有多个编号，识别结束后统一校准">
                   {segment.speakerName} · 待校准
                 </span>

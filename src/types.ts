@@ -7,6 +7,7 @@
  */
 
 import type { TranscriptionComputeMode } from "../shared/transcription-options.mjs";
+import type { ChangelogRelease } from "../shared/changelog.mjs";
 
 /** 会议生命周期状态：草稿 / 录音中 / 已暂停 / 已完成 / 被中断（如系统睡眠导致）。 */
 export type MeetingStatus = "draft" | "recording" | "paused" | "complete" | "interrupted";
@@ -464,6 +465,10 @@ export interface MeetingPreferences {
   correctionProfileId?: string;
   /** 可选：专门用于高精度事实核验的模型档案 ID；留空时复用默认总结模型。 */
   reviewProfileId?: string;
+  /** 后台静默下载新版本更新（默认开启；关闭后仍可手动检查与下载）。 */
+  autoDownloadUpdates?: boolean;
+  /** 上次启动运行的桌面版本号，用于静默升级后首次启动提示查看更新内容。 */
+  lastLaunchedVersion?: string;
 }
 
 /** 系统权限取值：已授权 / 拒绝 / 受限 / 未询问 / 未知。 */
@@ -535,6 +540,8 @@ export interface AppUpdateInfo {
   architectures: string[];
   publishedAt: string;
   notes: string;
+  /** 结构化的近期版本更新日志（来自 CHANGELOG.md，用于分级展示与跨版本汇总）。 */
+  changelog?: ChangelogRelease[];
   /** 安装包的稳定下载地址（官网下载页）。 */
   downloadUrl: string;
   /** 版本发布页地址。 */
@@ -573,9 +580,9 @@ export interface AppUpdateCheckResult {
   message: string;
   /** 有可用更新时携带的版本详情。 */
   update?: AppUpdateInfo;
-  /** macOS 自动更新已下载并校验就绪的版本号；存在时设置页显示「立即重启并更新」。 */
+  /** macOS / Windows 后台自动更新已下载并校验就绪的版本号；存在时设置页显示「立即重启并更新」。 */
   readyVersion?: string;
-  /** macOS 后台下载进行中的实时快照；设置页重开时据此水合进度，而不是误显示「下载并安装」。 */
+  /** 后台下载进行中的实时快照；设置页重开时据此水合进度，而不是误显示「下载并安装」。 */
   downloading?: AppUpdateDownloadProgress;
 }
 

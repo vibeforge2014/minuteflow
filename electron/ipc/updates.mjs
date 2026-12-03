@@ -6,36 +6,27 @@ import {
   MAC_AUTO_UPDATE_FALLBACK,
   cancelMacDownload,
   downloadMacUpdate,
-  installMacUpdate,
-  macDownloadSnapshot,
-  macDownloadedUpdateVersion
+  installMacUpdate
 } from "../services/auto-update.mjs";
-import { listImportJobs } from "../services/import-queue.mjs";
-import { recordingFiles, runtime } from "../app/state.mjs";
+import { runtime } from "../app/state.mjs";
 import { trustedHandle } from "../app/guards.mjs";
 import {
-  idleUpdateState,
-  sendUpdateProgress,
-  notifyMacUpdateReady,
-  runUpdateCheck
+  buildUpdateStateSnapshot,
+  downloadWindowsUpdate,
+  installWindowsUpdate,
+  isAppBusyForUpdate,
+  notifyUpdateReady,
+  runUpdateCheck,
+  sendUpdateProgress
 } from "../app/update-flow.mjs";
 
 export function registerUpdatesIpc() {
   // updates:get-state — 读取最近一次更新检查结果（未检查时返回初始状态），更新卡片调用。
-  // macOS 上若自动更新已下载就绪，附带 readyVersion 让设置页直接显示「立即重启并更新」。
-  trustedHandle("updates:get-state", () => {
-    const state = runtime.latestUpdateCheck ?? idleUpdateState();
-    const readyVersion = process.platform === "darwin" ? macDownloadedUpdateVersion() : "";
-    const downloading = process.platform === "darwin" ? macDownloadSnapshot() : null;
-    return {
-      ...state,
-      ...(readyVersion ? { readyVersion } : {}),
-      ...(downloading ? { downloading } : {})
-    };
-  });
+  // macOS 与 Windows 若自动更新已下载就绪，统一附带 readyVersion 与 downloading 快照。
+  trustedHandle("updates:get-state", () => buildUpdateStateSnapshot());
 
   // updates:check — 手动触发一次更新检查，设置页"检查更新"按钮调用。
-  trustedHandle("updates:check", () => runUpdateCheck());
+  trustedHandle("updates:check", () => runUpdateCheck({ background: false }));
 
   // updates:open-download — 打开官网下载页；下载地址必须再次通过 allow-list HTTPS 校验，
   // 作为应用内下载失败时的兜底入口保留。
@@ -62,7 +53,7 @@ export function registerUpdatesIpc() {
         const result = await downloadMacUpdate({
           version: update.version,
           onProgress: (payload) => sendUpdateProgress({ ...payload, version: payload.version || update.version }),
-          onReady: (version) => notifyMacUpdateReady(version || update.version)
+          onReady: (version) => notifyUpdateReady(version || update.version)
         });
         // 用户取消：服务已推送 cancelled 状态，不再当错误上报。
         if (result?.cancelled) return { cancelled: true, version: update.version };
@@ -75,6 +66,9 @@ export function registerUpdatesIpc() {
         }
         // feed 不可用：继续走旧的手动 DMG 流程作为兜底。
       }
+    }
+    if (process.platform === "win32") {
+      return downloadWindowsUpdate(update, { silentErrors: false });
     }
     if (runtime.activeUpdateDownload) throw new Error("安装包正在下载，请稍候。");
     const controller = new AbortController();
@@ -121,17 +115,21 @@ export function registerUpdatesIpc() {
     }
   });
 
-  // updates:restart-to-update — macOS 显式安装：原地替换并重启到已下载的新版本。
-  // 调用前提是更新已就绪（macDownloadedUpdateVersion 非空）；渲染层在录音/导入期间禁用该入口，
-  // 主进程从不自发重启，退出时由 autoInstallOnAppQuit 兜底安装。
+  // updates:restart-to-update — macOS / Windows 显式安装：原地替换并重启到已下载就绪的新版本。
+  // 渲染层在录音/导入期间禁用该入口，主进程双重校验；普通退出时双端均自动原地安装。
   trustedHandle("updates:restart-to-update", async () => {
-    if (process.platform !== "darwin") throw new Error("当前平台通过安装包完成升级。");
-    if (recordingFiles.size) throw new Error("录音进行中，请结束录音后再重启更新。");
-    if (listImportJobs().some((job) => ["queued", "copying", "preparing", "transcribing", "diarizing", "summarizing"].includes(job.status))) {
-      throw new Error("音频导入处理中，请等待完成或停止任务后再重启更新。");
+    if (isAppBusyForUpdate()) {
+      throw new Error("当前有录音或音频导入任务正在进行，请结束后再重启更新。");
     }
-    await installMacUpdate();
-    return { installing: true };
+    if (process.platform === "darwin") {
+      await installMacUpdate();
+      return { installing: true };
+    }
+    if (process.platform === "win32") {
+      installWindowsUpdate({ silent: false });
+      return { installing: true };
+    }
+    throw new Error("当前平台暂不支持应用内重启更新。");
   });
 
   // updates:cancel-download — 中止正在进行的安装包下载并清理临时文件。

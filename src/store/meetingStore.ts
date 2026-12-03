@@ -35,8 +35,12 @@ interface MeetingState {
   meetings: Meeting[];
   /** 当前选中的会议 id（会议库高亮项，null 表示空状态）。 */
   selectedId: string | null;
-  /** 当前搜索关键词（与服务端/localStorage 查询保持一致）。 */
+  /** 当前搜索框输入文本。 */
   search: string;
+  /** 最近一次已完成查询的搜索词（用于侧栏高亮与空状态展示，避免中文输入法拼写中途闪烁）。 */
+  appliedSearch: string;
+  /** 搜索命中的会议 id 列表（保持后端相关度排序）；null 表示当前未过滤，展示全部 meetings。 */
+  searchResultIds: string[] | null;
   profiles: ModelProfile[];
   preferences: MeetingPreferences;
   /** 首次加载中（控制全屏 loading）。 */
@@ -49,8 +53,8 @@ interface MeetingState {
   initialize(): Promise<void>;
   /** 按当前搜索词重新拉取会议列表；选中项被删时回落到第一个。 */
   refreshMeetings(): Promise<void>;
-  /** 更新搜索词并重新查询（侧栏搜索框输入）。 */
-  setSearch(value: string): Promise<void>;
+  /** 更新搜索词并重新查询（侧栏搜索框输入）；composing=true 时仅更新输入值，等待输入法上屏再检索。 */
+  setSearch(value: string, options?: { composing?: boolean }): Promise<void>;
   selectMeeting(id: string): void;
   /** 合并后台导入快照，只更新队列拥有的字段，保留用户正在编辑的标题与笔记。 */
   mergeImportedMeeting(meeting: Meeting): void;
@@ -95,6 +99,8 @@ const flushTimers = new Map<string, number>();
 const deletedMeetingIds = new Set<string>();
 /** 已发出但尚未回执的 meetings:save；退出握手要等这些 IPC 真正落盘。 */
 const inFlightSaves = new Map<string, Promise<unknown>>();
+/** 侧栏搜索请求的递增序号：丢弃乱序返回的旧查询结果，避免快敲时列表回跳。 */
+let searchRequestSeq = 0;
 
 /**
  * 保存会议并在回填时保留仅存在于内存的临时（provisional）段落：
@@ -120,6 +126,8 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
   meetings: [],
   selectedId: null,
   search: "",
+  appliedSearch: "",
+  searchResultIds: null,
   profiles: [],
   preferences: {
     summaryIntervalSeconds: 60,
@@ -136,7 +144,9 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
     permissionsVersion: 0,
     permissionSetupResume: false,
     modelDownloadSourceKind: "official",
-    modelDownloadCustomBase: ""
+    modelDownloadCustomBase: "",
+    autoDownloadUpdates: true,
+    lastLaunchedVersion: ""
   },
   loading: true,
   saving: false,
@@ -164,24 +174,56 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
     }
   },
 
-  /** 用当前搜索词刷新会议列表；选中项仍存在则保留，否则回落到列表第一项。 */
+  /** 刷新会议列表；若当前处于搜索态则同步重跑搜索，始终保留完整 meetings 供工作区与录音使用。 */
   async refreshMeetings() {
     try {
-      const meetings = await api.meetings.list(get().search);
+      const currentQuery = get().appliedSearch.trim();
+      const [meetings, matched] = await Promise.all([
+        api.meetings.list(""),
+        currentQuery ? api.meetings.list(currentQuery) : Promise.resolve(null)
+      ]);
       deletedMeetingIds.clear();
-      set((state) => ({ meetings, selectedId: state.selectedId && meetings.some((item) => item.id === state.selectedId) ? state.selectedId : meetings[0]?.id ?? null }));
+      set((state) => ({
+        meetings,
+        ...(matched !== null && state.appliedSearch.trim() === currentQuery
+          ? { searchResultIds: matched.map((item) => item.id) }
+          : {}),
+        selectedId: state.selectedId && meetings.some((item) => item.id === state.selectedId) ? state.selectedId : meetings[0]?.id ?? null
+      }));
     } catch (error) {
       set({ error: error instanceof Error ? error.message : "刷新会议失败" });
     }
   },
 
-  /** 侧栏搜索：先记录关键词并置 loading，查询完成后替换列表（由 api 端做全文匹配）。 */
-  async setSearch(value) {
-    set({ search: value, loading: true });
+  /**
+   * 侧栏搜索：绝不修改全局 loading（避免触发全屏加载态导致侧栏卸载、输入框失焦），
+   * 也不覆盖 meetings 全量列表（录音/编辑/导入中的会议不会被搜索过滤中断）。
+   */
+  async setSearch(value, options) {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      searchRequestSeq += 1;
+      set({ search: value, appliedSearch: "", searchResultIds: null });
+      return;
+    }
+    set({ search: value });
+    if (options?.composing) return;
+    const requestId = ++searchRequestSeq;
     try {
-      set({ meetings: await api.meetings.list(value), loading: false });
+      const matched = await api.meetings.list(trimmed);
+      if (requestId !== searchRequestSeq) return;
+      set((state) => {
+        const existingIds = new Set(state.meetings.map((item) => item.id));
+        const missing = matched.filter((item) => !existingIds.has(item.id));
+        return {
+          ...(missing.length ? { meetings: [...state.meetings, ...missing] } : {}),
+          appliedSearch: trimmed,
+          searchResultIds: matched.map((item) => item.id)
+        };
+      });
     } catch (error) {
-      set({ loading: false, error: error instanceof Error ? error.message : "搜索失败" });
+      if (requestId !== searchRequestSeq) return;
+      set({ error: error instanceof Error ? error.message : "搜索失败" });
     }
   },
 
@@ -226,9 +268,13 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
     set({ saving: true, error: null });
     try {
       const meeting = await api.meetings.create(input);
+      searchRequestSeq += 1;
       set((state) => ({
         meetings: [meeting, ...state.meetings],
         selectedId: meeting.id,
+        search: "",
+        appliedSearch: "",
+        searchResultIds: null,
         saving: false
       }));
       return meeting;
@@ -437,6 +483,7 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
       const meetings = state.meetings.filter((meeting) => meeting.id !== id);
       return {
         meetings,
+        searchResultIds: state.searchResultIds ? state.searchResultIds.filter((itemId) => itemId !== id) : null,
         selectedId: state.selectedId === id ? meetings[0]?.id ?? null : state.selectedId
       };
     });

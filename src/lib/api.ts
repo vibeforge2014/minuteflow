@@ -13,6 +13,7 @@ import { demoMeetings } from "../data/demo";
 import type { CreateMeetingInput, DownloadableModel, ImportCandidate, ImportJob, Meeting, MeetingAPI, MeetingPreferences, MeetingSummary, ModelProfile } from "../types";
 import { simplifyChinese, simplifySummary } from "./chinese";
 import { markdown } from "../../shared/export-formatters.mjs";
+import { filterAndRankMeetings } from "../../shared/meeting-search.mjs";
 
 // —— 浏览器兜底实现的 localStorage 键位与内存事件总线 ——
 const storageKey = "meeting-assistant-demo-state-v5";
@@ -40,7 +41,9 @@ const defaultPreferences: MeetingPreferences = {
   modelDownloadCustomBase: "",
   processingQuality: "standard",
   correctionProfileId: "",
-  reviewProfileId: ""
+  reviewProfileId: "",
+  autoDownloadUpdates: true,
+  lastLaunchedVersion: ""
 };
 
 /**
@@ -147,20 +150,8 @@ function saveBrowserImportJob(job: ImportJob) {
 const browserApi: MeetingAPI = {
   meetings: {
     async list(query = "", includeDeleted = false) {
-      const normalized = query.trim().toLowerCase();
-      // 搜索范围：标题、笔记（含 Markdown 源）、目标、标签与全部转写文本，拼接后做大小写不敏感匹配。
-      return loadBrowserMeetings().filter((meeting) => {
-        if (!includeDeleted && meeting.deletedAt) return false;
-        if (!normalized) return true;
-        return [
-          meeting.title,
-          meeting.notesMarkdown || "",
-          ...meeting.notes,
-          ...meeting.goals,
-          ...meeting.tags,
-          ...meeting.transcript.map((item) => item.text)
-        ].join(" ").toLowerCase().includes(normalized);
-      });
+      const visible = loadBrowserMeetings().filter((meeting) => includeDeleted || !meeting.deletedAt);
+      return filterAndRankMeetings(visible, query);
     },
     async get(id) {
       return loadBrowserMeetings().find((meeting) => meeting.id === id) ?? null;

@@ -7,6 +7,7 @@
  * 主要导出：groupLibraryMeetings、splitHighlight。
  */
 import type { Meeting } from "../types";
+import { normalizeSearchText, parseSearchTerms } from "../../shared/meeting-search.mjs";
 
 /** 侧栏分组：favorites 为收藏置顶组，其余为时间组。 */
 export interface LibraryGroup<T = Meeting> {
@@ -52,22 +53,61 @@ export interface HighlightPart {
 }
 
 /**
- * 把文本按搜索词切为高亮片段（大小写不敏感；中文直接子串匹配，无需分词）。
+ * 把文本按搜索词切为高亮片段（大小写与全半角不敏感，支持多词并高亮全部命中）。
  * 搜索词为空白时原样返回单个未匹配片段，调用方按纯文本渲染。
  */
 export function splitHighlight(text: string, query: string): HighlightPart[] {
-  const needle = query.trim();
-  if (!needle) return [{ text, match: false }];
-  const haystack = text.toLowerCase();
-  const target = needle.toLowerCase();
+  const terms = parseSearchTerms(query);
+  if (!terms.length || !text) return [{ text, match: false }];
+
+  // 逐字符归一化并保留到原文本码元区间的映射，确保全半角或 NFKC 展开时切片下标始终精确。
+  let normalized = "";
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (let index = 0; index < text.length; ) {
+    const codePoint = text.codePointAt(index)!;
+    const charLen = codePoint > 0xffff ? 2 : 1;
+    const rawChar = text.slice(index, index + charLen);
+    const normChar = normalizeSearchText(rawChar);
+    for (let k = 0; k < normChar.length; k += 1) {
+      normalized += normChar[k];
+      starts.push(index);
+      ends.push(index + charLen);
+    }
+    index += charLen;
+  }
+
+  const ranges: Array<[number, number]> = [];
+  for (const term of terms) {
+    let cursor = normalized.indexOf(term);
+    while (cursor !== -1) {
+      const origStart = starts[cursor];
+      const origEnd = ends[cursor + term.length - 1];
+      if (origStart !== undefined && origEnd !== undefined && origEnd > origStart) {
+        ranges.push([origStart, origEnd]);
+      }
+      cursor = normalized.indexOf(term, cursor + Math.max(1, term.length));
+    }
+  }
+  if (!ranges.length) return [{ text, match: false }];
+
+  ranges.sort((left, right) => left[0] - right[0] || left[1] - right[1]);
+  const merged: Array<[number, number]> = [];
+  for (const [start, end] of ranges) {
+    const previous = merged[merged.length - 1];
+    if (previous && start <= previous[1]) {
+      previous[1] = Math.max(previous[1], end);
+    } else {
+      merged.push([start, end]);
+    }
+  }
+
   const parts: HighlightPart[] = [];
   let cursor = 0;
-  let index = haystack.indexOf(target);
-  while (index !== -1) {
-    if (index > cursor) parts.push({ text: text.slice(cursor, index), match: false });
-    parts.push({ text: text.slice(index, index + needle.length), match: true });
-    cursor = index + needle.length;
-    index = haystack.indexOf(target, cursor);
+  for (const [start, end] of merged) {
+    if (start > cursor) parts.push({ text: text.slice(cursor, start), match: false });
+    parts.push({ text: text.slice(start, end), match: true });
+    cursor = end;
   }
   if (cursor < text.length) parts.push({ text: text.slice(cursor), match: false });
   return parts;

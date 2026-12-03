@@ -14,6 +14,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { findReleaseEntry, parseChangelog } from "../shared/changelog.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -65,6 +66,17 @@ function main(argv) {
   const version = parseReleaseTag(tag);
   const packageVersion = assertVersionMatchesPackage(version);
   console.log(`[verify-release] tag ${tag} 与 package.json ${packageVersion} 一致`);
+
+  const changelogFile = path.join(root, "CHANGELOG.md");
+  if (existsSync(changelogFile)) {
+    const entry = findReleaseEntry(parseChangelog(readFileSync(changelogFile, "utf8")), version);
+    if (entry) {
+      const itemCount = entry.sections.reduce((sum, section) => sum + section.items.length, 0);
+      console.log(`[verify-release] CHANGELOG.md 已包含 ${version}（${itemCount} 条更新要点）`);
+    } else {
+      console.warn(`[verify-release] 提示：CHANGELOG.md 尚未补充 ${version} 的更新说明，用户端将回退默认文案`);
+    }
+  }
 
   const artifactIndex = argv.indexOf("--artifacts");
   const directories = artifactIndex === -1

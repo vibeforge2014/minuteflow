@@ -12,8 +12,14 @@ export const runtime = {
   activeUpdateDownload: null,
   // 偏好设置写入串行队列：并发触发 preferences:save 时按提交顺序落盘，避免相互覆盖。
   preferenceWriteQueue: Promise.resolve(),
-  backgroundMacUpdateVersion: "",
+  backgroundUpdateVersion: "",
   updateReadyNotifiedVersion: "",
+  // Windows 后台下载就绪的安装包（已通过 SHA-256 校验），供立即重启或退出时静默安装使用。
+  windowsReadyUpdate: null,
+  // Windows 后台/手动下载进行中的进度快照，供设置页重开时水合。
+  windowsDownloadSnapshot: null,
+  windowsUpdateInstallLaunched: false,
+  lastUpdateCheckAt: 0,
   isQuitting: false,
 };
 

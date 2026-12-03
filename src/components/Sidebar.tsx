@@ -4,7 +4,7 @@
  * 列表数据来自 Zustand store 的 meetings，搜索词也存于 store 以便 ⌘K 全局聚焦；
  * 搜索时标题会高亮命中片段，行内星标可直接收藏/取消收藏（收藏项固定在顶部「收藏」组）。
  */
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import {
   CaretDown,
   FileArrowUp,
@@ -20,6 +20,7 @@ import { useMeetingStore } from "../store/meetingStore";
 import { formatDuration } from "../lib/format";
 import { shortcutLabel } from "../lib/platform";
 import { groupLibraryMeetings, splitHighlight } from "../lib/library";
+import { findMeetingSearchSnippet } from "../../shared/meeting-search.mjs";
 import { BrandMark } from "./BrandMark";
 import { useEnteringItemIds } from "../hooks/useContentMotion";
 
@@ -42,16 +43,23 @@ interface SidebarProps {
   onDeleteMeeting(id: string): void;
   onTrash(): void;
   onSettings(): void;
+  /** 后台更新已下载就绪，等待重启安装时在设置入口展示微标。 */
+  updateReady?: boolean;
 }
 
-export function Sidebar({ meetings, selectedId, onSelect, onQuickStart, onNew, onImport, importCount = 0, importIssueCount = 0, onToggleFavorite, onDeleteMeeting, onTrash, onSettings }: SidebarProps) {
+export function Sidebar({ meetings, selectedId, onSelect, onQuickStart, onNew, onImport, importCount = 0, importIssueCount = 0, onToggleFavorite, onDeleteMeeting, onTrash, onSettings, updateReady = false }: SidebarProps) {
   const search = useMeetingStore((state) => state.search);
+  const appliedSearch = useMeetingStore((state) => state.appliedSearch);
+  const searchResultIds = useMeetingStore((state) => state.searchResultIds);
   const setSearch = useMeetingStore((state) => state.setSearch);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const composingRef = useRef(false);
+  const hasSearchInput = search.length > 0;
+  const searching = searchResultIds !== null && appliedSearch.length > 0;
   // 收藏置顶 + 时间分组（搜索时退回纯时间分组），meetings/搜索状态变化时才重算。
-  const groups = useMemo(() => groupLibraryMeetings(meetings, search.trim().length > 0), [meetings, search]);
-  const searching = search.trim().length > 0;
+  const groups = useMemo(() => groupLibraryMeetings(meetings, searching), [meetings, searching]);
   const visibleMeetingIds = useMemo(() => groups.flatMap((group) => group.meetings.map((meeting) => meeting.id)), [groups]);
-  const enteringMeetingIds = useEnteringItemIds(`library:${search}`, visibleMeetingIds);
+  const enteringMeetingIds = useEnteringItemIds(`library:${appliedSearch}`, visibleMeetingIds);
 
   /** 会议库支持方向键浏览：焦点移动不直接切换会议，Enter/空格仍由按钮原生行为确认。 */
   const handleMeetingListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -93,29 +101,57 @@ export function Sidebar({ meetings, selectedId, onSelect, onQuickStart, onNew, o
         </button>
       </div>
 
-      <label className="search-box">
-        <MagnifyingGlass size={17} />
+      <div
+        className="search-box"
+        onMouseDown={(event) => {
+          if ((event.target as HTMLElement).closest("input, button")) return;
+          event.preventDefault();
+          searchInputRef.current?.focus();
+        }}
+      >
+        <MagnifyingGlass size={17} aria-hidden="true" />
         <input
+          ref={searchInputRef}
           id="meeting-search"
           type="search"
           aria-label="搜索会议或内容"
           value={search}
           placeholder="搜索会议或内容"
-          onChange={(event) => setSearch(event.target.value)}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={(event) => {
+            composingRef.current = false;
+            void setSearch(event.currentTarget.value);
+          }}
+          onChange={(event) => {
+            const composing = composingRef.current || Boolean((event.nativeEvent as InputEvent).isComposing);
+            void setSearch(event.target.value, { composing });
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && search) {
+              event.preventDefault();
+              event.stopPropagation();
+              void setSearch("");
+            }
+          }}
         />
-        {searching ? (
+        {hasSearchInput ? (
           <button
             type="button"
             className="search-clear"
             aria-label="清除搜索"
-            onClick={() => void setSearch("")}
+            onClick={() => {
+              void setSearch("");
+              searchInputRef.current?.focus();
+            }}
           >
             <X size={13} weight="bold" />
           </button>
         ) : (
           <kbd>{shortcutLabel("K")}</kbd>
         )}
-      </label>
+      </div>
 
       <div className="meeting-groups" onKeyDown={handleMeetingListKeyDown}>
         {groups.map((group) => (
@@ -124,7 +160,9 @@ export function Sidebar({ meetings, selectedId, onSelect, onQuickStart, onNew, o
               {group.key === "favorites" && <Star size={11} weight="fill" />}
               {group.label}
             </h2>
-            {group.meetings.map((meeting) => (
+            {group.meetings.map((meeting) => {
+              const snippet = searching ? findMeetingSearchSnippet(meeting, appliedSearch) : null;
+              return (
               <div key={meeting.id} className={`meeting-row-wrap ${enteringMeetingIds.has(meeting.id) ? "content-motion-enter" : ""}`}>
                 <button
                   className={`meeting-row ${selectedId === meeting.id ? "is-selected" : ""}`}
@@ -135,10 +173,16 @@ export function Sidebar({ meetings, selectedId, onSelect, onQuickStart, onNew, o
                   <span className="meeting-row__title">
                     {meeting.status === "recording" && <i />}
                     {searching
-                      ? splitHighlight(meeting.title, search).map((part, index) =>
+                      ? splitHighlight(meeting.title, appliedSearch).map((part, index) =>
                           part.match ? <mark key={`hl-${index}`}>{part.text}</mark> : <span key={`hl-${index}`}>{part.text}</span>)
                       : meeting.title}
                   </span>
+                  {snippet && (
+                    <span className="meeting-row__snippet">
+                      {splitHighlight(snippet, appliedSearch).map((part, index) =>
+                        part.match ? <mark key={`sn-${index}`}>{part.text}</mark> : <span key={`sn-${index}`}>{part.text}</span>)}
+                    </span>
+                  )}
                   <span className="meeting-row__meta">
                     {formatDate(meeting.scheduledAt)}
                     {meeting.status === "recording" ? (
@@ -165,13 +209,17 @@ export function Sidebar({ meetings, selectedId, onSelect, onQuickStart, onNew, o
                   <Star size={14} weight={meeting.favorite ? "fill" : "regular"} />
                 </button>
               </div>
-            ))}
+              );
+            })}
           </section>
         ))}
         {searching && !groups.length && (
           <div className="sidebar-empty">
-            <p>没有找到与「{search.trim()}」匹配的会议</p>
-            <button onClick={() => void setSearch("")}>清除搜索，查看全部会议</button>
+            <p>没有找到与「{appliedSearch}」匹配的会议</p>
+            <button onClick={() => {
+              void setSearch("");
+              searchInputRef.current?.focus();
+            }}>清除搜索，查看全部会议</button>
           </div>
         )}
       </div>
@@ -188,7 +236,14 @@ export function Sidebar({ meetings, selectedId, onSelect, onQuickStart, onNew, o
           )}
         </button>
         <button onClick={onTrash}><Trash size={18} />最近删除</button>
-        <button onClick={onSettings}><GearSix size={18} />设置</button>
+        <button
+          onClick={onSettings}
+          title={updateReady ? "新版本已就绪，点击查看更新内容或重启更新" : undefined}
+        >
+          <GearSix size={18} />
+          设置
+          {updateReady && <span className="sidebar-update-dot" aria-label="有新版本待重启更新" />}
+        </button>
       </nav>
     </aside>
   );
