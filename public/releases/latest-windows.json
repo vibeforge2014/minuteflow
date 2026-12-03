@@ -1,14 +1,33 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.51",
+  "version": "0.1.52",
   "platform": "win32",
   "architectures": [
     "x64"
   ],
-  "publishedAt": "2026-12-03T05:09:24Z",
+  "publishedAt": "2026-12-03T08:12:33Z",
   "minimumSystemVersion": "10.0.19045",
-  "notes": "【新增】支持 macOS 与 Windows 双端后台无感更新：定期静默检查与后台下载校验，退出应用时自动原地安装，并提供「自动下载更新」开关。\n【新增】内置结构化版本更新日志：下载就绪及静默升级后首次启动均提供「查看更新内容」入口，支持跨版本汇总与历史版本回看。\n【优化】会议库搜索升级为精准中英文全文检索，支持句中任意词与多关键词组合，并在正文命中时展示高亮摘要。\n【优化】发言人识别未完成时，段落仅保留清晰时间戳，不再重复标注「未分离」。\n【优化】优化双栏转写区悬浮态、左侧留白与深色卡片边界样式，阅读与编辑更清晰。\n【修复】修复左上角搜索框输入字母后因全屏加载态卸载侧栏导致失焦、无法继续输入的问题。\n【修复】修复应用退出时跳过 `will-quit` 导致 macOS 退出自动安装无法触发的问题。",
+  "notes": "【新增】一键「新建会议」默认支持线上会议模式（同时收录麦克风与电脑应用/系统声音，自动双轨实时转写腾讯会议、飞书、Zoom 等远端发言）。\n【新增】录音条新增「应用声音」实时开关，会前准备卡新增「仅录麦克风 / 同时收录应用声音」一键切换，录音中途无需停录即可随时开关。\n【优化】macOS 系统音频权限未开启时，开始录音自动降级为先录麦克风并给出「去授权」引导，不阻断开会也不突兀弹出系统授权框。",
   "changelog": [
+    {
+      "version": "0.1.52",
+      "date": "2026-12-03",
+      "sections": [
+        {
+          "title": "新增",
+          "items": [
+            "一键「新建会议」默认支持线上会议模式（同时收录麦克风与电脑应用/系统声音，自动双轨实时转写腾讯会议、飞书、Zoom 等远端发言）。",
+            "录音条新增「应用声音」实时开关，会前准备卡新增「仅录麦克风 / 同时收录应用声音」一键切换，录音中途无需停录即可随时开关。"
+          ]
+        },
+        {
+          "title": "优化",
+          "items": [
+            "macOS 系统音频权限未开启时，开始录音自动降级为先录麦克风并给出「去授权」引导，不阻断开会也不突兀弹出系统授权框。"
+          ]
+        }
+      ]
+    },
     {
       "version": "0.1.51",
       "date": "2026-12-03",
@@ -91,7 +110,7 @@
     }
   ],
   "downloadUrl": "../downloads/windows/latest/",
-  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.51",
-  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.51/MinuteFlow-Setup-0.1.51-Windows-x64.exe",
-  "sha256": "a8b14da7b63c18d1a293bcfcdab97e20cb7a82be3e3125ac512fb160e47ce4cd"
+  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.52",
+  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.52/MinuteFlow-Setup-0.1.52-Windows-x64.exe",
+  "sha256": "9beea4067dc12a14fad6cef65da668af6810eabc8afe74ad4dad9f34b74e820b"
 }
