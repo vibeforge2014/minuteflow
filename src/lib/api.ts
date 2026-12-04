@@ -464,6 +464,7 @@ const browserApi: MeetingAPI = {
         input.multiple = true;
         input.accept = ".mp3,.m4a,.wav,.flac,.ogg,.webm,.mp4,.mov,audio/*,video/mp4,video/quicktime";
         input.addEventListener("change", () => resolve(describeBrowserFiles(Array.from(input.files || []))), { once: true });
+        input.addEventListener("cancel", () => resolve([]), { once: true });
         input.click();
       });
     },

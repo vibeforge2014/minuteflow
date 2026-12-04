@@ -45,7 +45,10 @@ export function useImportQueue(notify: Notify, openImportedMeeting: (meetingId: 
       if (job.status === "failed") {
         if (!failedImports.current.has(job.id)) {
           failedImports.current.add(job.id);
-          notify(`「${job.title}」处理失败：${job.error || "未知原因"}。可打开任务队列重试。`);
+          notify(`「${job.title}」处理失败：${job.error || "未知原因"}。`, job.meetingId ? {
+            label: "查看会议",
+            run: () => openImportedMeeting(job.meetingId)
+          } : undefined);
         }
       } else {
         // 失败后重试再次失败时仍要提醒，因此离开 failed 就复位一次。
@@ -94,15 +97,6 @@ export function useImportQueue(notify: Notify, openImportedMeeting: (meetingId: 
     }
   }, [notify]);
 
-  const removeImportJob = useCallback(async (id: string) => {
-    try {
-      await api.imports.remove(id);
-      setImportJobs((current) => current.filter((job) => job.id !== id));
-    } catch (error) {
-      notify(errorMessage(error, "删除任务失败，请稍后重试。"));
-    }
-  }, [notify]);
-
   /** 确认入队：成功返回 { meetingId }（第一场会议），失败时提示并返回 null。 */
   const enqueueImports = useCallback(async (...args: Parameters<typeof api.imports.enqueue>) => {
     try {
@@ -128,6 +122,6 @@ export function useImportQueue(notify: Notify, openImportedMeeting: (meetingId: 
   return {
     importCandidates, setImportCandidates, addCandidates,
     importJobs, importJobsLoaded, trackJob,
-    retryImportJob, cancelImportJob, skipImportDiarizationJob, removeImportJob, enqueueImports
+    retryImportJob, cancelImportJob, skipImportDiarizationJob, enqueueImports
   };
 }

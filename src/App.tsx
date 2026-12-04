@@ -427,32 +427,38 @@ export function App() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [closeLibrary, exportOpen, importOpen, libraryOpen, splitWorkspace, moreOpen, overlayActive]);
 
-  // 导入入口（文件选择器 / 拖拽）：先过付费墙，再把候选文件交给右侧确认抽屉，确认后才入队归档。
-  // 把“过墙”与“真正选文件”拆开，激活成功后可以从选文件这一步继续，而不是再弹一次付费墙。
+  // 入口先打开导入抽屉。选取或拖入录音后，由用户确认入队归档。
   const pickImportFiles = async () => {
-    const files = await api.imports.choose();
-    if (!files.length) return;
-    imports.addCandidates(files);
-    setImportOpen(true);
+    try {
+      const files = await api.imports.choose();
+      if (files.length) imports.addCandidates(files);
+    } catch (error) { notify(error instanceof Error ? error.message : "无法选择录音文件。"); }
   };
   const applyDroppedFiles = async (dropped: File[]) => {
     try {
-      imports.addCandidates(await api.imports.fromDropped(dropped));
-      setImportOpen(true);
-    } catch (error) { notify(error instanceof Error ? error.message : "无法读取拖入的文件。"); }
+      const files = await api.imports.fromDropped(dropped);
+      if (!files.length) return false;
+      imports.addCandidates(files);
+      return true;
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "无法读取拖入的文件。");
+      return false;
+    }
   };
-  const handleImport = async () => {
-    if (!requirePremium("导入录音并自动处理", () => void pickImportFiles())) return;
-    await pickImportFiles();
+  const handleImport = () => {
+    const openImport = () => setImportOpen(true);
+    if (requirePremium("导入录音并自动处理", openImport)) openImport();
   };
   const importActionRef = useRef(() => {});
-  importActionRef.current = () => void handleImport();
+  importActionRef.current = handleImport;
 
   const fileDrop = useFileDrop({
     blocked: overlayActive,
     onDrop: (dropped) => {
-      if (!requirePremium("导入录音并自动处理", () => void applyDroppedFiles(dropped))) return;
-      void applyDroppedFiles(dropped);
+      const openDroppedFiles = async () => {
+        if (await applyDroppedFiles(dropped)) setImportOpen(true);
+      };
+      if (requirePremium("导入录音并自动处理", openDroppedFiles)) void openDroppedFiles();
     }
   });
 
@@ -557,9 +563,7 @@ export function App() {
         }}
         onQuickStart={handleQuickStart}
         onNew={fromLibrary(() => setNewMeetingOpen(true))}
-        onImport={fromLibrary(() => void handleImport())}
-        importCount={importJobs.filter((job) => !["complete", "cancelled", "failed"].includes(job.status)).length}
-        importIssueCount={importJobs.filter((job) => job.status === "failed").length}
+        onImport={fromLibrary(handleImport)}
         onToggleFavorite={handleToggleFavorite}
         onDeleteMeeting={handleDeleteMeeting}
         onTrash={fromLibrary(() => setTrashOpen(true))}
@@ -878,19 +882,20 @@ export function App() {
         profiles={profiles}
         transcriptionLanguage={preferences.transcriptionLanguage}
         onClose={() => setImportOpen(false)}
-        onPick={handleImport}
+        onPick={pickImportFiles}
+        onDrop={async (files) => { await applyDroppedFiles(files); }}
         onChange={imports.setImportCandidates}
         onEnqueue={async (items, options) => {
           const result = await imports.enqueueImports(items, options);
-          if (!result) return;
+          if (!result) return false;
           if (result.meetingId) selectMeeting(result.meetingId);
           setImportOpen(false);
+          return true;
         }}
         onRetry={(id) => void imports.retryImportJob(id)}
         onCancel={(id) => void imports.cancelImportJob(id)}
         onSkipDiarization={(id) => void imports.skipImportDiarizationJob(id)}
-        onRemove={imports.removeImportJob}
-        onOpenMeeting={(id) => { selectMeeting(id); setImportOpen(false); }}
+        onOpenMeeting={openImportedMeeting}
         onConfigure={(kind) => {
           settings.settingsReturnRef.current = "import";
           setImportOpen(false);

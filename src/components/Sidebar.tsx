@@ -33,10 +33,6 @@ interface SidebarProps {
   /** 打开完整新建表单（模板/模式/参与者）。 */
   onNew(): void;
   onImport(): void;
-  /** 进行中的导入任务数（导入按钮角标）。 */
-  importCount?: number;
-  /** 处理失败的导入任务数：用红色角标提示“有任务需要处理”，而不是静默消失。 */
-  importIssueCount?: number;
   /** 行内星标：收藏/取消收藏某个会议。 */
   onToggleFavorite(id: string): void;
   /** 行内删除：软删除移入最近删除（可恢复）。 */
@@ -47,7 +43,7 @@ interface SidebarProps {
   updateReady?: boolean;
 }
 
-export function Sidebar({ meetings, selectedId, onSelect, onQuickStart, onNew, onImport, importCount = 0, importIssueCount = 0, onToggleFavorite, onDeleteMeeting, onTrash, onSettings, updateReady = false }: SidebarProps) {
+export function Sidebar({ meetings, selectedId, onSelect, onQuickStart, onNew, onImport, onToggleFavorite, onDeleteMeeting, onTrash, onSettings, updateReady = false }: SidebarProps) {
   const search = useMeetingStore((state) => state.search);
   const appliedSearch = useMeetingStore((state) => state.appliedSearch);
   const searchResultIds = useMeetingStore((state) => state.searchResultIds);
@@ -228,12 +224,6 @@ export function Sidebar({ meetings, selectedId, onSelect, onQuickStart, onNew, o
         <button onClick={onImport}>
           <FileArrowUp size={18} />
           导入录音
-          {importCount > 0 && <span className="sidebar-task-count" title={`${importCount} 项正在后台处理`}>{importCount}</span>}
-          {importIssueCount > 0 && (
-            <span className="sidebar-task-count is-issue" title={`${importIssueCount} 项导入失败，点击查看并重试`}>
-              {importIssueCount}
-            </span>
-          )}
         </button>
         <button onClick={onTrash}><Trash size={18} />最近删除</button>
         <button
