@@ -15,6 +15,11 @@ on:
         description: "Release version without leading v, e.g. 0.1.26（留空则取最新发布）"
         required: false
         type: string
+      sync_origin:
+        description: "同时通过 SSH rsync 备份一份到 zensoft.top 源站（R2 已启用时默认跳过，避免晚高峰跨洋慢传）"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   actions: write
@@ -134,8 +139,41 @@ jobs:
           cat public/releases/latest-mac.yml
           cp public/releases/latest-mac.yml release/latest-mac.yml
 
-      - name: Upload to zensoft.top
-        id: upload
+      # Cloudflare Worker（worker/minuteflow-dl.js）已将 zensoft.top/minuteflow/{dl,releases}/*
+      # 100% 路由至 R2 桶 minuteflow-releases，因此优先直传 R2（~10 秒完成）；
+      # 仅在未配置 R2 或手动勾选 sync_origin 时才回退执行跨洋 SSH rsync 到源站。
+      - name: Upload to Cloudflare R2
+        id: upload_r2
+        env:
+          R2_S3_ENDPOINT: ${{ secrets.R2_S3_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          # R2 对新版本 aws cli 的默认 CRC32 校验偶有不兼容，退回按需计算。
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_supported
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_supported
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          echo "files<<EOF" >> "$GITHUB_OUTPUT"
+          for f in release/*; do echo "$(basename "$f") $(stat -c%s "$f")" >> "$GITHUB_OUTPUT"; done
+          echo "EOF" >> "$GITHUB_OUTPUT"
+          if [ -z "$R2_S3_ENDPOINT" ]; then
+            echo "uploaded=false" >> "$GITHUB_OUTPUT"
+            echo "R2_S3_ENDPOINT 未配置，跳过 R2 上传（回退到源站 dl/ 承接）。"
+            exit 0
+          fi
+          aws s3 cp release/ "s3://minuteflow-releases/$TAG/" --recursive \
+            --endpoint-url "$R2_S3_ENDPOINT" --content-type "application/octet-stream"
+          if [ -f release/latest-mac.yml ]; then
+            aws s3 cp release/latest-mac.yml "s3://minuteflow-releases/auto-update/latest-mac.yml" \
+              --endpoint-url "$R2_S3_ENDPOINT" --content-type "text/yaml"
+          fi
+          echo "uploaded=true" >> "$GITHUB_OUTPUT"
+          echo "R2 同步完成：s3://minuteflow-releases/$TAG/"
+
+      - name: Upload to zensoft.top (optional origin mirror)
+        if: ${{ steps.upload_r2.outputs.uploaded != 'true' || inputs.sync_origin == true }}
         env:
           SSH_KEY: ${{ secrets.ZENSOFT_SSH_KEY }}
           SSH_HOST: ${{ secrets.ZENSOFT_SSH_HOST }}
@@ -204,33 +242,6 @@ jobs:
               release/latest-mac.yml \
               "$SSH_USER@$SSH_HOST:/var/www/zensoft/sites/minuteflow/dl/auto-update/latest-mac.yml"
           fi
-          echo "files<<EOF" >> "$GITHUB_OUTPUT"
-          for f in release/*; do echo "$(basename "$f") $(stat -c%s "$f")" >> "$GITHUB_OUTPUT"; done
-          echo "EOF" >> "$GITHUB_OUTPUT"
-
-      - name: Upload to Cloudflare R2
-        env:
-          R2_S3_ENDPOINT: ${{ secrets.R2_S3_ENDPOINT }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-          # R2 对新版本 aws cli 的默认 CRC32 校验偶有不兼容，退回按需计算。
-          AWS_REQUEST_CHECKSUM_CALCULATION: when_supported
-          AWS_RESPONSE_CHECKSUM_VALIDATION: when_supported
-          TAG: ${{ steps.tag.outputs.tag }}
-        run: |
-          set -euo pipefail
-          if [ -z "$R2_S3_ENDPOINT" ]; then
-            echo "R2_S3_ENDPOINT 未配置，跳过 R2 上传（源站 dl/ 继续承接）。"
-            exit 0
-          fi
-          aws s3 cp release/ "s3://minuteflow-releases/$TAG/" --recursive \
-            --endpoint-url "$R2_S3_ENDPOINT" --content-type "application/octet-stream"
-          if [ -f release/latest-mac.yml ]; then
-            aws s3 cp release/latest-mac.yml "s3://minuteflow-releases/auto-update/latest-mac.yml" \
-              --endpoint-url "$R2_S3_ENDPOINT" --content-type "text/yaml"
-          fi
-          echo "R2 同步完成：s3://minuteflow-releases/$TAG/"
 
       - name: Verify public URLs
         env:
@@ -252,7 +263,7 @@ jobs:
               echo "::error::$name → HTTP $status, content-length $length (expected $size)"
               fail=1
             fi
-          done <<< "${{ steps.upload.outputs.files }}"
+          done <<< "${{ steps.upload_r2.outputs.files }}"
           if [ -f release/latest-mac.yml ]; then
             feed_status="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 60 \
               "https://zensoft.top/minuteflow/dl/auto-update/latest-mac.yml")"
