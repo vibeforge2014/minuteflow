@@ -1,14 +1,27 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.52",
+  "version": "0.1.53",
   "platform": "darwin",
   "architectures": [
     "arm64"
   ],
-  "publishedAt": "2026-12-03T08:12:33Z",
+  "publishedAt": "2026-12-04T06:50:01Z",
   "minimumSystemVersion": "14.2",
-  "notes": "【新增】一键「新建会议」默认支持线上会议模式（同时收录麦克风与电脑应用/系统声音，自动双轨实时转写腾讯会议、飞书、Zoom 等远端发言）。\n【新增】录音条新增「应用声音」实时开关，会前准备卡新增「仅录麦克风 / 同时收录应用声音」一键切换，录音中途无需停录即可随时开关。\n【优化】macOS 系统音频权限未开启时，开始录音自动降级为先录麦克风并给出「去授权」引导，不阻断开会也不突兀弹出系统授权框。",
+  "notes": "【优化】重做「导入录音」抽屉，支持直接选文件或拖放，选中文件后可修改会议标题和处理选项，确认按钮固定在抽屉底部。\n【优化】移除导入入口的任务数字角标。抽屉聚焦当前文件与后台任务，已完成、暂停或失败的录音可从对应会议查看和处理。",
   "changelog": [
+    {
+      "version": "0.1.53",
+      "date": "2026-12-04",
+      "sections": [
+        {
+          "title": "优化",
+          "items": [
+            "重做「导入录音」抽屉，支持直接选文件或拖放，选中文件后可修改会议标题和处理选项，确认按钮固定在抽屉底部。",
+            "移除导入入口的任务数字角标。抽屉聚焦当前文件与后台任务，已完成、暂停或失败的录音可从对应会议查看和处理。"
+          ]
+        }
+      ]
+    },
     {
       "version": "0.1.52",
       "date": "2026-12-03",
@@ -110,7 +123,7 @@
     }
   ],
   "downloadUrl": "../downloads/macos/latest/",
-  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.52",
-  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.52/MinuteFlow-0.1.52-macOS-arm64.dmg",
-  "sha256": "1bce2877b7f43ac24eb1117ecb7de53657bd365e6bd80cacec03453f0a012d69"
+  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.53",
+  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.53/MinuteFlow-0.1.53-macOS-arm64.dmg",
+  "sha256": "72ec97ec83c5a95507ce059417402aa23bea452f497a769dbcb7f849dd416639"
 }
