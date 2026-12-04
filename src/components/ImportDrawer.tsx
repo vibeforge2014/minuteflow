@@ -6,6 +6,7 @@ import { useMemo, useState } from "react";
 import { useFileDrop } from "../app/hooks/useFileDrop";
 import { useEnteringItemIds } from "../hooks/useContentMotion";
 import { useDialogFocus } from "../hooks/useDialogFocus";
+import { useExitPresence } from "../hooks/useExitPresence";
 import { formatDuration } from "../lib/format";
 import { isActiveImportJob } from "../lib/import-status";
 import type { ImportCandidate, ImportJob, ModelProfile } from "../types";
@@ -71,6 +72,7 @@ export function ImportDrawer(props: Props) {
   const inheritedLanguageLabel = LANGUAGE_LABELS[inheritedLanguage] ?? inheritedLanguage;
   const fileCount = props.candidates.length;
   const hasFiles = fileCount > 0;
+  const { mounted, closing } = useExitPresence(props.open, 170);
   const drawerRef = useDialogFocus<HTMLElement>(props.open, { onEscape: props.onClose });
 
   const currentJobs = useMemo(() => props.jobs.filter(
@@ -118,12 +120,12 @@ export function ImportDrawer(props: Props) {
     }
   };
 
-  if (!props.open) return null;
+  if (!mounted) return null;
 
   return (
-    <div className="import-overlay">
+    <div className={`import-overlay${closing ? " is-closing" : ""}`}>
       <div className="import-scrim" aria-hidden="true" onClick={props.onClose} />
-      <aside ref={drawerRef} className={`import-drawer${!hasFiles && !currentJobs.length ? " import-drawer--empty" : ""}`} role="dialog" aria-modal="true" aria-labelledby="import-drawer-title">
+      <section ref={drawerRef} className={`import-drawer${!hasFiles && !currentJobs.length ? " import-drawer--empty" : ""}`} role="dialog" aria-modal="true" aria-labelledby="import-drawer-title">
         <header className="import-drawer__header">
           <h2 id="import-drawer-title">导入录音</h2>
           <button className="icon-button import-close" aria-label="关闭导入录音" onClick={props.onClose}><X size={18} /></button>
@@ -255,7 +257,7 @@ export function ImportDrawer(props: Props) {
             </button>
           </footer>
         )}
-      </aside>
+      </section>
     </div>
   );
 }
