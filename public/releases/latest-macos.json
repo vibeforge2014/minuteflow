@@ -1,14 +1,27 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.53",
+  "version": "0.1.54",
   "platform": "darwin",
   "architectures": [
     "arm64"
   ],
-  "publishedAt": "2026-12-04T06:50:01Z",
+  "publishedAt": "2026-12-04T09:11:32Z",
   "minimumSystemVersion": "14.2",
-  "notes": "【优化】重做「导入录音」抽屉，支持直接选文件或拖放，选中文件后可修改会议标题和处理选项，确认按钮固定在抽屉底部。\n【优化】移除导入入口的任务数字角标。抽屉聚焦当前文件与后台任务，已完成、暂停或失败的录音可从对应会议查看和处理。",
+  "notes": "【优化】「导入录音」弹框由右上角抽屉改为视口居中模态框，搭配轻模糊遮罩与对称浮出/收回退场动效，视觉重心更聚焦。\n【优化】为导入弹框与遮罩补充滚动防穿透控制，并移除旧版右侧抽屉引起的提示条偏移，兼容减少动态效果与减少透明度系统偏好。",
   "changelog": [
+    {
+      "version": "0.1.54",
+      "date": "2026-12-04",
+      "sections": [
+        {
+          "title": "优化",
+          "items": [
+            "「导入录音」弹框由右上角抽屉改为视口居中模态框，搭配轻模糊遮罩与对称浮出/收回退场动效，视觉重心更聚焦。",
+            "为导入弹框与遮罩补充滚动防穿透控制，并移除旧版右侧抽屉引起的提示条偏移，兼容减少动态效果与减少透明度系统偏好。"
+          ]
+        }
+      ]
+    },
     {
       "version": "0.1.53",
       "date": "2026-12-04",
@@ -123,7 +136,7 @@
     }
   ],
   "downloadUrl": "../downloads/macos/latest/",
-  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.53",
-  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.53/MinuteFlow-0.1.53-macOS-arm64.dmg",
-  "sha256": "72ec97ec83c5a95507ce059417402aa23bea452f497a769dbcb7f849dd416639"
+  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.54",
+  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.54/MinuteFlow-0.1.54-macOS-arm64.dmg",
+  "sha256": "65ed8717dd81c2fe21e576937423e302ca857a8f03549054ea2786c27013efec"
 }
