@@ -1,14 +1,27 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.56",
+  "version": "0.1.57",
   "platform": "win32",
   "architectures": [
     "x64"
   ],
-  "publishedAt": "2026-12-07T07:38:23Z",
+  "publishedAt": "2026-12-07T10:30:57Z",
   "minimumSystemVersion": "10.0.19045",
-  "notes": "【修复】修复启用说话人分离 GPU 加速并导入 MP3 / M4A 等非 16kHz 音频时，临时转码 WAV 在声纹簿匹配完成前被提前清理，导致无法自动匹配已记住发言人姓名的问题。",
+  "notes": "【新增】左侧会议库新增「主题」分组：支持行内新建、重命名、6 套色标切换、折叠与删除主题（删除仅解除归属、绝不删除会议），点击主题可快速筛选关联会议，在主题下新建会议自动归入当前主题。\n【新增】支持直接拖拽会议行至左侧主题进行归类，拖至「全部会议」即可移出主题；拖拽时自动展开主题区并提供清晰的落位高亮与确认提示。",
   "changelog": [
+    {
+      "version": "0.1.57",
+      "date": "2026-12-07",
+      "sections": [
+        {
+          "title": "新增",
+          "items": [
+            "左侧会议库新增「主题」分组：支持行内新建、重命名、6 套色标切换、折叠与删除主题（删除仅解除归属、绝不删除会议），点击主题可快速筛选关联会议，在主题下新建会议自动归入当前主题。",
+            "支持直接拖拽会议行至左侧主题进行归类，拖至「全部会议」即可移出主题；拖拽时自动展开主题区并提供清晰的落位高亮与确认提示。"
+          ]
+        }
+      ]
+    },
     {
       "version": "0.1.56",
       "date": "2026-12-07",
@@ -176,7 +189,7 @@
     }
   ],
   "downloadUrl": "../downloads/windows/latest/",
-  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.56",
-  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.56/MinuteFlow-Setup-0.1.56-Windows-x64.exe",
-  "sha256": "823e931dfbf688d17e1e034a0ae7938c25839b8bfb04ebe33df0c67f796ba122"
+  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.57",
+  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.57/MinuteFlow-Setup-0.1.57-Windows-x64.exe",
+  "sha256": "78a9941863a713b9cf9e503d5243fb27a8d5747487f2d5cc275a4392f6635550"
 }
