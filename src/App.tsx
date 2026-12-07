@@ -61,6 +61,8 @@ export function App() {
   // 精确订阅各字段：无 selector 的 useMeetingStore() 会让 store 任何字段变化都
   // 重渲染整棵 App（含逐字稿列表）。actions 引用稳定，取一次即可。
   const meetings = useMeetingStore((state) => state.meetings);
+  const topics = useMeetingStore((state) => state.topics);
+  const selectedTopicId = useMeetingStore((state) => state.selectedTopicId);
   const selectedId = useMeetingStore((state) => state.selectedId);
   const loading = useMeetingStore((state) => state.loading);
   const saving = useMeetingStore((state) => state.saving);
@@ -73,6 +75,11 @@ export function App() {
   const {
     initialize,
     selectMeeting,
+    selectTopic,
+    createTopic,
+    updateTopic,
+    deleteTopic,
+    assignMeetingTopic,
     createMeeting,
     updateMeeting,
     deleteMeeting,
@@ -114,6 +121,7 @@ export function App() {
   const openImportedMeeting = useCallback((meetingId: string) => {
     const store = useMeetingStore.getState();
     if (store.search.trim()) void store.setSearch("");
+    if (store.selectedTopicId) store.selectTopic(null);
     store.selectMeeting(meetingId);
     setImportOpen(false);
   }, []);
@@ -167,12 +175,17 @@ export function App() {
     [meetings, selectedId]
   );
   const sidebarMeetings = useMemo(() => {
-    if (searchResultIds === null) return meetings;
-    const byId = new Map(meetings.map((item) => [item.id, item]));
-    return searchResultIds
-      .map((id) => byId.get(id))
-      .filter((item): item is Meeting => Boolean(item));
-  }, [meetings, searchResultIds]);
+    const base = searchResultIds === null
+      ? meetings
+      : (() => {
+          const byId = new Map(meetings.map((item) => [item.id, item]));
+          return searchResultIds
+            .map((id) => byId.get(id))
+            .filter((item): item is Meeting => Boolean(item));
+        })();
+    if (!selectedTopicId) return base;
+    return base.filter((item) => item.topicId === selectedTopicId);
+  }, [meetings, searchResultIds, selectedTopicId]);
   const playback = usePlayback(meeting?.id, notify);
   const { playerAvailable, seekTo, jumpToMinutesSource } = playback;
   // 搜索词与清除入口：区分「没有任何会议」和「搜索无结果」两种空状态。
@@ -355,7 +368,10 @@ export function App() {
   };
 
   const handleCreate = async (input: CreateMeetingInput, options?: { startRecording?: boolean }) => {
-    const created = await createMeeting(input);
+    const payload: CreateMeetingInput = input.topicId === undefined && selectedTopicId
+      ? { ...input, topicId: selectedTopicId }
+      : input;
+    const created = await createMeeting(payload);
     setNewMeetingOpen(false);
     // 一键开会：对刚创建的会议立即启动录音（启动仍会做真实麦克风校验）。
     if (options?.startRecording) await startRecording(created);
@@ -552,6 +568,9 @@ export function App() {
       {splitWorkspace && libraryOpen && <div className="live-library-scrim" aria-hidden="true" onClick={closeLibrary} />}
       <Sidebar
         meetings={sidebarMeetings}
+        allMeetings={meetings}
+        topics={topics}
+        selectedTopicId={selectedTopicId}
         selectedId={selectedId}
         onSelect={(id) => {
           if (splitWorkspace) closeLibrary();
@@ -560,6 +579,42 @@ export function App() {
           const from = sidebarMeetings.findIndex((item) => item.id === selectedId);
           const to = sidebarMeetings.findIndex((item) => item.id === id);
           withViewTransition(() => selectMeeting(id), ["meeting", to > from ? "forward" : "backward"]);
+        }}
+        onSelectTopic={(topicId) => selectTopic(topicId)}
+        onCreateTopic={async (input) => {
+          try {
+            const created = await createTopic(input);
+            selectTopic(created.id);
+          } catch (err) {
+            notify(err instanceof Error ? err.message : "创建主题失败。");
+          }
+        }}
+        onUpdateTopic={async (id, input) => {
+          try {
+            await updateTopic(id, input);
+          } catch (err) {
+            notify(err instanceof Error ? err.message : "更新主题失败。");
+          }
+        }}
+        onDeleteTopic={async (id) => {
+          try {
+            await deleteTopic(id);
+            notify("主题已删除，关联会议已保留在全部会议中。");
+          } catch (err) {
+            notify(err instanceof Error ? err.message : "删除主题失败。");
+          }
+        }}
+        onAssignMeetingTopic={async (meetingId, topicId) => {
+          const targetMeeting = meetings.find((item) => item.id === meetingId);
+          if (!targetMeeting) return;
+          if ((targetMeeting.topicId ?? null) === topicId) return;
+          try {
+            await assignMeetingTopic(meetingId, topicId);
+            const topicName = topicId ? topics.find((item) => item.id === topicId)?.name : null;
+            notify(topicName ? `已将「${targetMeeting.title}」移入主题「${topicName}」` : `已将「${targetMeeting.title}」移出主题`);
+          } catch (err) {
+            notify(err instanceof Error ? err.message : "更改主题失败。");
+          }
         }}
         onQuickStart={handleQuickStart}
         onNew={fromLibrary(() => setNewMeetingOpen(true))}

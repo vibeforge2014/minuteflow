@@ -18,7 +18,14 @@ contextBridge.exposeInMainWorld("meetingAPI", {
     create: (input) => invoke("meetings:create", input),
     save: (meeting) => invoke("meetings:save", meeting),
     delete: (id) => invoke("meetings:delete", id),
-    restore: (id) => invoke("meetings:restore", id)
+    restore: (id) => invoke("meetings:restore", id),
+    setTopic: (id, topicId) => invoke("meetings:set-topic", id, topicId)
+  },
+  topics: {
+    list: () => invoke("topics:list"),
+    create: (input) => invoke("topics:create", input),
+    update: (id, input) => invoke("topics:update", id, input),
+    delete: (id) => invoke("topics:delete", id)
   },
   voiceprints: {
     list: () => invoke("voiceprints:list"),

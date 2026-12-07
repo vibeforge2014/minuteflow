@@ -1,11 +1,16 @@
-/** meetings:* IPC 通道。由 ipc/index.mjs 统一注册，全部经 trustedHandle 校验发送方。 */
+/** meetings:* 与 topics:* IPC 通道。由 ipc/index.mjs 统一注册，全部经 trustedHandle 校验发送方。 */
 import {
+  assignMeetingTopic,
   createMeeting,
+  createTopic,
+  deleteTopic,
   listMeetings,
+  listTopics,
   loadMeeting,
   restoreMeeting,
   saveMeeting,
-  softDeleteMeeting
+  softDeleteMeeting,
+  updateTopic
 } from "../database.mjs";
 import { trustedHandle } from "../app/guards.mjs";
 
@@ -29,4 +34,13 @@ export function registerMeetingsIpc() {
 
   // meetings:restore — 从回收站恢复会议。
   trustedHandle("meetings:restore", (_event, id) => restoreMeeting(id));
+
+  // meetings:set-topic — 原子修改会议所属主题（拖拽归类或移出主题）。
+  trustedHandle("meetings:set-topic", (_event, meetingId, topicId) => assignMeetingTopic(meetingId, topicId));
+
+  // topics:* — 左侧会议主题（文件夹）的列举、创建、重命名/改色与删除。
+  trustedHandle("topics:list", () => listTopics());
+  trustedHandle("topics:create", (_event, input) => createTopic(input));
+  trustedHandle("topics:update", (_event, id, input) => updateTopic(id, input));
+  trustedHandle("topics:delete", (_event, id) => deleteTopic(id));
 }

@@ -276,11 +276,22 @@ function createSchema(db) {
       search_text TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL DEFAULT ''
     );
+    CREATE TABLE IF NOT EXISTS meeting_topics (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      color TEXT NOT NULL DEFAULT 'coral',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
   `);
   const meetingColumns = db.prepare("PRAGMA table_info(meetings)").all();
   // 老库迁移：早期版本没有 notes_markdown 列，检测缺失时补列（SQLite 不支持 IF NOT EXISTS 的 ADD COLUMN）。
   if (!meetingColumns.some((column) => column.name === "notes_markdown")) {
     db.exec("ALTER TABLE meetings ADD COLUMN notes_markdown TEXT NOT NULL DEFAULT ''");
+  }
+  if (!meetingColumns.some((column) => column.name === "topic_id")) {
+    db.exec("ALTER TABLE meetings ADD COLUMN topic_id TEXT");
   }
   // 老库迁移：模型档案从「同类单启用」改为「全部可用 + 每类一个默认档」。
   const profileColumns = db.prepare("PRAGMA table_info(model_profiles)").all();
@@ -326,6 +337,7 @@ function rowToMeeting(db, row) {
     status: row.status,
     mode: row.mode,
     favorite: Boolean(row.favorite),
+    ...(row.topic_id ? { topicId: row.topic_id } : {}),
     participants: safeJson(row.participants_json, []),
     tags: safeJson(row.tags_json, []),
     goals: safeJson(row.goals_json, []),
@@ -376,14 +388,18 @@ function persistMeeting(db, meeting, options = {}) {
   // deleted_at 只能由 softDeleteMeeting / restoreMeeting 改变。渲染层列表里的会议
   // 不带删除标记，如果整行 UPSERT 把它写成 NULL，删除后迟到的那一次防抖保存就会
   // 让已删会议「复活」。未显式携带删除标记时沿用库里的原值。
-  const storedDeletedAt = db.prepare("SELECT deleted_at FROM meetings WHERE id = ?").get(meeting.id)?.deleted_at ?? null;
+  const existingRow = db.prepare("SELECT deleted_at, topic_id FROM meetings WHERE id = ?").get(meeting.id);
+  const storedDeletedAt = existingRow?.deleted_at ?? null;
   const deletedAt = meeting.deletedAt != null ? meeting.deletedAt : storedDeletedAt;
+  const topicId = meeting.topicId === undefined
+    ? (existingRow?.topic_id ?? null)
+    : (meeting.topicId || null);
   db.prepare(`
     INSERT INTO meetings(
-      id, title, scheduled_at, duration_seconds, status, mode, favorite,
+      id, title, scheduled_at, duration_seconds, status, mode, favorite, topic_id,
       participants_json, tags_json, goals_json, notes_json, notes_markdown, summary_json,
       created_at, updated_at, deleted_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       title = excluded.title,
       scheduled_at = excluded.scheduled_at,
@@ -391,6 +407,7 @@ function persistMeeting(db, meeting, options = {}) {
       status = excluded.status,
       mode = excluded.mode,
       favorite = excluded.favorite,
+      topic_id = excluded.topic_id,
       participants_json = excluded.participants_json,
       tags_json = excluded.tags_json,
       goals_json = excluded.goals_json,
@@ -407,6 +424,7 @@ function persistMeeting(db, meeting, options = {}) {
     meeting.status ?? "draft",
     meeting.mode ?? "online",
     meeting.favorite ? 1 : 0,
+    topicId,
     JSON.stringify(meeting.participants ?? []),
     JSON.stringify(meeting.tags ?? []),
     JSON.stringify(meeting.goals ?? []),
@@ -702,6 +720,7 @@ export function createMeeting(input) {
     status: "draft",
     mode: input.mode || "online",
     favorite: false,
+    topicId: input.topicId ?? null,
     participants: input.participants ?? ["我"],
     tags: input.tags ?? [],
     goals: input.goals ?? [],
@@ -737,6 +756,91 @@ export function restoreMeeting(id) {
   db.prepare("UPDATE meetings SET deleted_at = NULL, updated_at = ? WHERE id = ?")
     .run(nowIso(), id);
   return loadMeeting(id);
+}
+
+const TOPIC_COLORS = new Set(["coral", "amber", "sage", "sky", "violet", "slate"]);
+const normalizeTopicColor = (color) => (TOPIC_COLORS.has(color) ? color : "coral");
+
+function rowToTopic(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    color: normalizeTopicColor(row.color),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+/** 列出全部侧栏会议主题（按排序顺序）。 */
+export function listTopics() {
+  const db = openDatabase();
+  return db.prepare("SELECT * FROM meeting_topics ORDER BY sort_order ASC, created_at ASC").all().map(rowToTopic);
+}
+
+/** 新建侧栏会议主题。 */
+export function createTopic(input) {
+  const name = String(input?.name ?? "").trim().slice(0, 32);
+  if (!name) throw new Error("请输入主题名称。");
+  const color = normalizeTopicColor(input?.color);
+  const db = openDatabase();
+  const timestamp = nowIso();
+  const maxOrder = db.prepare("SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM meeting_topics").get()?.max_order ?? -1;
+  const id = randomUUID();
+  db.prepare(`
+    INSERT INTO meeting_topics(id, name, color, sort_order, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(id, name, color, maxOrder + 1, timestamp, timestamp);
+  return rowToTopic(db.prepare("SELECT * FROM meeting_topics WHERE id = ?").get(id));
+}
+
+/** 修改主题名称或色标。 */
+export function updateTopic(id, input) {
+  const db = openDatabase();
+  const existing = db.prepare("SELECT * FROM meeting_topics WHERE id = ?").get(id);
+  if (!existing) throw new Error("主题不存在。");
+  const name = input?.name !== undefined ? String(input.name).trim().slice(0, 32) : existing.name;
+  if (!name) throw new Error("主题名称不能为空。");
+  const color = input?.color !== undefined ? normalizeTopicColor(input.color) : normalizeTopicColor(existing.color);
+  const timestamp = nowIso();
+  db.prepare("UPDATE meeting_topics SET name = ?, color = ?, updated_at = ? WHERE id = ?")
+    .run(name, color, timestamp, id);
+  return rowToTopic(db.prepare("SELECT * FROM meeting_topics WHERE id = ?").get(id));
+}
+
+/** 删除主题：仅解除关联会议的主题归属，绝不删除任何会议。 */
+export function deleteTopic(id) {
+  const db = openDatabase();
+  if (transactionInProgress) {
+    db.prepare("UPDATE meetings SET topic_id = NULL WHERE topic_id = ?").run(id);
+    db.prepare("DELETE FROM meeting_topics WHERE id = ?").run(id);
+    return true;
+  }
+  transactionInProgress = true;
+  db.exec("BEGIN");
+  try {
+    db.prepare("UPDATE meetings SET topic_id = NULL WHERE topic_id = ?").run(id);
+    db.prepare("DELETE FROM meeting_topics WHERE id = ?").run(id);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    transactionInProgress = false;
+    throw error;
+  }
+  transactionInProgress = false;
+  return true;
+}
+
+/** 原子更新单场会议的所属主题（支持拖拽改主题或移出主题，避免重写全部转写段落）。 */
+export function assignMeetingTopic(meetingId, topicId) {
+  const db = openDatabase();
+  const nextTopicId = topicId ? String(topicId) : null;
+  if (nextTopicId) {
+    const exists = db.prepare("SELECT 1 FROM meeting_topics WHERE id = ?").get(nextTopicId);
+    if (!exists) throw new Error("目标主题不存在。");
+  }
+  db.prepare("UPDATE meetings SET topic_id = ?, updated_at = ? WHERE id = ?")
+    .run(nextTopicId, nowIso(), meetingId);
+  return loadMeeting(meetingId);
 }
 
 /**

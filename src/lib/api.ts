@@ -10,7 +10,7 @@
 import { DIARIZATION_SETUP_MODELS } from "./diarization-setup";
 import { LOCAL_ASR_SETUP_MODELS } from "./local-asr-setup";
 import { demoMeetings } from "../data/demo";
-import type { CreateMeetingInput, DownloadableModel, ImportCandidate, ImportJob, Meeting, MeetingAPI, MeetingPreferences, MeetingSummary, ModelProfile } from "../types";
+import type { CreateMeetingInput, DownloadableModel, ImportCandidate, ImportJob, Meeting, MeetingAPI, MeetingPreferences, MeetingSummary, MeetingTopic, ModelProfile } from "../types";
 import { simplifyChinese, simplifySummary } from "./chinese";
 import { markdown } from "../../shared/export-formatters.mjs";
 import { filterAndRankMeetings } from "../../shared/meeting-search.mjs";
@@ -118,6 +118,29 @@ function saveBrowserMeetings(meetings: Meeting[]) {
   localStorage.setItem(storageKey, JSON.stringify(meetings.map(normalizeBrowserMeetingAiText)));
 }
 
+const topicsStorageKey = "minuteflow:topics:v1";
+const demoTopics: MeetingTopic[] = [
+  { id: "topic-product", name: "产品迭代", color: "coral", createdAt: "2026-12-01T09:00:00.000Z", updatedAt: "2026-12-01T09:00:00.000Z" },
+  { id: "topic-design", name: "体验评审", color: "sky", createdAt: "2026-12-02T09:00:00.000Z", updatedAt: "2026-12-02T09:00:00.000Z" }
+];
+
+function loadBrowserTopics(): MeetingTopic[] {
+  const stored = localStorage.getItem(topicsStorageKey);
+  if (!stored) {
+    localStorage.setItem(topicsStorageKey, JSON.stringify(demoTopics));
+    return clone(demoTopics);
+  }
+  try {
+    return JSON.parse(stored) as MeetingTopic[];
+  } catch {
+    return clone(demoTopics);
+  }
+}
+
+function saveBrowserTopics(topics: MeetingTopic[]) {
+  localStorage.setItem(topicsStorageKey, JSON.stringify(topics));
+}
+
 /** 把浏览器 File 转成导入候选描述（浏览器端无法读绝对路径，用文件名代替 sourcePath）。 */
 const describeBrowserFiles = (files: File[]): ImportCandidate[] => files.map((file) => {
   const extension = file.name.split(".").pop()?.toUpperCase() || "AUDIO";
@@ -165,6 +188,7 @@ const browserApi: MeetingAPI = {
         status: "draft",
         mode: input.mode,
         favorite: false,
+        topicId: input.topicId ?? null,
         participants: input.participants,
         tags: input.tags ?? [],
         goals: input.goals,
@@ -202,6 +226,52 @@ const browserApi: MeetingAPI = {
       const restored = { ...meeting, deletedAt: undefined };
       saveBrowserMeetings(meetings.map((item) => item.id === id ? restored : item));
       return restored;
+    },
+    async setTopic(id, topicId) {
+      const meetings = loadBrowserMeetings();
+      const meeting = meetings.find((item) => item.id === id);
+      if (!meeting) throw new Error("会议不存在");
+      const updated: Meeting = { ...meeting, topicId: topicId ?? undefined, updatedAt: new Date().toISOString() };
+      saveBrowserMeetings(meetings.map((item) => item.id === id ? updated : item));
+      return updated;
+    }
+  },
+  topics: {
+    async list() {
+      return loadBrowserTopics();
+    },
+    async create(input) {
+      const name = input.name.trim().slice(0, 32);
+      if (!name) throw new Error("请输入主题名称。");
+      const now = new Date().toISOString();
+      const topic: MeetingTopic = {
+        id: crypto.randomUUID(),
+        name,
+        color: input.color ?? "coral",
+        createdAt: now,
+        updatedAt: now
+      };
+      saveBrowserTopics([...loadBrowserTopics(), topic]);
+      return topic;
+    },
+    async update(id, input) {
+      const topics = loadBrowserTopics();
+      const existing = topics.find((item) => item.id === id);
+      if (!existing) throw new Error("主题不存在。");
+      const updated: MeetingTopic = {
+        ...existing,
+        ...(input.name !== undefined ? { name: input.name.trim().slice(0, 32) || existing.name } : {}),
+        ...(input.color !== undefined ? { color: input.color } : {}),
+        updatedAt: new Date().toISOString()
+      };
+      saveBrowserTopics(topics.map((item) => item.id === id ? updated : item));
+      return updated;
+    },
+    async delete(id) {
+      saveBrowserTopics(loadBrowserTopics().filter((item) => item.id !== id));
+      const meetings = loadBrowserMeetings().map((item) => (item.topicId === id ? { ...item, topicId: undefined } : item));
+      saveBrowserMeetings(meetings);
+      return true;
     }
   },
   voiceprints: {

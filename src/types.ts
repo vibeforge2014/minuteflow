@@ -194,6 +194,18 @@ export interface MeetingSummary {
   pipelineStats?: SummaryPipelineStats;
 }
 
+/** 侧栏会议主题色标。 */
+export type TopicColor = "coral" | "amber" | "sage" | "sky" | "violet" | "slate";
+
+/** 左侧会议主题（扁平一层，用于按专项/客户/系列组织会议，支持拖拽归类）。 */
+export interface MeetingTopic {
+  id: string;
+  name: string;
+  color: TopicColor;
+  createdAt: string;
+  updatedAt: string;
+}
+
 /**
  * 会议：核心数据实体，包含元信息、笔记、纪要与完整转写。
  * status/mode 驱动录音行为；deletedAt 非空表示已进入“最近删除”（软删除，可恢复）。
@@ -209,6 +221,8 @@ export interface Meeting {
   mode: MeetingMode;
   /** 是否收藏（星标）。 */
   favorite: boolean;
+  /** 所属侧栏主题 id；空表示未归类（仅在全部会议中展示）。 */
+  topicId?: string | null;
   /** 参会人列表。 */
   participants: string[];
   /** 标签列表。 */
@@ -413,6 +427,7 @@ export interface CreateMeetingInput {
   participants: string[];
   goals: string[];
   tags?: string[];
+  topicId?: string | null;
 }
 
 /**
@@ -813,6 +828,14 @@ export interface MeetingAPI {
     save(meeting: Meeting): Promise<Meeting>;
     delete(id: string): Promise<boolean>;
     restore(id: string): Promise<Meeting>;
+    setTopic(id: string, topicId: string | null): Promise<Meeting>;
+  };
+  /** 左侧会议主题 CRUD。 */
+  topics: {
+    list(): Promise<MeetingTopic[]>;
+    create(input: { name: string; color?: TopicColor }): Promise<MeetingTopic>;
+    update(id: string, input: { name?: string; color?: TopicColor }): Promise<MeetingTopic>;
+    delete(id: string): Promise<boolean>;
   };
   /** 本地声纹簿：列摘要、从一场已分离会议学习姓名、簿内改名，以及主动忘记某人。 */
   voiceprints: {

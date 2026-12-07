@@ -10,7 +10,7 @@ import { create } from "zustand";
 import { api } from "../lib/api";
 import { mergeTranscriptSegments } from "../lib/transcript";
 import { mergeSummaryRevision, resolveImportedSummaryMerge } from "../lib/summary";
-import type { CreateMeetingInput, Meeting, MeetingPreferences, MeetingSummary, ModelProfile, TranscriptSegment } from "../types";
+import type { CreateMeetingInput, Meeting, MeetingPreferences, MeetingSummary, MeetingTopic, ModelProfile, TopicColor, TranscriptSegment } from "../types";
 
 /**
  * 转录增量落盘的节流间隔：录音中每 8 秒产生一条新段落，逐条全量保存会造成
@@ -33,6 +33,10 @@ const meetingRevisions = new Map<string, number>();
 
 interface MeetingState {
   meetings: Meeting[];
+  /** 左侧会议主题列表。 */
+  topics: MeetingTopic[];
+  /** 当前选中的侧栏主题 id；null 表示查看全部会议。 */
+  selectedTopicId: string | null;
   /** 当前选中的会议 id（会议库高亮项，null 表示空状态）。 */
   selectedId: string | null;
   /** 当前搜索框输入文本。 */
@@ -56,6 +60,13 @@ interface MeetingState {
   /** 更新搜索词并重新查询（侧栏搜索框输入）；composing=true 时仅更新输入值，等待输入法上屏再检索。 */
   setSearch(value: string, options?: { composing?: boolean }): Promise<void>;
   selectMeeting(id: string): void;
+  /** 切换当前筛选的侧栏主题（null 表示全部会议）。 */
+  selectTopic(id: string | null): void;
+  createTopic(input: { name: string; color?: TopicColor }): Promise<MeetingTopic>;
+  updateTopic(id: string, input: { name?: string; color?: TopicColor }): Promise<MeetingTopic>;
+  deleteTopic(id: string): Promise<void>;
+  /** 拖拽或操作修改会议所属主题（topicId=null 表示移出主题）。 */
+  assignMeetingTopic(meetingId: string, topicId: string | null): Promise<void>;
   /** 合并后台导入快照，只更新队列拥有的字段，保留用户正在编辑的标题与笔记。 */
   mergeImportedMeeting(meeting: Meeting): void;
   createMeeting(input: CreateMeetingInput): Promise<Meeting>;
@@ -124,6 +135,8 @@ async function persistMeetingToBackend(updated: Meeting): Promise<Meeting> {
 export const useMeetingStore = create<MeetingState>((set, get) => ({
   // —— 初始 state：空会议列表 + 默认偏好，loading=true 让首帧先渲染全屏加载态 ——
   meetings: [],
+  topics: [],
+  selectedTopicId: null,
   selectedId: null,
   search: "",
   appliedSearch: "",
@@ -152,18 +165,20 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
   saving: false,
   error: null,
 
-  /** 启动初始化：并行拉取会议、模型档案与偏好，默认选中第一个会议。 */
+  /** 启动初始化：并行拉取会议、主题、模型档案与偏好，默认选中第一个会议。 */
   async initialize() {
     set({ loading: true, error: null });
     try {
-      const [meetings, profiles, preferences] = await Promise.all([
+      const [meetings, topics, profiles, preferences] = await Promise.all([
         api.meetings.list(),
+        api.topics?.list ? api.topics.list() : Promise.resolve([]),
         api.models.list(),
         api.preferences.get()
       ]);
       deletedMeetingIds.clear();
       set({
         meetings,
+        topics,
         profiles,
         preferences,
         selectedId: meetings[0]?.id ?? null,
@@ -232,6 +247,66 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
     set({ selectedId: id });
   },
 
+  selectTopic(id) {
+    set({ selectedTopicId: id });
+  },
+
+  async createTopic(input) {
+    const created = await api.topics.create(input);
+    set((state) => ({ topics: [...state.topics, created] }));
+    return created;
+  },
+
+  async updateTopic(id, input) {
+    const updated = await api.topics.update(id, input);
+    set((state) => ({
+      topics: state.topics.map((item) => (item.id === id ? updated : item))
+    }));
+    return updated;
+  },
+
+  async deleteTopic(id) {
+    const previousTopics = get().topics;
+    const previousMeetings = get().meetings;
+    const previousSelectedTopicId = get().selectedTopicId;
+    set((state) => ({
+      topics: state.topics.filter((item) => item.id !== id),
+      selectedTopicId: state.selectedTopicId === id ? null : state.selectedTopicId,
+      meetings: state.meetings.map((meeting) => (meeting.topicId === id ? { ...meeting, topicId: undefined } : meeting))
+    }));
+    try {
+      await api.topics.delete(id);
+    } catch (error) {
+      set({
+        topics: previousTopics,
+        meetings: previousMeetings,
+        selectedTopicId: previousSelectedTopicId,
+        error: error instanceof Error ? error.message : "删除主题失败"
+      });
+      throw error;
+    }
+  },
+
+  async assignMeetingTopic(meetingId, topicId) {
+    const current = get().meetings.find((item) => item.id === meetingId);
+    if (!current) return;
+    const nextTopicId = topicId || undefined;
+    if ((current.topicId || undefined) === nextTopicId) return;
+    const previousTopicId = current.topicId;
+    set((state) => ({
+      meetings: state.meetings.map((meeting) => (meeting.id === meetingId ? { ...meeting, topicId: nextTopicId } : meeting))
+    }));
+    try {
+      await api.meetings.setTopic(meetingId, topicId);
+    } catch (error) {
+      set((state) => ({
+        meetings: state.meetings.map((meeting) => (meeting.id === meetingId ? { ...meeting, topicId: previousTopicId } : meeting)),
+        error: error instanceof Error ? error.message : "更改主题失败"
+      }));
+      throw error;
+    }
+  },
+
   mergeImportedMeeting(incoming) {
     // 主进程 saveMeeting 对已软删会议会原样返回（带 deletedAt），后台任务随后
     // 仍会推送这份快照；这里双保险，绝不让它把已删会议插回列表。
@@ -257,6 +332,7 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
         }),
         durationSeconds: incoming.durationSeconds,
         status: incoming.status,
+        topicId: incoming.topicId ?? current.topicId,
         summary: resolveImportedSummaryMerge(current.summary, incoming.summary, current.title !== incoming.title),
         participants: incoming.participants,
         updatedAt: incoming.updatedAt

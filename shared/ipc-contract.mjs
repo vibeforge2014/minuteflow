@@ -34,6 +34,13 @@ export const IPC_CONTRACT = {
   "meetings:save": z.tuple([loose({ id })]),
   "meetings:delete": z.tuple([id]),
   "meetings:restore": z.tuple([id]),
+  "meetings:set-topic": z.tuple([id, optionalId]),
+
+  // —— 侧栏主题 ——
+  "topics:list": none,
+  "topics:create": z.tuple([loose({ name: z.string().min(1).max(64), color: z.string().max(32).nullish() })]),
+  "topics:update": z.tuple([id, loose({ name: z.string().max(64).nullish(), color: z.string().max(32).nullish() })]),
+  "topics:delete": z.tuple([id]),
 
   // —— 声纹簿 ——
   "voiceprints:list": none,
