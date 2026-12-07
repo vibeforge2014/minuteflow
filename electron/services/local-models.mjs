@@ -555,6 +555,42 @@ function probePythonTorchDevice(pythonPath) {
   return torchDeviceProbe;
 }
 
+/**
+ * 探测指定 Python 是否具备声纹/说话人分离 GPU 推理环境（torch MPS/CUDA + numpy，按路径缓存）。
+ * @param {string} [pythonOverride] 用户在高级设置里指定的 Python 解释器路径
+ * @returns {Promise<{ pythonPath: string, device?: "cuda" | "mps" | "cpu", gpuReady: boolean }>}
+ */
+const diarizationGpuProbeCache = new Map();
+export async function detectDiarizationGpuRuntime(pythonOverride = "") {
+  const override = String(pythonOverride || "").trim();
+  const pythonPath = override || await findExecutable(process.platform === "win32" ? ["python", "python3"] : ["python3", "python"]);
+  if (!pythonPath) return { pythonPath: "", device: undefined, gpuReady: false };
+  if (!diarizationGpuProbeCache.has(pythonPath)) {
+    const probe = new Promise((resolve) => {
+      let out = "";
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const device = /^(cuda|mps|cpu)$/m.exec(out)?.[0];
+        resolve({ pythonPath, device, gpuReady: device === "cuda" || device === "mps" });
+      };
+      const child = spawn(
+        pythonPath,
+        ["-c", "import numpy, torch; print('cuda' if torch.cuda.is_available() else ('mps' if getattr(torch.backends, 'mps', None) and torch.backends.mps.is_available() else 'cpu'))"],
+        { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }
+      );
+      const timer = setTimeout(() => { child.kill("SIGKILL"); finish(); }, 15_000);
+      child.stdout.on("data", (data) => { out += data.toString(); });
+      child.on("error", finish);
+      child.on("close", finish);
+    });
+    diarizationGpuProbeCache.set(pythonPath, probe);
+  }
+  return diarizationGpuProbeCache.get(pythonPath);
+}
+
 /** 先按大小（≥30MB）与文件名关键词粗筛，过滤同名但非 Whisper 的 .pt/.bin/.gguf 文件。 */
 export function looksLikeWhisperModel(filePath, sizeBytes) {
   if (sizeBytes < 30_000_000) return false;

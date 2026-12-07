@@ -99,9 +99,9 @@ export default {
     // step nondeterministic.
     electronZipDir: process.env.ELECTRON_ZIP_DIR || undefined,
     asar: {
-      // Native Whisper bindings and the extensionless FFmpeg executable must
-      // live outside app.asar so Electron can load/execute them at runtime.
-      unpack: "{**/*.{node,dylib,so,dll,exe},**/node_modules/@ffmpeg-installer/**}"
+      // Native Whisper bindings, the extensionless FFmpeg executable, and external
+      // Python GPU helper scripts must live outside app.asar so Electron/Python can execute them.
+      unpack: "{**/*.{node,dylib,so,dll,exe},**/node_modules/@ffmpeg-installer/**,**/electron/services/*.py}"
     },
     ignore: [
       // Native iOS sources and local release/QA outputs are not desktop app

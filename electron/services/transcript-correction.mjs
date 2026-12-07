@@ -12,6 +12,7 @@
  *    对低置信度段落显式标注 [低置信] 引导模型重点排查。
  */
 import { extractMeetingHotwordPack } from "./hotwords.mjs";
+import { findPhoneticHotwordMatches } from "./phonetic-hotwords.mjs";
 import { requestStructuredJson } from "./providers.mjs";
 import { simplifyChinese } from "./chinese.mjs";
 
@@ -110,11 +111,97 @@ function semanticUnitLength(text) {
   return units;
 }
 
+function escapeRegExp(text) {
+  return String(text ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function countOccurrences(text, needle) {
+  if (!text || !needle) return 0;
+  const regex = new RegExp(escapeRegExp(needle), "gi");
+  return (text.match(regex) ?? []).length;
+}
+
+function stripUpToN(text, needle, limit) {
+  if (!text || !needle || limit <= 0) return text;
+  let remaining = limit;
+  const regex = new RegExp(escapeRegExp(needle), "gi");
+  return text.replace(regex, (matched) => {
+    if (remaining <= 0) return matched;
+    remaining -= 1;
+    return "";
+  });
+}
+
+function hasNumericOrNegationSignal(term) {
+  return extractNumericTokens(term).length > 0 || extractNegationSignature(term) > 0;
+}
+
+/**
+ * 剥离明确由「参考热词修正」引入的数值/否定词差异，避免误杀合法热词修复
+ * （例如「尔开→二开」「山同步→三同步」「四A/私诶→4A」「二加二/尔加尔→2+2」「吴感→无感」），
+ * 同时保留对正文其他所有金额、比例、日期与句子否定极性的严格防幻觉校验。
+ */
+function neutralizeAllowedHotwordSubstitutions(raw, next, { allowedHotwords = [], allowedAliases = [] } = {}) {
+  if (!Array.isArray(allowedHotwords) || !allowedHotwords.length) {
+    return { rawCheck: raw, nextCheck: next };
+  }
+  const activeHotwords = [...new Set(
+    allowedHotwords
+      .map((item) => String(item ?? "").trim())
+      .filter((term) => term.length >= 2 && hasNumericOrNegationSignal(term))
+  )].sort((a, b) => b.length - a.length);
+  if (!activeHotwords.length) {
+    return { rawCheck: raw, nextCheck: next };
+  }
+
+  let rawCheck = raw;
+  let nextCheck = next;
+
+  for (const term of activeHotwords) {
+    const rawCount = countOccurrences(rawCheck, term);
+    const nextCount = countOccurrences(nextCheck, term);
+    const addedCount = nextCount - rawCount;
+    if (addedCount <= 0) continue;
+
+    // 从纠错后文本剥离新增的热词本身；
+    nextCheck = stripUpToN(nextCheck, term, addedCount);
+
+    // 同步从原文剥离与该热词对应的显式别名或音似片段（如「四A→4A」「二加二→2+2」「尔开→二开」），
+    // 最多剥离 addedCount 次，防止无关数字被顺带消除。
+    let remainingToStrip = addedCount;
+    const candidateSpans = [];
+    for (const item of Array.isArray(allowedAliases) ? allowedAliases : []) {
+      if (item?.canonical?.toLowerCase() === term.toLowerCase() && item.alias) {
+        candidateSpans.push(String(item.alias));
+      }
+    }
+    const phoneticHits = findPhoneticHotwordMatches([{ id: "_", text: rawCheck }], [term], { maxMatches: 6 });
+    for (const hit of phoneticHits) {
+      if (hit.span && !candidateSpans.includes(hit.span)) {
+        candidateSpans.push(hit.span);
+      }
+    }
+    for (const span of candidateSpans) {
+      if (remainingToStrip <= 0) break;
+      const spanRawCount = countOccurrences(rawCheck, span);
+      const spanNextCount = countOccurrences(nextCheck, span);
+      const removedCount = Math.min(remainingToStrip, Math.max(0, spanRawCount - spanNextCount));
+      if (removedCount > 0) {
+        rawCheck = stripUpToN(rawCheck, span, removedCount);
+        remainingToStrip -= removedCount;
+      }
+    }
+  }
+
+  return { rawCheck, nextCheck };
+}
+
 /**
  * 校验单条纠错结果是否安全可采纳：
  * 拒绝任何数值改动、否定极性翻转或异常长度变化，确保纠错只做同音/术语/标点修正。
+ * 传入 allowedHotwords 时，放行明确属于参考热词标准写法的数字/否定字修复（如「尔开→二开」「吴感→无感」）。
  */
-export function validateCorrectionSafety(original, corrected) {
+export function validateCorrectionSafety(original, corrected, { allowedHotwords = [], allowedAliases = [] } = {}) {
   const raw = String(original ?? "").trim();
   const next = String(corrected ?? "").trim();
   if (!raw || !next) return { accepted: false, reason: "empty" };
@@ -132,15 +219,21 @@ export function validateCorrectionSafety(original, corrected) {
     return { accepted: false, reason: "length_drift" };
   }
 
+  // 先剥离明确由参考热词修正引入的数值/否定字（如「尔开→二开」「吴感→无感」），
+  // 再对剩余正文执行严格数值与否定极性校验，避免「吴感→无感」与「不要→可以」同时发生时数量恰好抵消而漏网。
+  const { rawCheck, nextCheck } = allowedHotwords.length
+    ? neutralizeAllowedHotwordSubstitutions(raw, next, { allowedHotwords, allowedAliases })
+    : { rawCheck: raw, nextCheck: next };
+
   // 2. 数值一致性检查（阿拉伯数字 + 明确中文数量词）。
-  const rawNums = extractNumericTokens(raw);
-  const nextNums = extractNumericTokens(next);
+  const rawNums = extractNumericTokens(rawCheck);
+  const nextNums = extractNumericTokens(nextCheck);
   if (rawNums.length !== nextNums.length || rawNums.some((token, index) => token !== nextNums[index])) {
     return { accepted: false, reason: "numeric_mismatch" };
   }
 
   // 3. 否定极性一致性检查（防止把「不上线」误改「上线」或反之）。
-  if (extractNegationSignature(raw) !== extractNegationSignature(next)) {
+  if (extractNegationSignature(rawCheck) !== extractNegationSignature(nextCheck)) {
     return { accepted: false, reason: "negation_flip" };
   }
 
@@ -203,7 +296,7 @@ export function selectWindowAliasHints(windowSegments = [], aliasHints = [], max
   return [...matched, ...rest].slice(0, maxHints);
 }
 
-function buildCorrectionPrompt({ meeting, hotwords, aliasHints = [], window }) {
+function buildCorrectionPrompt({ meeting, hotwords, aliasHints = [], phoneticHints = [], window }) {
   const formatLine = (segment, includeConfidence = false) => {
     const lowConf = includeConfidence && typeof segment.confidence === "number" && segment.confidence < LOW_CONFIDENCE_THRESHOLD
       ? " [低置信]"
@@ -211,14 +304,18 @@ function buildCorrectionPrompt({ meeting, hotwords, aliasHints = [], window }) {
     return `[${segment.id}]${lowConf} ${segment.speakerName || "发言人"}: ${segment.text}`;
   };
   const windowAliases = selectWindowAliasHints(window.target, aliasHints, 24);
+  const aliasPairKeys = new Set(windowAliases.map((a) => `${a.alias.toLowerCase()}=>${a.canonical.toLowerCase()}`));
+  const uniquePhoneticHints = phoneticHints.filter(
+    (hit) => !aliasPairKeys.has(`${hit.span.toLowerCase()}=>${hit.canonical.toLowerCase()}`)
+  );
   return [
     "你是严谨的中文/中英混合语音转写校对员。请对下方「待校对段落」做最小化纠错，只修复明显的语音识别错误。",
     "严格遵守以下规则：",
-    "1. 只允许修复：同音错别字、专业术语/产品名/人名拼写错误、英文缩写大小写、明显遗漏或错位的标点。",
-    "2. 严禁修改任何数字、金额、百分比、日期、版本号与时间（包括中文数字）。",
-    "3. 严禁改变否定含义（如「不/没/未/无/禁止/取消」等绝对不能增删或翻转）。",
+    "1. 只允许修复：同音/近音错别字、专业术语/产品名/人名拼写错误、英文缩写大小写、明显遗漏或错位的标点。",
+    "2. 严禁修改普通金额、数量、百分比、日期、版本号与时间；仅当修复明确命中「参考热词」的同音误听（例如把误听词改为热词表中的「二开」「三同步」「4A」「2+2」等标准写法）时，才允许改为对应热词。",
+    "3. 严禁改变句子的否定含义（如「不/没/未/无/禁止/取消」绝对不能增删或翻转）；仅当否定字属于热词本身的一部分（如误听为「吴感」改为热词「无感」）时按热词修正。",
     "4. 严禁润色口语、删减内容、合并句子或补充说话人没有说过的信息。没有明显识别错误的段落不要出现在结果中。",
-    "5. 标注 [低置信] 的段落最可能存在同音误识别，请结合前后文与参考热词重点核对。",
+    "5. 标注 [低置信] 的段落以及下方「疑似同音/近音误听线索」对应的片段最可能存在误识别，请结合前后文语境逐一核对：若确属误听则改为标准热词，若原词在当前语境下本意合理则保持原文不动。",
     `会议主题：${meeting.title || "未命名会议"}`,
     ...(Array.isArray(meeting.participants) && meeting.participants.length
       ? [`参会人：${meeting.participants.join("、")}`]
@@ -226,6 +323,17 @@ function buildCorrectionPrompt({ meeting, hotwords, aliasHints = [], window }) {
     ...(hotwords.length ? [`参考热词（优先采用这些标准写法）：${hotwords.join("、")}`] : []),
     ...(windowAliases.length
       ? [`常见同音误识别对照（结合语境确认为误听时，优先将左侧改为右侧标准词）：${windowAliases.map((a) => `${a.alias}→${a.canonical}`).join("；")}`]
+      : []),
+    ...(uniquePhoneticHints.length
+      ? [
+        "当前窗口检测到的疑似同音/近音误听线索（请结合语境核对，确为误听再改）：\n"
+        + uniquePhoneticHints
+          .map((hit) => {
+            const loc = hit.segmentIds.length ? `（出现在 ${hit.segmentIds.map((id) => `[${id}]`).join("、")}）` : "";
+            return `- 「${hit.span}」≈「${hit.canonical}」${loc}`;
+          })
+          .join("\n")
+      ]
       : []),
     ...(window.context.length
       ? [`前文上下文（仅供理解指代，请勿修改）：\n${window.context.map((seg) => formatLine(seg, false)).join("\n")}`]
@@ -237,7 +345,7 @@ function buildCorrectionPrompt({ meeting, hotwords, aliasHints = [], window }) {
 
 /**
  * 对整场会议的定稿转写执行受控 LLM 语义纠错。
- * @returns {Promise<{ transcript: object[], correctedCount: number, rejectedCount: number, llmCalls: number, durationMs: number, domains: string[] }>}
+ * @returns {Promise<{ transcript: object[], correctedCount: number, rejectedCount: number, phoneticHitCount: number, llmCalls: number, durationMs: number, domains: string[] }>}
  */
 export async function correctTranscriptWithLLM(profile, apiKey, meeting, {
   hotwords,
@@ -252,9 +360,11 @@ export async function correctTranscriptWithLLM(profile, apiKey, meeting, {
   const transcript = Array.isArray(meeting?.transcript) ? meeting.transcript : [];
   const windows = buildCorrectionWindows(transcript);
   if (!windows.length) {
-    return { transcript, correctedCount: 0, rejectedCount: 0, llmCalls: 0, durationMs: 0, domains: [] };
+    return { transcript, correctedCount: 0, rejectedCount: 0, phoneticHitCount: 0, llmCalls: 0, durationMs: 0, domains: [] };
   }
 
+  // 校对阶段不再按 48 条硬截断用户自定义热词，确保全部自定义术语都能参与拼音召回与大模型核对。
+  const customCount = Array.isArray(globalGlossary) ? globalGlossary.length : 0;
   const pack = extractMeetingHotwordPack({
     title: meeting?.title,
     participants: meeting?.participants,
@@ -264,13 +374,14 @@ export async function correctTranscriptWithLLM(profile, apiKey, meeting, {
     transcript,
     globalGlossary,
     selectedDomains,
-    maxCount: 48
+    maxCount: Math.min(240, Math.max(64, customCount + 48))
   });
   const resolvedHotwords = Array.isArray(hotwords) && hotwords.length ? hotwords : pack.hotwords;
   const resolvedAliases = Array.isArray(aliasHints) && aliasHints.length ? aliasHints : pack.aliasHints;
 
   const edits = new Map();
   let rejectedCount = 0;
+  let phoneticHitCount = 0;
   let llmCalls = 0;
 
   for (let index = 0; index < windows.length; index += 1) {
@@ -278,7 +389,15 @@ export async function correctTranscriptWithLLM(profile, apiKey, meeting, {
     onProgress?.({ current: index + 1, total: windows.length });
     const window = windows[index];
     const targetById = new Map(window.target.map((seg) => [seg.id, seg]));
-    const prompt = buildCorrectionPrompt({ meeting, hotwords: resolvedHotwords, aliasHints: resolvedAliases, window });
+    const phoneticHints = findPhoneticHotwordMatches(window.target, resolvedHotwords, { maxMatches: 28 });
+    phoneticHitCount += phoneticHints.length;
+    const prompt = buildCorrectionPrompt({
+      meeting,
+      hotwords: resolvedHotwords,
+      aliasHints: resolvedAliases,
+      phoneticHints,
+      window
+    });
     llmCalls += 1;
     const response = await requestJson(profile, apiKey, {
       systemPrompt: "你是严谨的语音转写校对员，只输出可解析的 JSON。",
@@ -294,7 +413,10 @@ export async function correctTranscriptWithLLM(profile, apiKey, meeting, {
       const originalSegment = targetById.get(item.id);
       if (!originalSegment) continue;
       const candidate = simplifyChinese(item.text.trim());
-      const verdict = validateCorrectionSafety(originalSegment.text, candidate);
+      const verdict = validateCorrectionSafety(originalSegment.text, candidate, {
+        allowedHotwords: resolvedHotwords,
+        allowedAliases: resolvedAliases
+      });
       if (verdict.accepted) {
         edits.set(originalSegment.id, candidate);
       } else if (verdict.reason !== "unchanged") {
@@ -318,6 +440,7 @@ export async function correctTranscriptWithLLM(profile, apiKey, meeting, {
     transcript: nextTranscript,
     correctedCount: edits.size,
     rejectedCount,
+    phoneticHitCount,
     llmCalls,
     durationMs: Date.now() - startedAt,
     domains: pack.domains

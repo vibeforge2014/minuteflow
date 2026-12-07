@@ -1088,6 +1088,7 @@ async function processJob(initial) {
             summaryModelName: llmProfile.model || llmProfile.name,
             summaryStartedAt: new Date().toISOString(), summaryPhase: "requesting", summaryReceiving: false, error: undefined
           });
+          const inputTextById = new Map(meeting.transcript.map((seg) => [seg.id, seg.text]));
           const correction = await correctTranscriptWithLLM(
             correctionProfile,
             correctionProfile.transport === "ollama" ? "" : readSecret(correctionProfile.secretId),
@@ -1105,11 +1106,14 @@ async function processJob(initial) {
             const mergedTranscript = meeting.transcript.map((seg) => {
               const next = correctedMap.get(seg.id);
               // 若用户刚才手动编辑了该段落文本，则不覆盖用户修改。
-              if (!next || next.rawText !== seg.text) return seg;
-              return { ...seg, rawText: next.rawText, text: next.text, corrected: true };
+              if (!next || !next.corrected || inputTextById.get(seg.id) !== seg.text) return seg;
+              return { ...seg, rawText: seg.rawText ?? seg.text, text: next.text, corrected: true };
             });
             meeting = publishMeeting(saveMeeting({ ...meeting, transcript: mergedTranscript }));
           }
+          console.info(
+            `[import-queue] 自动语义校对完成：修正 ${correction.correctedCount} 段，拼音热词线索 ${correction.phoneticHitCount ?? 0} 条，护栏拦截 ${correction.rejectedCount} 处。`
+          );
           job = patchJob(job.id, { correctionComplete: true });
         } catch (error) {
           if (isJobCancelled(job.id, controller)) return;

@@ -247,9 +247,13 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
           // 后台可以更新时间戳/说话人；已经显示过的文本以本地编辑值为准。
           if (!existing) return segment;
           // 后台自然段落可能沿用第一片的稳定 id 并向后扩展。它包含当前文本时应接受
-          // 追加结果；只有区间未增长或后台不含本地文字时才视为用户编辑并保留本地值。
+          // 追加结果；后台受控 AI 校对（rawText 仍等于本地当前文本）也应直接采纳；
+          // 其余情况视为用户在本地手动改过文字，保留本地文本与校对状态。
           const backgroundExtended = segment.endMs > existing.endMs && segment.text.includes(existing.text);
-          return backgroundExtended ? segment : { ...segment, text: existing.text };
+          const backgroundCorrected = Boolean(segment.corrected && segment.rawText && segment.rawText === existing.text);
+          return (backgroundExtended || backgroundCorrected)
+            ? segment
+            : { ...segment, text: existing.text, rawText: existing.rawText, corrected: existing.corrected };
         }),
         durationSeconds: incoming.durationSeconds,
         status: incoming.status,

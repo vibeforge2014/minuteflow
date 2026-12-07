@@ -612,7 +612,9 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
       setVoiceprintMessage(
         result.correctedCount > 0
           ? `已完成 AI 校对：修正 ${result.correctedCount} 段（保留原稿可恢复）`
-          : "AI 校对完成，未发现明显识别错误。"
+          : result.rejectedCount > 0
+            ? `AI 校对完成：未采纳改动（安全护栏拦截 ${result.rejectedCount} 处风险修改）`
+            : "AI 校对完成，未发现明显识别错误。"
       );
     } catch (error) {
       setVoiceprintMessage(`AI 校对失败：${error instanceof Error ? error.message : String(error)}`);

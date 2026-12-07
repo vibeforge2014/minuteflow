@@ -20,7 +20,7 @@ export function SettingsServiceList({ groups, onEdit, onDefault, onDelete, switc
           <span className="settings-service-row__icon">{profile.kind === "diarization" ? <FingerprintSimple size={21} /> : group.title === "在线服务" ? <Cloud size={21} /> : profile.kind === "stt" ? <Waveform size={21} /> : <Cpu size={21} />}</span>
           <span><strong>{name}</strong>{draft ? <small className="settings-unsaved">未保存更改</small> : subtitle && (issue || subtitle !== name) && <small className={issue ? "is-issue" : undefined}>{subtitle}</small>}</span>
         </button>
-        {profile.isDefault ? <span className="settings-default">默认</span> : <button type="button" className="settings-default-action" disabled={disabled || Boolean(switchingId)} aria-label={`将 ${name} 设为默认`} onClick={() => onDefault(profile)}>{switchingId === profile.id ? "设置中…" : "设为默认"}</button>}
+        {profile.isDefault ? <span className="settings-default"><i className="settings-default__dot" aria-hidden="true" />默认</span> : <button type="button" className="settings-default-action" disabled={disabled || Boolean(switchingId)} aria-label={`将 ${name} 设为默认`} onClick={() => onDefault(profile)}>{switchingId === profile.id ? "设置中…" : "设为默认"}</button>}
         <button type="button" className="icon-button settings-service-row__delete" disabled={disabled || Boolean(switchingId)} aria-label={`删除 ${name} 的配置`} title="删除配置" onClick={() => onDelete(profile)}><Trash size={17} /></button>
       </div>;
       })}

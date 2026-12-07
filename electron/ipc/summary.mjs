@@ -13,6 +13,7 @@ import {
   regenerateSummarySectionWithLLM,
   runSummaryPipeline
 } from "../services/summary-pipeline.mjs";
+import { correctTranscriptWithLLM } from "../services/transcript-correction.mjs";
 import { requireLicense } from "../services/licensing.mjs";
 import { activeSummaryRequests, activeVisualSummaryRequests } from "../app/state.mjs";
 import { assertUuid, trustedHandle } from "../app/guards.mjs";
@@ -58,6 +59,61 @@ export function registerSummaryIpc() {
     const signal = importSignal ? AbortSignal.any([controller.signal, importSignal]) : controller.signal;
     activeSummaryRequests.set(meetingKey, controller);
     try {
+      // 用户主动生成会后终稿纪要时（非极速模式、非导入队列内滚动请求），
+      // 若该会议尚未执行过 AI 语义校对，先带完整热词 + 拼音模糊音召回洗一遍转写稿，
+      // 再基于干净的转写生成终稿纪要（不涉及录音停止自动调用，零额外 Keychain 弹窗）。
+      const isUuidMeeting = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(meetingKey);
+      if (
+        Boolean(payload.final)
+        && !payload.importJobId
+        && qualityMode !== "fast"
+        && isUuidMeeting
+        && sanitized.transcript.length > 0
+      ) {
+        const storedMeeting = loadMeeting(meetingKey);
+        const alreadyCorrected = Boolean(storedMeeting?.transcript?.some((seg) => seg.corrected));
+        if (storedMeeting && !alreadyCorrected) {
+          const correctionProfile = (preferences.correctionProfileId
+            ? profiles.find((item) => item.id === preferences.correctionProfileId && item.kind === "llm")
+            : null) ?? profile;
+          try {
+            const correction = await correctTranscriptWithLLM(
+              correctionProfile,
+              correctionProfile.transport === "ollama" ? "" : readSecret(correctionProfile.secretId),
+              { ...storedMeeting, ...sanitized, transcript: sanitized.transcript },
+              {
+                globalGlossary: preferences.glossary ?? [],
+                selectedDomains: preferences.hotwordDomains ?? [],
+                signal
+              }
+            );
+            signal.throwIfAborted();
+            if (correction.correctedCount > 0) {
+              const inputTextById = new Map(sanitized.transcript.map((seg) => [seg.id, seg.text]));
+              const correctedMap = new Map(correction.transcript.map((seg) => [seg.id, seg]));
+              sanitized.transcript = sanitized.transcript.map((seg) => {
+                const next = correctedMap.get(seg.id);
+                if (!next || !next.corrected || inputTextById.get(seg.id) !== seg.text) return seg;
+                return { ...seg, rawText: seg.rawText ?? seg.text, text: next.text, corrected: true };
+              });
+              const latestStored = loadMeeting(meetingKey) || storedMeeting;
+              const mergedStoredTranscript = latestStored.transcript.map((seg) => {
+                const next = correctedMap.get(seg.id);
+                if (!next || !next.corrected || inputTextById.get(seg.id) !== seg.text) return seg;
+                return { ...seg, rawText: seg.rawText ?? seg.text, text: next.text, corrected: true };
+              });
+              const savedMeeting = saveMeeting({ ...latestStored, transcript: mergedStoredTranscript });
+              if (!event.sender.isDestroyed()) {
+                event.sender.send("imports:meeting-updated", savedMeeting);
+              }
+            }
+          } catch (error) {
+            if (signal.aborted) throw error;
+            console.warn("[summary] 终稿前自动转写校对跳过，继续生成纪要：", error instanceof Error ? error.message : error);
+          }
+        }
+      }
+
       const summary = await runSummaryPipeline(
         profile,
         profile.transport === "ollama" ? "" : readSecret(profile.secretId),

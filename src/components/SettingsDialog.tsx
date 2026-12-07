@@ -7,7 +7,9 @@ import { GlossarySettingsSection } from "./settings/GlossarySettingsSection";
  * 在线服务预设（国内外厂商 + New API 网关）一键预填端点/接口格式/推荐模型，通常只需填密钥。
  * 实际的模型调用与本地运行时解析在 electron/services/providers.mjs 与 local-models.mjs。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { flushSync } from "react-dom";
+import { prefersReducedMotion } from "../lib/motion";
 import {
   ArrowClockwise,
   CaretDown,
@@ -184,6 +186,82 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
   // 必须声明在 if (!mounted) return 之前的无条件区：放在其后会让关闭态
   // 与打开态的 hook 数量不一致，触发 React #310 白屏（0.1.33 的线上事故）。
   const [installingUpdate, setInstallingUpdate] = useState(false);
+  /** 空间动效方向：分类纵向切换（forward/backward）与服务深入/返回（push/pop）。 */
+  const tabDirectionRef = useRef<"forward" | "backward">("forward");
+  const drillDirectionRef = useRef<"push" | "pop" | "idle">("idle");
+  const lastDepthRef = useRef(0);
+  const currentDepth = modelView === "overview" ? 0 : showLocalLibrary ? 2 : 1;
+  if (currentDepth !== lastDepthRef.current) {
+    drillDirectionRef.current = currentDepth > lastDepthRef.current ? "push" : "pop";
+    lastDepthRef.current = currentDepth;
+  }
+  const activeSpecularCardRef = useRef<HTMLElement | null>(null);
+  const handleDialogPointerMove = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (prefersReducedMotion()) return;
+    const target = (event.target as HTMLElement | null)?.closest<HTMLElement>(
+      ".settings-service-row, .settings-choice, .settings-card, .update-card"
+    ) ?? null;
+    if (activeSpecularCardRef.current && activeSpecularCardRef.current !== target) {
+      activeSpecularCardRef.current.removeAttribute("data-specular");
+    }
+    activeSpecularCardRef.current = target;
+    if (!target) return;
+    const rect = target.getBoundingClientRect();
+    target.style.setProperty("--mx", `${Math.round(event.clientX - rect.left)}px`);
+    target.style.setProperty("--my", `${Math.round(event.clientY - rect.top)}px`);
+    target.setAttribute("data-specular", "on");
+  }, []);
+  const handleDialogPointerLeave = useCallback(() => {
+    activeSpecularCardRef.current?.removeAttribute("data-specular");
+    activeSpecularCardRef.current = null;
+  }, []);
+  /** 外观主题切换：从点击坐标发起圆形扩散 View Transition（减弱动态效果时直接切换）。 */
+  const applyAppearanceWithRipple = useCallback((mode: "light" | "dark" | "system", event: MouseEvent<HTMLButtonElement>) => {
+    const nextPrefs = { ...preferences, appearance: mode };
+    const doc = document as Document & {
+      startViewTransition?: (cb: () => void) => { ready: Promise<void>; finished: Promise<void> };
+    };
+    if (!doc.startViewTransition || prefersReducedMotion() || document.visibilityState === "hidden") {
+      void updatePreferences(nextPrefs);
+      return;
+    }
+    const x = event.clientX || Math.round(window.innerWidth / 2);
+    const y = event.clientY || Math.round(window.innerHeight / 2);
+    const endRadius = Math.hypot(
+      Math.max(x, window.innerWidth - x),
+      Math.max(y, window.innerHeight - y)
+    );
+    const root = document.documentElement;
+    root.dataset.themeRipple = "active";
+    try {
+      const transition = doc.startViewTransition(() => {
+        flushSync(() => {
+          void updatePreferences(nextPrefs);
+        });
+      });
+      transition.ready.then(() => {
+        root.animate(
+          {
+            clipPath: [
+              `circle(0px at ${x}px ${y}px)`,
+              `circle(${Math.ceil(endRadius)}px at ${x}px ${y}px)`
+            ]
+          },
+          {
+            duration: 520,
+            easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+            pseudoElement: "::view-transition-new(root)"
+          }
+        );
+      }).catch(() => {});
+      transition.finished.finally(() => {
+        delete root.dataset.themeRipple;
+      });
+    } catch {
+      delete root.dataset.themeRipple;
+      void updatePreferences(nextPrefs);
+    }
+  }, [preferences, updatePreferences]);
   /** 停用本机授权：先由主进程尽力释放服务端设备绑定，再清除本地密钥；释放失败也会完成本地停用。 */
   const handleDeactivate = async () => {
     setDeactivateBusy(true);
@@ -499,6 +577,10 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
 
   const selectSettingsTab = (next: SettingsTab) => {
     if (next === tab || busy) return;
+    const prevIdx = SETTINGS_PAGES.findIndex((item) => item.id === tab);
+    const nextIdx = SETTINGS_PAGES.findIndex((item) => item.id === next);
+    tabDirectionRef.current = nextIdx >= prevIdx ? "forward" : "backward";
+    drillDirectionRef.current = "idle";
     // 转写参数校验属该表单局部状态：离开转写页时必须复位，否则非法值
     // 会让后续「AI 总结」页的保存按钮一直禁用且没有任何解释。
     setTranscriptionInvalid(false);
@@ -1162,12 +1244,24 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
 
   return (
     <div inert={!open} className={`modal-backdrop settings-backdrop ${closing ? "is-closing" : ""}`} onMouseDown={(event) => event.target === event.currentTarget && !guided && !closeBlocked && onClose()}>
-      <div ref={dialogRef} className={`dialog settings-dialog${guided ? " settings-dialog--guided" : ""}`} role="dialog" aria-modal="true" aria-labelledby="settings-dialog-title">
+      <div
+        ref={dialogRef}
+        className={`dialog settings-dialog${guided ? " settings-dialog--guided" : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-dialog-title"
+        onPointerMove={handleDialogPointerMove}
+        onPointerLeave={handleDialogPointerLeave}
+      >
         <div className="settings-layout">
           {!guided && <SettingsNavigation value={tab} onChange={selectSettingsTab} disabled={busy} showUpdates={showUpdateSettings} updateReady={Boolean(updateReadyVersion)} />}
           <main className="settings-main">
             <header className="settings-header">
-              <div className="settings-header__title">
+              <div
+                key={`${tab}:${modelView}:${showLocalLibrary ? "lib" : "cfg"}`}
+                className="settings-header__title"
+                data-dir={drillDirectionRef.current !== "idle" ? drillDirectionRef.current : tabDirectionRef.current}
+              >
                 {guided && <button type="button" className="settings-back guided-settings-return" disabled={closeBlocked} onClick={onClose}><CaretLeft size={14} />返回初始化引导</button>}
                 {modelTab && modelView !== "overview" && (!guided || backToModelConfig) && <button className="settings-back" disabled={closeBlocked} onClick={backToModelConfig ? () => setLibraryGeneration(null) : returnToServices}><CaretLeft size={14} />{backToModelConfig ? "模型配置" : page.title}</button>}
                 <h1 id="settings-dialog-title">{title}</h1>{description && <p>{description}</p>}
@@ -1182,14 +1276,14 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
                     <button type="button" role="menuitem" className="is-danger" onClick={() => void deleteProfileSecret()}>删除密钥</button>
                   </div>}
                 </div>}
-                {!guided && <button className="icon-button" onClick={onClose} aria-label="关闭设置" disabled={busy}><X size={19} /></button>}
+                {!guided && <button className="icon-button settings-close-btn" onClick={onClose} aria-label="关闭设置" disabled={busy}><X size={19} /></button>}
               </div>
             </header>
-          <div key={tab} className={`settings-content ${(tab === "llm" || tab === "transcription") ? "settings-content--models" : `settings-content--${tab}`}`}>
+          <div key={tab} data-tab-dir={tabDirectionRef.current} className={`settings-content ${(tab === "llm" || tab === "transcription") ? "settings-content--models" : `settings-content--${tab}`}`}>
             {(tab === "llm" || tab === "transcription") && (
               <fieldset className="model-settings" disabled={busy}>
                 {modelView === "overview" ? (
-                  <div className="settings-services-page">
+                  <div className="settings-services-page" data-drill-dir={drillDirectionRef.current}>
                     <div className="settings-section-heading">
                       <h2>{tab === "llm" ? "总结服务" : "转录服务"}</h2>
                       <div className="settings-section-heading__actions">
@@ -1204,11 +1298,13 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
                     {tab === "transcription" && !savedDiarizationProfiles.length && <SettingsEnhancementEntry disabled={busy} onClick={() => void addService("sherpa")} />}
                   </div>
                 ) : modelView === "downloads" ? (
-                  <DownloadedModels confirm={profileConfirm.confirm} />
+                  <div className="settings-drill-pane" data-drill-dir={drillDirectionRef.current}>
+                    <DownloadedModels confirm={profileConfirm.confirm} />
+                  </div>
                 ) : modelView === "add" ? (
-                  <div className="settings-services-page"><SettingsServiceChooser choices={serviceChoices} disabled={busy} onChoose={(key) => void addService(key as Parameters<typeof addService>[0])} /></div>
+                  <div className="settings-services-page" data-drill-dir={drillDirectionRef.current}><SettingsServiceChooser choices={serviceChoices} disabled={busy} onChoose={(key) => void addService(key as Parameters<typeof addService>[0])} /></div>
                 ) : editing ? (
-                  <div key={`${editorGeneration}:${showLocalLibrary ? "library" : "editor"}`} className={`profile-editor-wrap${isLocalServiceProfile(editing) ? "" : " profile-editor-wrap--remote"}`}>
+                  <div key={`${editorGeneration}:${showLocalLibrary ? "library" : "editor"}`} data-drill-dir={drillDirectionRef.current} className={`profile-editor-wrap${isLocalServiceProfile(editing) ? "" : " profile-editor-wrap--remote"}`}>
                   <div className="profile-editor">
 
                     {!isLocalServiceProfile(editing) && (
@@ -1445,7 +1541,7 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
                     ) : (
                       <div className="profile-actions">
                         {visibleStatus && <div className={statusClass(visibleStatus.tone)} role="status" aria-live="polite">{visibleStatus.text}</div>}
-                        <small className="profile-actions__hint">{profileDirty ? "有未保存的更改" : !editing.id && !profiles.some((profile) => profile.kind === editing.kind) ? "首个服务将自动设为默认" : "保存后用于新任务"}</small>
+                        <small className="profile-actions__hint" data-dirty={profileDirty ? "true" : undefined}>{profileDirty ? "有未保存的更改" : !editing.id && !profiles.some((profile) => profile.kind === editing.kind) ? "首个服务将自动设为默认" : "保存后用于新任务"}</small>
                         {profileDirty && editing.id && <button type="button" className="text-button settings-restore" disabled={busy} onClick={restoreProfile}>还原更改</button>}
                         <button className="button" disabled={busy} onClick={testProfile}>{busyAction === "test" ? "正在测试…" : "测试连接"}</button>
                         <button className="button button--primary" disabled={busy || transcriptionInvalid} onClick={saveProfile}>{busyAction === "save" ? "正在保存…" : guided ? (editing.kind === "llm" ? "保存并查看示例" : "保存并继续") : "保存配置"}</button>
@@ -1461,12 +1557,20 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
                 <section className="settings-preference-section"><h2>外观</h2><div className="settings-card">
                   <div className="settings-appearance-row">
                     <span><strong>主题</strong></span>
-                    <div className="segmented segmented--appearance" role="radiogroup" aria-label="外观">
+                    <div
+                      className="segmented segmented--appearance"
+                      role="radiogroup"
+                      aria-label="外观"
+                      style={{
+                        "--seg-index": Math.max(0, APPEARANCE_OPTIONS.findIndex((o) => o.mode === (preferences.appearance ?? "system")))
+                      } as CSSProperties}
+                    >
+                      <span className="segmented__thumb" aria-hidden="true" />
                       {APPEARANCE_OPTIONS.map(({ mode, label, Icon }) => {
                         const active = (preferences.appearance ?? "system") === mode;
                         return (
-                          <button key={mode} type="button" role="radio" aria-checked={active} className={active ? "is-active" : ""} onClick={() => updatePreferences({ ...preferences, appearance: mode })}>
-                            <Icon size={16} weight={active ? "fill" : "regular"} />{label}
+                          <button key={mode} type="button" role="radio" aria-checked={active} className={active ? "is-active" : ""} onClick={(event) => applyAppearanceWithRipple(mode, event)}>
+                            <Icon size={16} weight={active ? "fill" : "regular"} /><span>{label}</span>
                           </button>
                         );
                       })}

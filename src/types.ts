@@ -880,6 +880,7 @@ export interface MeetingAPI {
       meeting: Meeting;
       correctedCount: number;
       rejectedCount: number;
+      phoneticHitCount?: number;
       llmCalls: number;
       durationMs: number;
     }>;

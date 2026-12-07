@@ -21,7 +21,7 @@ export async function createMainWindow() {
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#1c1a18" : "#fdfcfa",
     title: "MinuteFlow",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
-    trafficLightPosition: { x: 18, y: 18 },
+    trafficLightPosition: { x: 18, y: 16 },
     // 安全边界：渲染层禁用 Node 集成并启用沙箱，只能通过 preload 的 contextBridge 访问主进程能力。
     webPreferences: {
       preload: path.join(currentDirectory, "preload.cjs"),

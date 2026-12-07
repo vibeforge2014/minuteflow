@@ -224,14 +224,15 @@ export function registerTranscriptionIpc() {
         selectedDomains: preferences.hotwordDomains ?? []
       }
     );
+    const inputTextById = new Map(meeting.transcript.map((seg) => [seg.id, seg.text]));
     const latest = loadMeeting(meetingId) || meeting;
     let saved = latest;
     if (result.correctedCount > 0) {
       const correctedMap = new Map(result.transcript.map((seg) => [seg.id, seg]));
       const mergedTranscript = latest.transcript.map((seg) => {
         const next = correctedMap.get(seg.id);
-        if (!next || next.rawText !== seg.text) return seg;
-        return { ...seg, rawText: next.rawText, text: next.text, corrected: true };
+        if (!next || !next.corrected || inputTextById.get(seg.id) !== seg.text) return seg;
+        return { ...seg, rawText: seg.rawText ?? seg.text, text: next.text, corrected: true };
       });
       saved = saveMeeting({
         ...latest,
@@ -243,6 +244,7 @@ export function registerTranscriptionIpc() {
       meeting: saved,
       correctedCount: result.correctedCount,
       rejectedCount: result.rejectedCount,
+      phoneticHitCount: result.phoneticHitCount,
       llmCalls: result.llmCalls,
       durationMs: result.durationMs
     };

@@ -12,9 +12,19 @@ import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { unlink } from "node:fs/promises";
-import { managedFfmpegPath } from "./local-models.mjs";
-import { computeVoiceprintEmbedding, createVoiceprintExtractor } from "./diarization-core.mjs";
+import { open, unlink } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { detectDiarizationGpuRuntime, managedFfmpegPath } from "./local-models.mjs";
+import { parsePcmWav } from "./audio-quality.mjs";
+import {
+  assignWindowsToClusters,
+  buildSpeechWindows,
+  computeVoiceprintEmbedding,
+  createVoiceprintExtractor,
+  matchVoiceprint,
+  mergeDiarizationClusters,
+  windowsToTurns
+} from "./diarization-core.mjs";
 import { splitTimedTranscriptClauses } from "./transcript-grouping.mjs";
 
 export {
@@ -48,17 +58,55 @@ function runProcess(command, args) {
 }
 
 /**
- * 确保输入是 16k 单声道 WAV（分离模型的采样率要求）：
- * 已是 16k 单声道 WAV 才直接复用；其他输入用 FFmpeg 转出临时文件
- * （temporary 标记临时文件需清理）。
+ * 根据档案 computeMode 与本机 PyTorch GPU 探测结果决定说话人分离/声纹推理后端（纯函数，可直测）。
+ * - cpu：强制走内置 sherpa-onnx CPU；
+ * - gpu：要求本机具备 PyTorch MPS / CUDA，缺失时给出明确可操作提示；
+ * - auto（默认）：本机具备 PyTorch MPS / CUDA 时优先 GPU 加速，异常自动回退内置 CPU。
  */
-async function ensureWave(filePath, sherpaOnnx) {
+export function resolveDiarizationComputePlan(computeMode, gpuRuntime) {
+  const mode = computeMode === "gpu" || computeMode === "cpu" ? computeMode : "auto";
+  if (mode === "cpu") return { backend: "cpu", fallbackToCpu: false };
+  if (gpuRuntime?.gpuReady && gpuRuntime.pythonPath) {
+    return {
+      backend: "gpu",
+      device: gpuRuntime.device,
+      pythonPath: gpuRuntime.pythonPath,
+      fallbackToCpu: mode === "auto"
+    };
+  }
+  if (mode === "gpu") {
+    throw new Error("GPU 加速需要支持 Apple Silicon (MPS) 或 NVIDIA (CUDA) 的 Python PyTorch 与 NumPy 环境（可执行 pip install torch numpy），或将计算设备切回「自动 / 仅 CPU」。");
+  }
+  return { backend: "cpu", fallbackToCpu: false };
+}
+
+/** 解析随包解包的 Python GPU 声纹分离脚本路径（打包态位于 app.asar.unpacked）。 */
+export function resolveDiarizationGpuScriptPath() {
+  const raw = fileURLToPath(new URL("./diarization-gpu.py", import.meta.url));
+  const asarSegment = `${path.sep}app.asar${path.sep}`;
+  return raw.includes(asarSegment)
+    ? raw.replace(asarSegment, `${path.sep}app.asar.unpacked${path.sep}`)
+    : raw;
+}
+
+/**
+ * 探测文件是否已是 16kHz 单声道 16-bit PCM WAV（仅读文件头 4KB，不依赖 sherpa-onnx）。
+ * 不符合时用应用内置 FFmpeg 转码为临时 WAV。
+ */
+async function ensureWave(filePath) {
   if (path.extname(filePath).toLowerCase() === ".wav") {
     try {
-      // readWave 默认返回零拷贝外部缓冲数组；Electron 的 V8 禁用外部缓冲区，
-      // 必须传 false 让其拷贝进堆（包括本次仅探测采样率的读取）。
-      const wave = sherpaOnnx.readWave(filePath, false);
-      if (wave.sampleRate === 16_000) return { filePath, temporary: false };
+      const fh = await open(filePath, "r");
+      try {
+        const header = Buffer.alloc(4096);
+        const { bytesRead } = await fh.read(header, 0, header.length, 0);
+        const wav = parsePcmWav(header.subarray(0, bytesRead));
+        if (wav && wav.sampleRate === 16_000 && wav.channels === 1) {
+          return { filePath, temporary: false };
+        }
+      } finally {
+        await fh.close();
+      }
     } catch {
       // 损坏或非标准 WAV 继续交给 FFmpeg，保留其更完整的格式兼容与错误提示。
     }
@@ -72,6 +120,82 @@ async function ensureWave(filePath, sherpaOnnx) {
   return { filePath: target, temporary: true };
 }
 
+/** 运行 Python GPU 声纹/分离脚本并按 NDJSON 流式转发进度帧。 */
+function runDiarizationGpuProcess(payload, { pythonPath, signal, onProgress, timeoutMs = DIARIZATION_WORKER_TIMEOUT_MS } = {}) {
+  return new Promise((resolve, reject) => {
+    const scriptPath = resolveDiarizationGpuScriptPath();
+    let child;
+    try {
+      child = spawn(pythonPath, [scriptPath], {
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "pipe"]
+      });
+    } catch (error) {
+      reject(new Error(`无法启动 GPU 声纹推理进程：${error instanceof Error ? error.message : error}`));
+      return;
+    }
+    let settled = false;
+    let stdoutBuffer = "";
+    let stderrText = "";
+    let finalMessage = null;
+    const finish = (settle, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(guard);
+      signal?.removeEventListener("abort", onAbort);
+      try { child.kill(); } catch { /* 已退出 */ }
+      settle(value);
+    };
+    const onAbort = () => finish(reject, new Error("任务已取消。"));
+    const guard = setTimeout(() => finish(reject, new Error("GPU 说话人分离超时，请稍后重试。")), timeoutMs);
+    if (signal?.aborted) return onAbort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const consumeLine = (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      let message;
+      try {
+        message = JSON.parse(trimmed);
+      } catch {
+        return;
+      }
+      if (message?.progress) {
+        onProgress?.(message.progress);
+        return;
+      }
+      if (typeof message?.ok === "boolean") {
+        finalMessage = message;
+      }
+    };
+
+    child.stdout.on("data", (chunk) => {
+      stdoutBuffer += chunk.toString("utf8");
+      const lines = stdoutBuffer.split("\n");
+      stdoutBuffer = lines.pop() ?? "";
+      for (const line of lines) consumeLine(line);
+    });
+    child.stderr.on("data", (chunk) => {
+      if (stderrText.length < 4000) stderrText += chunk.toString("utf8");
+    });
+    child.on("error", (error) => {
+      finish(reject, new Error(`GPU 声纹推理进程启动失败：${error.message}`));
+    });
+    child.once("close", (code) => {
+      if (stdoutBuffer.trim()) consumeLine(stdoutBuffer);
+      if (settled) return;
+      if (finalMessage?.ok) {
+        finish(resolve, finalMessage);
+      } else {
+        const detail = finalMessage?.error || stderrText.trim() || `GPU 声纹进程退出（代码 ${code ?? "?"}）`;
+        finish(reject, new Error(detail));
+      }
+    });
+    child.stdin.on("error", () => { /* 子进程提前退出时忽略 EPIPE，由 close 统一报错 */ });
+    child.stdin.end(JSON.stringify(payload));
+  });
+}
+
 /**
  * 从已知转录时间区间提取声纹，供“给发言人改名后记住”调用。
  * 音频与向量始终留在 Electron 主进程和本地数据库。
@@ -79,14 +203,41 @@ async function ensureWave(filePath, sherpaOnnx) {
 export async function extractVoiceprintEmbedding(profile, audioFilePath, intervals) {
   const embeddingModel = profile?.options?.embeddingModelPath;
   if (!embeddingModel) throw new Error("请先在说话人分离设置中配置 3D-Speaker 模型。");
-  let sherpaOnnx;
+  const gpuRuntime = profile?.options?.computeMode === "cpu"
+    ? { pythonPath: "", device: undefined, gpuReady: false }
+    : await detectDiarizationGpuRuntime(profile?.options?.pythonExecutablePath);
+  const plan = resolveDiarizationComputePlan(profile?.options?.computeMode, gpuRuntime);
+
+  const waveAsset = await ensureWave(audioFilePath);
   try {
-    sherpaOnnx = nodeRequire("sherpa-onnx-node");
-  } catch {
-    throw new Error("未安装 sherpa-onnx-node 运行时，暂时无法记住声纹。");
-  }
-  const waveAsset = await ensureWave(audioFilePath, sherpaOnnx);
-  try {
+    if (plan.backend === "gpu") {
+      try {
+        const gpuResult = await runDiarizationGpuProcess({
+          command: "embed_spans",
+          device: plan.device,
+          audioFilePath: waveAsset.filePath,
+          embeddingModel,
+          exact: true,
+          minMs: 2000,
+          maxMs: 30000,
+          groups: [{ id: "target", intervals }]
+        }, { pythonPath: plan.pythonPath, timeoutMs: 60_000 });
+        const vec = gpuResult.embeddings?.target;
+        if (!Array.isArray(vec) || !vec.length) {
+          throw new Error("可用的单人语音不足 2 秒，请在该发言人有更多内容后再记住。");
+        }
+        return Float32Array.from(vec);
+      } catch (error) {
+        if (!plan.fallbackToCpu || /不足 2 秒/.test(error instanceof Error ? error.message : "")) throw error;
+        console.warn(`[diarization] GPU 声纹提取失败，回退内置 CPU：${error instanceof Error ? error.message : error}`);
+      }
+    }
+    let sherpaOnnx;
+    try {
+      sherpaOnnx = nodeRequire("sherpa-onnx-node");
+    } catch {
+      throw new Error("未安装 sherpa-onnx-node 运行时，暂时无法记住声纹。");
+    }
     const wave = sherpaOnnx.readWave(waveAsset.filePath, false);
     return computeVoiceprintEmbedding(createVoiceprintExtractor(sherpaOnnx, embeddingModel), wave, intervals);
   } finally {
@@ -158,13 +309,136 @@ function runDiarizationWorker(request, { signal, onProgress } = {}) {
   });
 }
 
+/** 对最终合并后的说话人轮次按声纹簿自动命名（与 diarization-worker.mjs 口径完全一致）。 */
+async function matchMergedTurnsWithGpu(turns, embeddingDim, request, wavPath, plan, { signal, onProgress }) {
+  const compatibleSamples = (request.voiceprintSamples ?? [])
+    .map((sample) => ({ name: sample.name, embedding: Float32Array.from(sample.embedding ?? []) }))
+    .filter((sample) => sample.embedding.length === embeddingDim);
+  if (!turns.length || !compatibleSamples.length) return turns;
+
+  onProgress?.({ phase: "naming" });
+  const speakerIds = [...new Set(turns.map((turn) => turn.speakerId))];
+  try {
+    const gpuResult = await runDiarizationGpuProcess({
+      command: "embed_spans",
+      device: plan.device,
+      audioFilePath: wavPath,
+      embeddingModel: request.embeddingModel,
+      exact: true,
+      minMs: 2000,
+      maxMs: 30000,
+      groups: speakerIds.map((speakerId) => ({
+        id: speakerId,
+        intervals: turns.filter((turn) => turn.speakerId === speakerId)
+      }))
+    }, { pythonPath: plan.pythonPath, signal });
+    const candidates = [];
+    for (const speakerId of speakerIds) {
+      const vec = gpuResult.embeddings?.[speakerId];
+      if (!Array.isArray(vec) || vec.length !== embeddingDim) continue;
+      const match = matchVoiceprint(Float32Array.from(vec), compatibleSamples, {
+        threshold: request.voiceprintThreshold,
+        margin: request.voiceprintMargin
+      });
+      if (match) candidates.push({ speakerId, ...match });
+    }
+    const identified = new Map();
+    const claimedNames = new Set();
+    candidates.sort((left, right) => right.score - left.score).forEach((candidate) => {
+      if (claimedNames.has(candidate.name)) return;
+      claimedNames.add(candidate.name);
+      identified.set(candidate.speakerId, candidate.name);
+    });
+    return turns.map((turn) => ({ ...turn, speakerName: identified.get(turn.speakerId) }));
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    console.warn(`[diarization] GPU 声纹匹配失败，已保留校准后的说话人编号：${error instanceof Error ? error.message : error}`);
+    return turns;
+  }
+}
+
+/** GPU 离线分离与直播后校准：复用 diarization-core.mjs 的聚类合并与声纹匹配规则。 */
+async function diarizeWithGpu(request, plan, { signal, onProgress } = {}) {
+  onProgress?.({ phase: "preparing" });
+  const waveAsset = await ensureWave(request.audioFilePath);
+  try {
+    let turns = [];
+    let embeddingDim = 0;
+    if (request.transcriptSpans?.length) {
+      onProgress?.({ phase: "loading" });
+      const windows = buildSpeechWindows(request.transcriptSpans);
+      if (!windows.length) return [];
+      onProgress?.({ phase: "analyzing" });
+      const winResult = await runDiarizationGpuProcess({
+        command: "embed_spans",
+        device: plan.device,
+        audioFilePath: waveAsset.filePath,
+        embeddingModel: request.embeddingModel,
+        exact: false,
+        minMs: 1000,
+        maxMs: 12000,
+        groups: windows.map((win, index) => ({ id: String(index), intervals: [win] }))
+      }, { pythonPath: plan.pythonPath, signal });
+      embeddingDim = winResult.dim || 0;
+      const embeddings = windows.map((_, index) => {
+        const vec = winResult.embeddings?.[String(index)];
+        return Array.isArray(vec) && vec.length ? Float32Array.from(vec) : null;
+      });
+      onProgress?.({ phase: "refining" });
+      const clustered = windowsToTurns(windows, assignWindowsToClusters(embeddings));
+      if (!clustered.length) return [];
+      const clusterIds = [...new Set(clustered.map((turn) => turn.speakerId))];
+      const centroidResult = await runDiarizationGpuProcess({
+        command: "embed_spans",
+        device: plan.device,
+        audioFilePath: waveAsset.filePath,
+        embeddingModel: request.embeddingModel,
+        exact: true,
+        minMs: 2000,
+        maxMs: 30000,
+        groups: clusterIds.map((speakerId) => ({
+          id: speakerId,
+          intervals: clustered.filter((turn) => turn.speakerId === speakerId)
+        }))
+      }, { pythonPath: plan.pythonPath, signal });
+      embeddingDim = centroidResult.dim || embeddingDim;
+      const centroids = new Map();
+      for (const [speakerId, vec] of Object.entries(centroidResult.embeddings ?? {})) {
+        if (Array.isArray(vec) && vec.length) centroids.set(speakerId, Float32Array.from(vec));
+      }
+      turns = mergeDiarizationClusters(clustered, centroids);
+    } else {
+      const gpuResult = await runDiarizationGpuProcess({
+        command: "diarize",
+        device: plan.device,
+        audioFilePath: waveAsset.filePath,
+        segmentationModel: request.segmentationModel,
+        embeddingModel: request.embeddingModel,
+        clustering: request.clustering,
+        ...(request.diarizationCheckpoint ? { diarizationCheckpoint: request.diarizationCheckpoint } : {})
+      }, { pythonPath: plan.pythonPath, signal, onProgress });
+      embeddingDim = gpuResult.dim || 0;
+      const rawTurns = Array.isArray(gpuResult.rawTurns) ? gpuResult.rawTurns : [];
+      if (!rawTurns.length) return [];
+      const centroids = new Map();
+      for (const [speakerId, vec] of Object.entries(gpuResult.centroids ?? {})) {
+        if (Array.isArray(vec) && vec.length) centroids.set(speakerId, Float32Array.from(vec));
+      }
+      turns = mergeDiarizationClusters(rawTurns, centroids);
+    }
+    return matchMergedTurnsWithGpu(turns, embeddingDim, request, waveAsset.filePath, plan, { signal, onProgress });
+  } finally {
+    if (waveAsset.temporary) await unlink(waveAsset.filePath).catch(() => {});
+  }
+}
+
 /**
- * 用 sherpa-onnx 做离线说话人分离。副作用：utilityProcess（内部再用 FFmpeg
- * 子进程与临时 WAV）、进程外跑分离模型（CPU 密集但不再阻塞主进程）。
- * @param {object} profile diarization 模型档案（segmentation/embedding 模型路径等）
+ * 离线说话人分离：根据档案 computeMode 自动优先使用 PyTorch GPU（Apple Silicon MPS /
+ * NVIDIA CUDA）批处理加速，缺失或不可用时无感回退内置 sherpa-onnx utilityProcess CPU。
+ * @param {object} profile diarization 模型档案（segmentation/embedding 模型路径、computeMode 等）
  * @param {object} options expectedSpeakers 已知人数（-1 自动聚类），threshold 聚类阈值，
  * voiceprints 本地声纹样本（兼容者自动命名），transcriptSpans 转写已知语音区间
- * （直播录音：worker 改用窗口化声纹聚类），signal 取消信号
+ * （直播录音：改用窗口化声纹聚类），signal 取消信号
  * @returns {Promise<Array<{startMs, endMs, speakerId, speakerName?}>>} 说话人轮次列表
  */
 export async function diarizeWithSherpa(profile, audioFilePath, options = {}) {
@@ -178,7 +452,7 @@ export async function diarizeWithSherpa(profile, audioFilePath, options = {}) {
   const voiceprintSamples = (options.voiceprints ?? [])
     .filter((sample) => sample.modelKey === modelKey)
     .map((sample) => ({ name: sample.name, embedding: Array.from(sample.embedding ?? []) }));
-  return runDiarizationWorker({
+  const request = {
     audioFilePath,
     ffmpegPath: await managedFfmpegPath(),
     segmentationModel,
@@ -187,14 +461,30 @@ export async function diarizeWithSherpa(profile, audioFilePath, options = {}) {
       numClusters: options.expectedSpeakers ?? -1,
       threshold: options.threshold ?? profile.options?.clusteringThreshold ?? 0.5
     },
-    // 直播录音传入转写区间：worker 改用「转写当 VAD」的窗口化路径
+    // 直播录音传入转写区间：改用「转写当 VAD」的窗口化路径
     // （pyannote 在 WebRTC 处理过的远场音频上会漏检大部分语音，实测塌缩成 1 人）。
     ...(options.transcriptSpans?.length ? { transcriptSpans: options.transcriptSpans } : {}),
     ...(options.diarizationCheckpoint ? { diarizationCheckpoint: options.diarizationCheckpoint } : {}),
     voiceprintSamples,
     voiceprintThreshold: profile.options?.voiceprintThreshold,
     voiceprintMargin: profile.options?.voiceprintMargin
-  }, { signal: options.signal, onProgress: options.onProgress });
+  };
+
+  const gpuRuntime = profile.options?.computeMode === "cpu"
+    ? { pythonPath: "", device: undefined, gpuReady: false }
+    : await detectDiarizationGpuRuntime(profile.options?.pythonExecutablePath);
+  const plan = resolveDiarizationComputePlan(profile.options?.computeMode, gpuRuntime);
+
+  if (plan.backend === "gpu") {
+    try {
+      return await diarizeWithGpu(request, plan, { signal: options.signal, onProgress: options.onProgress });
+    } catch (error) {
+      if (options.signal?.aborted || !plan.fallbackToCpu) throw error;
+      console.warn(`[diarization] GPU 分离失败（${plan.device}），自动回退内置 CPU：${error instanceof Error ? error.message : error}`);
+    }
+  }
+
+  return runDiarizationWorker(request, { signal: options.signal, onProgress: options.onProgress });
 }
 
 function pickTurnForRange(startMs, endMs, turns) {

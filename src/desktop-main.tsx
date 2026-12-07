@@ -10,16 +10,21 @@
  */
 import { StrictMode } from "react";
 import { createRoot, type Root as ReactRoot } from "react-dom/client";
-import { api } from "./lib/api";
+import { api, isElectronRuntime } from "./lib/api";
 import { App } from "./App";
 import { PermissionDragHelper } from "./components/PermissionDragHelper";
 import "./styles/tokens.css";
 import "./styles/app.css";
 import { restoreAppearance } from "./lib/appearance";
 
-document.documentElement.dataset.platform = api.system.platform;
+const params = new URLSearchParams(window.location.search);
+const previewPlatform = import.meta.env.DEV && !isElectronRuntime ? params.get("platform") : null;
+document.documentElement.dataset.platform =
+  previewPlatform && ["darwin", "win32", "linux", "web"].includes(previewPlatform)
+    ? previewPlatform
+    : api.system.platform;
 restoreAppearance();
-const requestedSurface = new URLSearchParams(window.location.search).get("surface");
+const requestedSurface = params.get("surface");
 if (requestedSurface) document.documentElement.dataset.surface = requestedSurface;
 
 function Root() {

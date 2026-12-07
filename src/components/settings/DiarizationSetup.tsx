@@ -16,6 +16,7 @@ export function DiarizationSetup({ profile, onChange, onCommit, onBusyChange }: 
   const [catalogBusy, setCatalogBusy] = useState(true);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [scan, setScan] = useState<DiarizationScanResult | null>(null);
+  const [gpuDevice, setGpuDevice] = useState<"cuda" | "mps" | "cpu" | undefined>(undefined);
   const [progress, setProgress] = useState<ModelDownloadProgress | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
@@ -43,6 +44,11 @@ export function DiarizationSetup({ profile, onChange, onCommit, onBusyChange }: 
   useEffect(() => {
     mounted.current = true;
     void refreshCatalog();
+    if (isElectronRuntime && typeof api.models.scanLocal === "function") {
+      api.models.scanLocal().then((env) => {
+        if (mounted.current) setGpuDevice(env?.runtimes?.pythonTorchDevice);
+      }).catch(() => {});
+    }
     const unsubscribe = api.models.onDownloadProgress((next) => {
       if (DIARIZATION_SETUP_MODELS.some((model) => model.id === next.modelId)) setProgress(next);
     });
@@ -115,17 +121,24 @@ export function DiarizationSetup({ profile, onChange, onCommit, onBusyChange }: 
       if (!profileRef.current.options[diarizationPathKey(diarizationSlotOf(model.id))]) await installModel(model);
     }
   });
-  const changeOptions = (patch: Partial<ModelProfile["options"]>) => {
+  const changeOptions = (patch: Partial<ModelProfile["options"]>, commit = false) => {
     const next = { ...profileRef.current, options: { ...profileRef.current.options, ...patch } };
     profileRef.current = next;
     onChange(next);
+    if (commit) onCommit?.(next);
   };
   const missing = catalog.filter((model) => !profile.options[diarizationPathKey(diarizationSlotOf(model.id))]);
+  const computeMode = profile.options.computeMode ?? "auto";
+  const gpuStatusLabel = gpuDevice === "mps"
+    ? "Apple Silicon GPU (MPS) 已就绪"
+    : gpuDevice === "cuda"
+      ? "NVIDIA CUDA GPU 已就绪"
+      : "内置 CPU";
 
   return <section className="local-model-manager diarization-setup" aria-busy={busy}>
     {!isElectronRuntime && <div className="settings-info-note"><Info size={18} /><p>当前是浏览器预览。本机检测、文件选择和模型安装需在 MinuteFlow 桌面版中完成。</p></div>}
     <div className="local-model-manager__heading">
-      <div><strong>说话人分离模型</strong><small>{missing.length ? `还需配置 ${missing.length} 个模型，完成后自动启用。` : "两个模型已就绪"}</small></div>
+      <div><strong>说话人分离模型</strong><small>{missing.length ? `还需配置 ${missing.length} 个模型，完成后自动启用。` : `两个模型已就绪 · ${gpuStatusLabel}`}</small></div>
       <div className="local-model-actions">
         <button type="button" className="button button--small" disabled={busy} onClick={() => void detectModels()}><MagnifyingGlass size={15} />检测本机</button>
         {!!missing.length && <button type="button" className="button button--small button--primary" disabled={busy || catalogBusy} onClick={() => void installMissing()}><CloudArrowDown size={15} />{busy ? "正在配置…" : missing.length === 2 ? "下载并配置两个模型" : "配置剩余模型"}</button>}
@@ -152,10 +165,23 @@ export function DiarizationSetup({ profile, onChange, onCommit, onBusyChange }: 
       })}
     </div>
     {scan && <div className="local-model-list">{(["segmentation", "embedding"] as const).flatMap((slot) => scan[slot].map((file) => <button type="button" key={`${slot}:${file.path}`} disabled={busy} onClick={() => void run(() => applyFiles({ [slot]: file }))}><FolderOpen size={18} /><span><strong>{file.name}</strong><small>{slot === "segmentation" ? "分离模型" : "声纹模型"}</small></span></button>))}</div>}
+    <label className="field">
+      <span>计算设备</span>
+      <select
+        disabled={busy}
+        value={computeMode}
+        onChange={(event) => changeOptions({ computeMode: event.target.value as NonNullable<ModelProfile["options"]["computeMode"]> }, true)}
+      >
+        <option value="auto">自动（有 GPU 时自动加速）</option>
+        <option value="gpu">GPU 加速（Apple Silicon / NVIDIA CUDA）</option>
+        <option value="cpu">仅 CPU（内置引擎）</option>
+      </select>
+    </label>
     <details className="advanced-provider-options"><summary>高级与故障排除</summary>
       <div className="field"><span>说明</span><div className="readonly-control">聚类阈值越低越容易分成更多说话人，默认 0.5 适合大多数会议。</div></div>
       <label className="field"><span>分离模型路径</span><input disabled={busy} value={profile.options.segmentationModelPath || ""} onChange={(event) => changeOptions({ segmentationModelPath: event.target.value })} onBlur={() => onCommit?.(profileRef.current)} spellCheck={false} /></label>
       <label className="field"><span>声纹模型路径</span><input disabled={busy} value={profile.options.embeddingModelPath || ""} onChange={(event) => changeOptions({ embeddingModelPath: event.target.value })} onBlur={() => onCommit?.(profileRef.current)} spellCheck={false} /></label>
+      <label className="field"><span>Python 路径（GPU 加速选填）</span><input disabled={busy} placeholder="留空自动探测系统 Python" value={profile.options.pythonExecutablePath || ""} onChange={(event) => changeOptions({ pythonExecutablePath: event.target.value })} onBlur={() => onCommit?.(profileRef.current)} spellCheck={false} /></label>
       <label className="field"><span>聚类阈值</span><input disabled={busy} type="number" min="0.1" max="0.9" step="0.01" value={profile.options.clusteringThreshold ?? 0.5} onChange={(event) => changeOptions({ clusteringThreshold: Number(event.target.value) })} onBlur={() => onCommit?.(profileRef.current)} /></label>
     </details>
   </section>;
