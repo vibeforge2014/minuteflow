@@ -1,14 +1,26 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.55",
+  "version": "0.1.56",
   "platform": "darwin",
   "architectures": [
     "arm64"
   ],
-  "publishedAt": "2026-12-07T05:47:35Z",
+  "publishedAt": "2026-12-07T07:37:22Z",
   "minimumSystemVersion": "14.2",
-  "notes": "【新增】说话人分离与声纹提取支持 GPU 加速：通过零额外依赖的 PyTorch 推理脚本自动利用 Apple Silicon（MPS）或 NVIDIA CUDA，实测 5 分钟音频约 11 倍提速，可在「转录设置 → 说话人分离」选择自动 / GPU / CPU 并支持不可用时自动回退。\n【新增】新增零依赖中文拼音与模糊音热词召回引擎：自动识别同音、平翘舌、前后鼻音、数字字母混合口语与英文近拼写疑似误听并喂给大模型做语境校对，不再受 48 条热词截断限制。\n【新增】会后主动生成终稿纪要时，若当前会议尚未校对且处于标准/高精度档位，自动先执行一轮热词语义校对并同步回逐字稿（保留原稿可恢复），再生成终稿纪要。\n【优化】全面升级设置页 UI、交互与物理弹簧动效：新增轨道弹簧滑动导航胶囊与磁吸悬停光晕、分类纵切与服务编辑横向推入/返回转场、点击坐标圆形扩散明暗主题切换、光标微光泽卡片、苹果弹簧拨动开关、纯 CSS 滚动边缘阴影与平滑折叠面板展开。\n【修复】修复 macOS 桌面端左上角品牌 Logo 与系统原生红绿灯窗口按钮重叠的问题，并在侧栏顶部预留清晰拖拽区。\n【修复】修复 AI 语义校对安全护栏误杀含数字/否定字合法热词修正（如「尔开→二开」「山同步→三同步」「四A→4A」「吴感→无感」）的问题，同时继续严格拦截普通金额与否定极性篡改。\n【修复】修复导入会议进行中后台 AI 校对结果推送回界面时被旧文本覆盖、以及补充热词后二次点击「AI 校对」被静默跳过的问题。",
+  "notes": "【修复】修复启用说话人分离 GPU 加速并导入 MP3 / M4A 等非 16kHz 音频时，临时转码 WAV 在声纹簿匹配完成前被提前清理，导致无法自动匹配已记住发言人姓名的问题。",
   "changelog": [
+    {
+      "version": "0.1.56",
+      "date": "2026-12-07",
+      "sections": [
+        {
+          "title": "修复",
+          "items": [
+            "修复启用说话人分离 GPU 加速并导入 MP3 / M4A 等非 16kHz 音频时，临时转码 WAV 在声纹簿匹配完成前被提前清理，导致无法自动匹配已记住发言人姓名的问题。"
+          ]
+        }
+      ]
+    },
     {
       "version": "0.1.55",
       "date": "2026-12-07",
@@ -164,7 +176,7 @@
     }
   ],
   "downloadUrl": "../downloads/macos/latest/",
-  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.55",
-  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.55/MinuteFlow-0.1.55-macOS-arm64.dmg",
-  "sha256": "e2e6a9e745a6be4d6dc13538c9cd51c2f78101f205a9cbb8eb6dc2408e7a9cd1"
+  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.56",
+  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.56/MinuteFlow-0.1.56-macOS-arm64.dmg",
+  "sha256": "8707f3110b52e2c44f098a43dfc4505d1f5f017ba272cd773cae722fe57ef0b0"
 }
