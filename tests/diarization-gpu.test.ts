@@ -137,6 +137,42 @@ describe("diarization-gpu.py 脚本与本机端到端", () => {
       if (turns.length > 0) {
         expect(turns[0].speakerName).toBe("测试说话人");
       }
+
+      // 回归校验：非 16kHz 音频（如 MP3/M4A 或 44.1kHz WAV）需经 FFmpeg 生成临时 WAV；
+      // 必须 await matchMergedTurnsWithGpu 完成后再删除临时文件，避免声纹簿匹配读不到 WAV。
+      const sr44 = 44100;
+      const samples44 = sr44 * 4;
+      const pcm44 = Buffer.alloc(samples44 * 2);
+      for (let i = 0; i < samples44; i++) {
+        const t = i / sr44;
+        const val = Math.max(-1, Math.min(1, 0.22 * (Math.sin(2 * Math.PI * 180 * t) + 0.5 * Math.sin(2 * Math.PI * 540 * t))));
+        pcm44.writeInt16LE(Math.round(val * 32767), i * 2);
+      }
+      const header44 = Buffer.alloc(44);
+      header44.write("RIFF", 0);
+      header44.writeUInt32LE(36 + pcm44.length, 4);
+      header44.write("WAVEfmt ", 8);
+      header44.writeUInt32LE(16, 16);
+      header44.writeUInt16LE(1, 20);
+      header44.writeUInt16LE(1, 22);
+      header44.writeUInt32LE(sr44, 24);
+      header44.writeUInt32LE(sr44 * 2, 28);
+      header44.writeUInt16LE(2, 32);
+      header44.writeUInt16LE(16, 34);
+      header44.write("data", 36);
+      header44.writeUInt32LE(pcm44.length, 40);
+      const wav44Path = path.join(os.tmpdir(), `mf-gpu-diar-44k-${Date.now()}.wav`);
+      await writeFile(wav44Path, Buffer.concat([header44, pcm44]));
+      try {
+        const transcodeTurns = await diarizeWithSherpa(profile, wav44Path, {
+          transcriptSpans: [{ startMs: 0, endMs: 4000 }],
+          voiceprints: [{ modelKey: path.basename(embModel).toLowerCase(), name: "测试说话人", embedding: emb }]
+        });
+        expect(transcodeTurns.length).toBeGreaterThan(0);
+        expect(transcodeTurns[0].speakerName).toBe("测试说话人");
+      } finally {
+        await unlink(wav44Path).catch(() => {});
+      }
     } finally {
       await unlink(wavPath).catch(() => {});
     }

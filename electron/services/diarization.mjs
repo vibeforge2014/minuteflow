@@ -426,7 +426,7 @@ async function diarizeWithGpu(request, plan, { signal, onProgress } = {}) {
       }
       turns = mergeDiarizationClusters(rawTurns, centroids);
     }
-    return matchMergedTurnsWithGpu(turns, embeddingDim, request, waveAsset.filePath, plan, { signal, onProgress });
+    return await matchMergedTurnsWithGpu(turns, embeddingDim, request, waveAsset.filePath, plan, { signal, onProgress });
   } finally {
     if (waveAsset.temporary) await unlink(waveAsset.filePath).catch(() => {});
   }
