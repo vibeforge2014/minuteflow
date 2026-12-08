@@ -97,7 +97,6 @@ import { parseSilenceMidpoints, planTranscriptionChunkBoundaries } from "../elec
 import { plannedCharacters, punctuationCut, typewriterStep } from "../src/lib/typewriter";
 import {
   absorbTranscriptSegments,
-  displayedTranscriptSegments,
   emptyRevealState,
   revealPending,
   revealTick,
@@ -631,10 +630,10 @@ describe("typewriter pacing", () => {
 });
 
 describe("transcript streaming reveal", () => {
-  const drainAll = (segments: TranscriptSegment[], state: ReturnType<typeof emptyRevealState>) => {
+  const drainAll = (state: ReturnType<typeof emptyRevealState>) => {
     const emitted: string[] = [];
     for (let guard = 0; guard < 5_000; guard += 1) {
-      const tick = revealTick(segments, state);
+      const tick = revealTick(state);
       if (!tick) {
         if (!revealPending(state)) break;
         continue;
@@ -654,16 +653,14 @@ describe("transcript streaming reveal", () => {
     expect(revealPending(state)).toBe(false);
     absorbTranscriptSegments(segments, state, true);
     expect(state.queue).toEqual(["b", "c"]);
-    // 尚未出第一字的新段暂不露出，避免提前刷出一排没有文字的空时间戳。
-    const beforeTick = displayedTranscriptSegments(segments, state);
-    expect(beforeTick.map((item) => item.id)).toEqual(["a"]);
-    // 首拍开始揭示 b 时，b 才带正文入场；排在后面的 c 仍然等待。
-    const firstTick = revealTick(segments, state);
+    expect(state.revealed.has("a")).toBe(false);
+    expect(state.revealed.get("b")).toBe(0);
+    expect(state.revealed.get("c")).toBe(0);
+    const firstTick = revealTick(state);
     expect(firstTick?.id).toBe("b");
-    const afterFirstTick = displayedTranscriptSegments(segments, state);
-    expect(afterFirstTick.map((item) => item.id)).toEqual(["a", "b"]);
-    expect(afterFirstTick[1].text.length).toBeGreaterThan(0);
-    const rest = drainAll(segments, state);
+    expect(state.revealed.get("b")).toBeGreaterThan(0);
+    expect(state.revealed.get("c")).toBe(0);
+    const rest = drainAll(state);
     expect((firstTick?.emit ?? "") + rest).toBe("新到达的句子。第二段还没轮到。");
     expect(revealPending(state)).toBe(false);
   });
@@ -674,7 +671,7 @@ describe("transcript streaming reveal", () => {
     );
     const state = seedTranscriptReveal([], emptyRevealState(), true);
     absorbTranscriptSegments(segments, state, true);
-    const first = revealTick(segments, state);
+    const first = revealTick(state);
     // 12 段约 276 字积压时，单拍出字应明显快于单段起步速率（2 字/拍），跟紧导入进度。
     expect((first?.emit ?? "").length).toBeGreaterThanOrEqual(4);
   });
@@ -684,10 +681,10 @@ describe("transcript streaming reveal", () => {
     absorbTranscriptSegments([segment("a", 0, 8_000, "开头继续补充的半句话，")], state, true);
     absorbTranscriptSegments([segment("a", 0, 8_000, "开头继续补充的半句话，"), segment("b", 9_000, 15_000, "下一段。")], state, true);
     expect(state.queue).toEqual(["a", "b"]);
-    const firstTick = revealTick([segment("a", 0, 8_000, "开头继续补充的半句话，"), segment("b", 9_000, 15_000, "下一段。")], state);
+    const firstTick = revealTick(state);
     expect(firstTick?.id).toBe("a");
     expect(firstTick?.emit).toBe("继续");
-    const drained = (firstTick?.emit ?? "") + drainAll([segment("a", 0, 8_000, "开头继续补充的半句话，"), segment("b", 9_000, 15_000, "下一段。")], state);
+    const drained = (firstTick?.emit ?? "") + drainAll(state);
     expect(drained).toBe("继续补充的半句话，下一段。");
   });
 
@@ -695,7 +692,19 @@ describe("transcript streaming reveal", () => {
     const state = seedTranscriptReveal([segment("a", 0, 5_000, "很长的一段临时转写文本")], emptyRevealState(), true);
     absorbTranscriptSegments([segment("a", 0, 5_000, "修正后的文本")], state, true);
     expect(state.queue).toEqual([]);
-    expect(displayedTranscriptSegments([segment("a", 0, 5_000, "修正后的文本")], state)[0].text).toBe("修正后的文本");
+    expect(state.revealed.has("a")).toBe(false);
+    absorbTranscriptSegments([segment("a", 0, 5_000, "另一次更长的转写修正不会排队")], state, true);
+    expect(state.queue).toEqual([]);
+    expect(state.revealed.has("a")).toBe(false);
+  });
+
+  it("reveals final text when it replaces a provisional segment with the same id", () => {
+    const placeholder = segment("a", 0, 5_000, "……", "provisional");
+    const state = seedTranscriptReveal([placeholder], emptyRevealState(), true);
+    absorbTranscriptSegments([segment("a", 0, 5_000, "正式转写结果。", "final")], state, true);
+    expect(state.revealed.get("a")).toBe(0);
+    expect(drainAll(state)).toBe("正式转写结果。");
+    expect(state.revealed.has("a")).toBe(false);
   });
 
   it("passes everything through once the session is no longer active", () => {
@@ -703,15 +712,14 @@ describe("transcript streaming reveal", () => {
     absorbTranscriptSegments([segment("a", 0, 5_000, "已有内容追加"), segment("b", 9_000, 15_000, "新句子。")], state, true);
     absorbTranscriptSegments([segment("a", 0, 5_000, "已有内容追加"), segment("b", 9_000, 15_000, "新句子。")], state, false);
     expect(revealPending(state)).toBe(false);
-    const shown = displayedTranscriptSegments([segment("a", 0, 5_000, "已有内容追加"), segment("b", 9_000, 15_000, "新句子。")], state);
-    expect(shown.map((item) => item.text)).toEqual(["已有内容追加", "新句子。"]);
+    expect(state.revealed.size).toBe(0);
   });
 
   it("seeds inactive sessions fully so history never typewrites", () => {
     const state = seedTranscriptReveal([segment("a", 0, 5_000, "历史内容")], emptyRevealState(), false);
     absorbTranscriptSegments([segment("a", 0, 9_000, "历史内容新增了尾巴")], state, false);
     expect(revealPending(state)).toBe(false);
-    expect(displayedTranscriptSegments([segment("a", 0, 9_000, "历史内容新增了尾巴")], state)[0].text).toBe("历史内容新增了尾巴");
+    expect(state.revealed.size).toBe(0);
   });
 });
 
@@ -965,6 +973,17 @@ describe("transcript window merge", () => {
     expect(result[0]).toMatchObject({ id: "edge-1", speakerId: "speaker-1", text: single.text });
   });
 
+  it("keeps the original paragraph intact during provisional diarization", () => {
+    const original = segment("p", 0, 5_000, "先过一遍主流程。然后看数据。", "final");
+    const turns = [
+      { startMs: 0, endMs: 3_000, speakerId: "pending-speaker-1" },
+      { startMs: 3_000, endMs: 5_000, speakerId: "pending-speaker-2" }
+    ];
+    expect(applyDiarization([original], turns, { requireOverlap: true })).toEqual([
+      { ...original, speakerId: "pending-speaker-1", speakerName: "发言人1" }
+    ]);
+  });
+
   it("preserves manually renamed speakers when preserveManualLabels is enabled", () => {
     const manual = { ...segment("m-1", 0, 4_000, "我已经改名了"), speakerId: "live-speaker-2", speakerName: "张三" };
     const placeholder = { ...segment("m-2", 4_500, 8_000, "默认占位"), speakerId: "me", speakerName: "我" };
@@ -977,18 +996,19 @@ describe("transcript window merge", () => {
     expect(result[1]).toMatchObject({ speakerId: "speaker-2", speakerName: "发言人2" });
   });
 
-  it("preserves distinct pending speaker numbers when skipping import diarization", () => {
+  it("clears unconfirmed window numbers when skipping import diarization", () => {
     const pending = [
       { ...segment("p-1", 0, 3_000, "第一人"), speakerId: "pending-speaker-1", speakerName: "发言人1" },
-      { ...segment("p-2", 3_500, 6_000, "第二人"), speakerId: "pending-speaker-2", speakerName: "发言人2" },
+      { ...segment("p-2", 3_500, 6_000, "第二人"), speakerId: "pending-speaker-2", speakerName: "林女士" },
       { ...segment("p-3", 6_500, 9_000, "第三人"), speakerId: "pending-speaker-3", speakerName: "发言人3 · 待校准" }
     ];
     const finalized = finalizePendingSpeakerLabels(pending);
     expect(finalized.map((item) => ({ speakerId: item.speakerId, speakerName: item.speakerName }))).toEqual([
       { speakerId: "speaker-1", speakerName: "发言人1" },
-      { speakerId: "speaker-2", speakerName: "发言人2" },
-      { speakerId: "speaker-3", speakerName: "发言人3" }
+      { speakerId: "manual-speaker-2", speakerName: "林女士" },
+      { speakerId: "speaker-1", speakerName: "发言人1" }
     ]);
+    expect(finalized.map((item) => item.text)).toEqual(pending.map((item) => item.text));
   });
 
   it("matches voiceprints conservatively and rejects ambiguous or weak candidates", () => {
@@ -3073,7 +3093,9 @@ describe("导入任务的进度与可操作性文案", () => {
       }));
       expect(html).not.toContain(">未分离<");
       expect(html).toContain("正在识别发言人");
-      expect(html).toContain("发言人1 · 待校准");
+      expect(html).toContain("发言人待校准");
+      expect(html).not.toContain("发言人1 · 待校准");
+      expect(html).not.toContain("位发言人");
     } finally {
       vi.unstubAllGlobals();
     }

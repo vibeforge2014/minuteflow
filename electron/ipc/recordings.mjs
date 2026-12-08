@@ -18,7 +18,7 @@ import { resolveProfile } from "../services/import-profiles.mjs";
 import { requireLicense } from "../services/licensing.mjs";
 import { enqueueRecordingBackfill } from "../services/import-queue.mjs";
 import { applyDiarization, diarizeWithSherpa } from "../services/diarization.mjs";
-import { resetLiveSession } from "../services/live-diarization.mjs";
+import { startLiveDiarization, stopLiveDiarization } from "../services/live-diarization-runtime.mjs";
 import { groupTranscriptSegments } from "../services/transcript-grouping.mjs";
 import { recordingFiles, activePostRecordingDiarizations, runtime } from "../app/state.mjs";
 import { assertUuid, trustedHandle } from "../app/guards.mjs";
@@ -67,7 +67,11 @@ async function runPostRecordingDiarization(meetingId, microphonePath) {
       signal: controller.signal
     });
     if (controller.signal.aborted) return;
-    if (new Set(turns.map((turn) => turn.speakerId)).size <= 1) return;
+    if (!turns.length) return;
+    const speakerCount = new Set(turns.map((turn) => turn.speakerId)).size;
+    const labels = speakerCount === 1
+      ? turns.map((turn) => ({ ...turn, speakerId: "me", speakerName: "我" }))
+      : turns;
     // 分离可能跑几分钟。必须重新读取会议，用最新快照承载说话人标签，
     // 否则整场 UPSERT 会把这段时间内用户改过的标题、笔记和逐字稿全部回滚。
     const latest = loadMeeting(meetingId);
@@ -78,12 +82,12 @@ async function runPostRecordingDiarization(meetingId, microphonePath) {
     if (hasNewerRecording) return;
     const updated = saveMeeting({
       ...latest,
-      transcript: groupTranscriptSegments(applyDiarization(latest.transcript, turns, { preserveManualLabels: true }))
+      transcript: groupTranscriptSegments(applyDiarization(latest.transcript, labels, { preserveManualLabels: true }))
     });
     if (runtime.mainWindow && !runtime.mainWindow.isDestroyed()) {
       runtime.mainWindow.webContents.send("imports:meeting-updated", updated);
     }
-    console.log(`[diarization] 会议 ${meetingId} 录音后分离完成：${new Set(turns.map((turn) => turn.speakerId)).size} 位说话人。`);
+    console.log(`[diarization] 会议 ${meetingId} 录音后分离完成：${speakerCount} 位说话人。`);
   } catch (error) {
     if (controller.signal.aborted) return;
     console.log(`[diarization] 会议 ${meetingId} 录音后分离跳过：${error?.message ?? error}`);
@@ -133,7 +137,7 @@ export function registerRecordingsIpc() {
     }
     saveMeeting({ ...meeting, status: "recording", updatedAt: new Date().toISOString() });
     // 直播逐块说话人标注：新录音会话从零开始积累质心（继续录音即重建）。
-    resetLiveSession(meetingId);
+    startLiveDiarization(meetingId, sessionId);
     return { sessionId, startedAt: Date.now() };
   });
 
@@ -244,6 +248,7 @@ export function registerRecordingsIpc() {
       }
       recordingFiles.delete(key);
     }
+    stopLiveDiarization(payload.meetingId, payload.sessionId);
     const meeting = loadMeeting(payload.meetingId);
     if (meeting) {
       const hasError = errors.length > 0;
@@ -267,8 +272,6 @@ export function registerRecordingsIpc() {
       if (meeting.mode === "offline" && output.microphone) {
         void runPostRecordingDiarization(payload.meetingId, output.microphone);
       }
-      // 直播逐块标注的会话质心就此作废：录音后的全量窗口化分离才是最终口径。
-      resetLiveSession(payload.meetingId);
     }
     return output;
   });
@@ -277,6 +280,7 @@ export function registerRecordingsIpc() {
   trustedHandle("recordings:abort", async (_event, payload) => {
     assertUuid(payload.sessionId, "录音会话 ID");
     assertUuid(payload.meetingId, "会议 ID");
+    stopLiveDiarization(payload.meetingId, payload.sessionId);
     for (const track of ["microphone", "system"]) {
       const key = `${payload.sessionId}:${track}`;
       const record = recordingFiles.get(key);

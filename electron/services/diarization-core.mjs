@@ -58,6 +58,14 @@ export const DIARIZATION_FRAGMENT_SIMILARITY_FLOOR = 0.55;
  */
 export const DIARIZATION_DISTINCT_FRAGMENT_MIN_SECONDS = 2;
 export const DIARIZATION_DISTINCT_FRAGMENT_CEILING = 0.45;
+const CROSS_WINDOW_SIMILARITY = 0.60;
+const CROSS_WINDOW_MARGIN = 0.05;
+const SAME_WINDOW_MERGE_SIMILARITY = 0.80;
+
+function sharesWindow(left, right) {
+  for (const window of left.windows) if (right.windows.has(window)) return true;
+  return false;
+}
 
 /** 分批调用原生离线分离器，并把轮次还原为整场录音的时间轴。 */
 export function diarizeAudioWindows(wave, processWindow, {
@@ -96,7 +104,7 @@ export function diarizeAudioWindows(wave, processWindow, {
 /**
  * 聚类后处理合并。真实嘈杂音频里逐段嵌入噪声大，sherpa 的阈值聚类常把同一个
  * 说话人劈成多个簇（碎片簇可达十几个）。两阶段修正：
- * 1) 平均链接合并——簇心余弦 ≥ mergeSimilarity 的簇两两合并，合并后按时长加权重算簇心；
+ * 1) 合并高相似度的簇，再补合跨窗口互为最佳且明显领先次选的簇；
  * 2) 碎片归并——总时长 < minClusterSeconds 的簇优先并入相似度 ≥ fragmentSimilarityFloor
  *    的最相似簇；提不出簇心（语音不足 2 秒）或没有合格相似者并入时间相邻的较大簇。
  * 纯函数（簇心向量由调用方计算），说话人 id 按时间首次出现顺序重排为 speaker-1..N。
@@ -109,6 +117,16 @@ export function mergeDiarizationClusters(turns, centroidEmbeddings, {
   distinctFragmentCeiling = DIARIZATION_DISTINCT_FRAGMENT_CEILING
 } = {}) {
   const clusters = new Map();
+  const similarities = new WeakMap();
+  const similarityOf = (left, right) => {
+    if (!left || !right) return -1;
+    const cached = similarities.get(left)?.get(right) ?? similarities.get(right)?.get(left);
+    if (cached !== undefined) return cached;
+    const score = cosineSimilarity(left, right);
+    if (!similarities.has(left)) similarities.set(left, new WeakMap());
+    similarities.get(left).set(right, score);
+    return score;
+  };
   // 簇归属父指针：absorb 只合并记账，轮次对象上的旧 speakerId 由这里解析到簇根。
   const labelOf = new Map();
   const rootOf = (id) => {
@@ -117,7 +135,11 @@ export function mergeDiarizationClusters(turns, centroidEmbeddings, {
     return current;
   };
   for (const turn of turns) {
-    const cluster = clusters.get(turn.speakerId) ?? { turns: [], durationMs: 0, centroid: centroidEmbeddings?.get(turn.speakerId) ?? null };
+    const window = /^\d+:/.exec(turn.speakerId)?.[0];
+    const cluster = clusters.get(turn.speakerId) ?? {
+      turns: [], durationMs: 0, centroid: centroidEmbeddings?.get(turn.speakerId) ?? null,
+      windows: new Set(window === undefined ? [] : [window])
+    };
     labelOf.set(turn.speakerId, turn.speakerId);
     cluster.turns.push(turn);
     cluster.durationMs += turn.endMs - turn.startMs;
@@ -128,6 +150,7 @@ export function mergeDiarizationClusters(turns, centroidEmbeddings, {
     const target = clusters.get(targetId);
     target.turns.push(...source.turns);
     target.durationMs += source.durationMs;
+    for (const window of source.windows) target.windows.add(window);
     // 时长加权平均近似合并簇心；任一侧缺失时保留较大簇的原簇心。
     if (source.centroid && target.centroid && source.centroid.length === target.centroid.length) {
       const total = target.durationMs;
@@ -141,26 +164,63 @@ export function mergeDiarizationClusters(turns, centroidEmbeddings, {
     labelOf.set(sourceId, targetId);
     clusters.delete(sourceId);
   };
+  const join = (leftId, rightId) => {
+    if (clusters.get(leftId).durationMs <= clusters.get(rightId).durationMs) absorb(leftId, rightId);
+    else absorb(rightId, leftId);
+  };
 
-  // 阶段一：平均链接合并同一个人的大簇。
+  // 同一窗口已分出两段有持续语音的身份是更强的证据，避免把相近音色合成一个人。
+  const establishedMs = minClusterSeconds * 1_000;
   while (clusters.size > 1) {
     let best = null;
     for (const [leftId, left] of clusters) {
       if (!left.centroid) continue;
       for (const [rightId, right] of clusters) {
         if (rightId === leftId || !right.centroid) continue;
-        const similarity = cosineSimilarity(left.centroid, right.centroid);
-        if (similarity >= mergeSimilarity && (!best || similarity > best.similarity)) {
+        const similarity = similarityOf(left.centroid, right.centroid);
+        const establishedInSameWindow = left.durationMs >= establishedMs && right.durationMs >= establishedMs
+          && sharesWindow(left, right);
+        const threshold = establishedInSameWindow ? Math.max(mergeSimilarity, SAME_WINDOW_MERGE_SIMILARITY) : mergeSimilarity;
+        if (similarity >= threshold && (!best || similarity > best.similarity)) {
           best = { similarity, source: leftId, target: rightId };
         }
       }
     }
     if (!best) break;
-    // 大簇吸收小簇，保持簇心锚定在主要内容上。
-    const [source, target] = clusters.get(best.source).durationMs <= clusters.get(best.target).durationMs
-      ? [best.source, best.target]
-      : [best.target, best.source];
-    absorb(source, target);
+    join(best.source, best.target);
+  }
+
+  // 独立窗口里的同一人可能因音量、距离变化达不到第一轮阈值。
+  // 低一档的相似度只用来跨窗口匹配，并要求双方都明显偏向同一个候选。
+  const crossWindowThreshold = Math.min(mergeSimilarity, CROSS_WINDOW_SIMILARITY);
+  while (clusters.size > 1) {
+    const matches = new Map();
+    for (const [id, cluster] of clusters) {
+      if (!cluster.centroid || !cluster.windows.size) continue;
+      let bestId = null;
+      let best = -1;
+      let second = -1;
+      for (const [candidateId, candidate] of clusters) {
+        if (candidateId === id || !candidate.centroid || !candidate.windows.size) continue;
+        if (sharesWindow(cluster, candidate)) continue;
+        const score = similarityOf(cluster.centroid, candidate.centroid);
+        if (score > best) {
+          second = best;
+          best = score;
+          bestId = candidateId;
+        } else if (score > second) {
+          second = score;
+        }
+      }
+      if (best >= crossWindowThreshold && best - second >= CROSS_WINDOW_MARGIN) matches.set(id, bestId);
+    }
+    let merged = false;
+    for (const [id, match] of matches) {
+      if (!clusters.has(id) || matches.get(match) !== id || !clusters.has(match)) continue;
+      join(id, match);
+      merged = true;
+    }
+    if (!merged) break;
   }
 
   // 阶段二：碎片簇归并。按时长从小到大处理，各自独立选择去处。
@@ -173,7 +233,7 @@ export function mergeDiarizationClusters(turns, centroidEmbeddings, {
     if (fragment.centroid) {
       for (const [candidateId, candidate] of clusters) {
         if (candidateId === fragmentId || !candidate.centroid) continue;
-        const similarity = cosineSimilarity(fragment.centroid, candidate.centroid);
+        const similarity = similarityOf(fragment.centroid, candidate.centroid);
         if (similarity > maxSimilarity) maxSimilarity = similarity;
         if (similarity >= bestSimilarity) { bestSimilarity = similarity; bestId = candidateId; }
       }
@@ -349,8 +409,7 @@ export const LIVE_CHUNK_MIN_SPEECH_MS = 2_000;
  */
 export const WINDOW_CLUSTER_THRESHOLD = 0.5;
 /**
- * 直播逐块在线聚类的开新簇阈值（整块声纹比 4s 滑窗更稳，阈值取高一线：
- * 宁可暂时并入「我」，也不要把同一个人反复劈成新发言人）。
+ * 直播逐块在线聚类更新质心的置信度阈值。较弱的匹配可以复用标签，但不更新质心。
  */
 export const LIVE_CLUSTER_THRESHOLD = 0.72;
 

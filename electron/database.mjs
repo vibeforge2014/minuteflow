@@ -481,6 +481,9 @@ function persistTranscriptSegments(db, meeting, timestamp, preserveNewerSegments
       status = excluded.status,
       track = excluded.track,
       confidence = excluded.confidence
+    WHERE (start_ms, end_ms, speaker_id, speaker_name, text, raw_text, corrected, status, track, confidence)
+      IS NOT (excluded.start_ms, excluded.end_ms, excluded.speaker_id, excluded.speaker_name, excluded.text,
+        excluded.raw_text, excluded.corrected, excluded.status, excluded.track, excluded.confidence)
   `);
   for (const segment of incoming) {
     upsertSegment.run(

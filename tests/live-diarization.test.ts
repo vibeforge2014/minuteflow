@@ -43,6 +43,24 @@ describe("classifyLiveEmbedding 会话在线聚类", () => {
       .toEqual({ speakerId: "live-speaker-3", speakerName: "发言人3" });
   });
 
+  it("复用轻度漂移的现场声纹标签，并保留明显不同的新发言人", () => {
+    const session = "voice-drift";
+    resetLiveSession(session);
+    classifyLiveEmbedding(session, unitVector([1, 0, 0], 0, 1));
+    expect(classifyLiveEmbedding(session, unitVector([0.65, 0, 0.76], 0, 2)).speakerId).toBe("me");
+    expect(liveSessionClusterCount(session)).toBe(1);
+    expect(classifyLiveEmbedding(session, unitVector([0, 0, 1], 0, 3)).speakerId).toBe("live-speaker-2");
+  });
+
+  it("相近的新声音重复出现后可以建立独立标签", () => {
+    const session = "similar-new-voice";
+    resetLiveSession(session);
+    classifyLiveEmbedding(session, unitVector([1, 0, 0], 0, 1));
+    expect(classifyLiveEmbedding(session, unitVector([0.65, 0, 0.76], 0.01, 2)).speakerId).toBe("me");
+    classifyLiveEmbedding(session, unitVector([1, 0, 0], 0.01, 3));
+    expect(classifyLiveEmbedding(session, unitVector([0.65, 0, 0.76], 0.01, 4)).speakerId).toBe("live-speaker-2");
+  });
+
   it("会话之间互不干扰，reset 后重新从「我」开始", () => {
     resetLiveSession("a");
     resetLiveSession("b");

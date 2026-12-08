@@ -1,14 +1,14 @@
 /**
- * 直播逐块说话人标注（Electron 主进程内）。
+ * 直播逐块说话人标注（录音会话的独立进程内）。
  *
  * 背景：线下会议只有一条麦克风轨，房间里所有人都在这条轨上；旧实现按轨硬编码
  * 「我」，直播转写永远无法区分人声。这里对每个已完成 STT 的 8 秒块，用其
- * STT 结果区间（已知的语音位置）在主进程内提取一份声纹，与本次录音会话的
+ * STT 结果区间（已知的语音位置）提取一份声纹，与本次录音会话的
  * 运行质心做在线聚类：簇 1 沿用「我」（单人会议零回归、笔记本麦下主声通常
  * 即机主），后续簇标「发言人 N」。
  *
- * 实测依据（真实直播麦克风）：整块声纹同人 ≥0.85、异人 ≤0.71，0.72 的开新簇
- * 阈值宁可暂时并入「我」也不把同一个人劈成新发言人。远场直播与近场登记的
+ * 低置信度近似块先复用已有标签，第二次匹配到相同的新声纹才建立新簇。
+ * 远场直播与近场登记的
  * 信道域差（自比 ≤0.36）使声纹书命名不可靠，因此直播只给通用标签——
  * 录音后的全量窗口化分离才是最终口径，改名/声纹登记沿用既有路径。
  *
@@ -39,6 +39,7 @@ const LIVE_SUBWINDOW_MATCH_THRESHOLD = 0.62;
 const LIVE_SUBWINDOW_NEW_CLUSTER_CEILING = 0.56;
 /** 子窗相对整块主簇至少领先此余量且达标，也视为块内存在已有说话人插话。 */
 const LIVE_EXISTING_SPEAKER_MARGIN = 0.08;
+const LIVE_NEW_VOICE_CONFIRMATION = 0.85;
 
 const nodeRequire = createRequire(import.meta.url);
 
@@ -97,16 +98,20 @@ function blendCentroid(centroid, embedding) {
 export function classifyLiveEmbedding(sessionKey, embedding, { threshold = LIVE_CLUSTER_THRESHOLD } = {}) {
   const session = sessions.get(sessionKey) ?? { centroids: [] };
   sessions.set(sessionKey, session);
-  let bestIndex = -1;
-  let bestSimilarity = -1;
-  session.centroids.forEach((centroid, index) => {
-    const similarity = cosineSimilarity(embedding, centroid.v);
-    if (similarity > bestSimilarity) { bestSimilarity = similarity; bestIndex = index; }
-  });
+  const { bestIndex, bestSimilarity } = bestExistingCluster(session, embedding);
   if (bestIndex >= 0 && bestSimilarity >= threshold) {
     blendCentroid(session.centroids[bestIndex], embedding);
+    if (cosineSimilarity(embedding, session.candidate?.embedding) >= LIVE_NEW_VOICE_CONFIRMATION) session.candidate = undefined;
     return labelForCluster(bestIndex);
   }
+  if (bestIndex >= 0 && bestSimilarity >= LIVE_SUBWINDOW_MATCH_THRESHOLD) {
+    const candidate = session.candidate;
+    if (candidate?.near !== bestIndex || cosineSimilarity(embedding, candidate.embedding) < LIVE_NEW_VOICE_CONFIRMATION) {
+      session.candidate = { near: bestIndex, embedding };
+      return labelForCluster(bestIndex);
+    }
+  }
+  session.candidate = undefined;
   session.centroids.push({ v: embedding, chunks: 1 });
   return labelForCluster(session.centroids.length - 1);
 }

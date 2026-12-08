@@ -43,6 +43,29 @@ describe("diarizeAudioWindows", () => {
     const sameVoice = new Map(turns.map((turn) => [turn.speakerId, new Float32Array([1, 0])]));
     expect(new Set(mergeDiarizationClusters(turns, sameVoice).map((turn) => turn.speakerId))).toEqual(new Set(["speaker-1"]));
   });
+
+  it("rejoins matching voices across windows without merging different voices from the same window", () => {
+    const turns = [
+      { startMs: 0, endMs: 22_000, speakerId: "0:0" },
+      { startMs: 25_000, endMs: 42_000, speakerId: "0:1" },
+      { startMs: 60_000, endMs: 80_000, speakerId: "960000:1" },
+      { startMs: 87_000, endMs: 112_000, speakerId: "960000:0" },
+      { startMs: 115_000, endMs: 119_000, speakerId: "960000:2" }
+    ];
+    const embeddings = new Map([
+      ["0:0", [1, 0, 0, 0, 0]],
+      ["0:1", [0, 1, 0, 0, 0]],
+      ["960000:1", [0.64, 0, 0.77, 0, 0]],
+      ["960000:0", [0, 0.65, 0, 0.76, 0]],
+      ["960000:2", [0, 0, 0, 0, 1]]
+    ]);
+    expect(mergeDiarizationClusters(turns, embeddings).map((turn) => turn.speakerId)).toEqual([
+      "speaker-1", "speaker-2", "speaker-1", "speaker-2", "speaker-3"
+    ]);
+    expect(mergeDiarizationClusters(turns.slice(0, 2), new Map([
+      ["0:0", [1, 0]], ["0:1", [0.73, 0.68]]
+    ])).map((turn) => turn.speakerId)).toEqual(["speaker-1", "speaker-2"]);
+  });
 });
 
 describe("buildSpeechWindows", () => {

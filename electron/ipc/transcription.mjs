@@ -27,7 +27,7 @@ import { retranscribeSingleSegment } from "../services/segment-retranscribe.mjs"
 import { transcribeWithAppleSpeech } from "../services/apple-speech.mjs";
 import { managedFfmpegPath } from "../services/local-models.mjs";
 import { requireLicense } from "../services/licensing.mjs";
-import { labelLiveSegments } from "../services/live-diarization.mjs";
+import { getLiveDiarizationSession } from "../services/live-diarization-runtime.mjs";
 import { splitTimedTranscriptText } from "../services/transcript-grouping.mjs";
 import {
   transcribeLocally,
@@ -41,6 +41,7 @@ export function registerTranscriptionIpc() {
   // transcription:chunk — 对一小段音频执行转录（付费功能）：本地 transport 先做就绪
   // 检查再分派本地运行时，远程走 transcribeRemote；说话人按轨粗分为"我/远端发言人"。
   trustedHandle("transcription:chunk", async (_event, payload) => {
+    const speakerSession = payload.track === "microphone" ? getLiveDiarizationSession(payload.meetingId) : undefined;
     await requireLicense();
     const profiles = listModelProfiles();
     const profile = profiles.find((item) => item.id === payload.profileId && item.kind === "stt");
@@ -173,14 +174,12 @@ export function registerTranscriptionIpc() {
     // 按 2.2s 子窗检测块内是否有人突然插话，单人块沿用整块高置信聚类，
     // 混合插话块按子窗轮次切分贴标且不污染原质心；任何失败都回退按轨标签。
     let labeledRelative = relativeSegments;
-    if (relativeSegments.length && payload.track === "microphone" && normalizedWav && typeof payload.meetingId === "string" && payload.meetingId) {
+    if (speakerSession && relativeSegments.length && normalizedWav) {
       try {
         const diarizationProfile = resolveProfile(listModelProfiles(), "diarization");
         const meetingForLabel = diarizationProfile ? loadMeeting(payload.meetingId) : null;
         if (diarizationProfile?.options?.embeddingModelPath && meetingForLabel?.mode === "offline") {
-          const labeled = labelLiveSegments(payload.meetingId, prepared.audio, relativeSegments, {
-            embeddingModelPath: diarizationProfile.options.embeddingModelPath
-          });
+          const labeled = await speakerSession.label(prepared.audio, relativeSegments, diarizationProfile.options.embeddingModelPath);
           if (labeled?.length) labeledRelative = labeled;
         }
       } catch (error) {

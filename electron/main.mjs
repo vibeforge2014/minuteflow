@@ -36,6 +36,7 @@ import {
 } from "./database.mjs";
 import { flushSecrets, warmSecretCache } from "./services/secrets.mjs";
 import { shutdownLocalAsr } from "./services/asr-runtime.mjs";
+import { stopAllLiveDiarization } from "./services/live-diarization-runtime.mjs";
 import { audioContentType, isMediaAssetId, parseByteRange } from "./services/media.mjs";
 import { installCrashGuard } from "./services/crash-guard.mjs";
 import { recoverInterruptedRecordings } from "./services/recording-recovery.mjs";
@@ -229,6 +230,7 @@ app.on("before-quit", (event) => {
     recordingFiles.clear();
     await flushSecrets().catch(() => {});
     shutdownLocalAsr();
+    stopAllLiveDiarization();
     // Windows：若后台已下载校验好安装包且并非显式重启安装，普通退出时静默原地升级。
     if (process.platform === "win32" && runtime.windowsReadyUpdate && !runtime.windowsUpdateInstallLaunched) {
       try {

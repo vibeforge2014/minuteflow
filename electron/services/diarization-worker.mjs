@@ -193,7 +193,19 @@ process.parentPort.on("message", (event) => {
   // 进度帧与结果帧共用 id；父进程按 message.progress 区分，不会误当结果。
   const reportProgress = (progress) => process.parentPort.postMessage({ id, progress });
   const reportUnnamedTurns = (unnamedTurns) => process.parentPort.postMessage({ id, unnamedTurns });
-  diarize(request, reportProgress, reportUnnamedTurns)
+  const run = async () => {
+    if (request.live) {
+      const { labelLiveSegments } = await import("./live-diarization.mjs");
+      const { sessionKey, audio, segments, embeddingModelPath } = request.live;
+      return labelLiveSegments(sessionKey, Buffer.from(audio), segments, { embeddingModelPath });
+    }
+    if (request.calibration) {
+      const { turns, centroids } = request.calibration;
+      return mergeDiarizationClusters(turns, new Map(Object.entries(centroids)));
+    }
+    return diarize(request, reportProgress, reportUnnamedTurns);
+  };
+  run()
     .then((turns) => process.parentPort.postMessage({ id, ok: true, turns }))
     .catch((error) => process.parentPort.postMessage({
       id, ok: false, error: error instanceof Error ? error.message : String(error ?? "说话人分离失败。")

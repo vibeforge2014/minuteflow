@@ -12,7 +12,7 @@ Build app UI in `src/`. Keep `.openai/hosting.json`, `worker/index.js`, `scripts
 
 - 桌面首次引导依次配置语音转录、发言人识别和 AI 纪要。确认转录模型后设为默认，自动进入发言人识别并显示配置结果。发言人识别自动复用本机模型并下载缺少的模型，同屏展示下载进度与发言人分离、声纹匹配示例，用户可边下载边继续。保存 AI 纪要配置后展示实际模型名及示例，已激活桌面版仅发送内置示例转写进行试生成。高级声纹设置与声纹簿保留在转录设置中。
 
-- 导入音频的发言人识别与转写并行。每个识别窗口完成后即回填覆盖到的转写段落，临时编号显示「待校准」，全场校准与声纹匹配完成后再确定身份和合并自然段。 校准与声纹匹配共用同一提取器；匹配阶段的子进程异常退出时保留已校准的编号与转写，继续后续处理。
+- 导入音频的发言人识别与转写并行。每个识别窗口完成后即回填覆盖到的转写段落，界面统一显示「发言人待校准」，临时编号不计入人数或进入发言人管理。全场校准与声纹匹配完成后再确定身份和合并自然段。跳过校准时仅保留已确认的姓名和原文。校准与声纹匹配共用同一提取器；匹配阶段的子进程异常退出时保留已校准的编号与转写，继续后续处理。
 
 - 桌面普通纪要只在纪要主视图提供生成入口。转写概览用于阅读，单独重算关键结论收进纪要操作菜单。手动生成普通纪要直接保存结果，视觉纪要从对应视图按需生成。生成时显示已用时间和已知请求阶段。
 
@@ -37,6 +37,8 @@ Build app UI in `src/`. Keep `.openai/hosting.json`, `worker/index.js`, `scripts
 - The right-column AI 问答 chat answers questions from the current meeting's summary and transcript: it uses the 默认 online summary LLM profile (native Anthropic/Gemini or OpenAI-compatible, overridable per message via the composer's model pill), keeps per-meeting sessions in memory, sends only text context (never audio), and is license-gated; with no online LLM configured it shows an actionable setup error rather than a silent fallback.
 - AI 问答的回答在渲染层做打字机平滑（Codex 观感）：流式增量先入缓冲队列，按真实模型生成速度出字——约 40 字/秒起步、随缓冲增大提速（160 字/秒封顶），130 字回答约 3-4 秒铺完；出字在标点处断句并小停（句号约 120ms、逗号约 40ms），带自然呼吸而非机械匀速；小增量一两拍内透出紧跟真实生成节奏，被网关缓冲/降级的整包也有界铺完；等待期间以打字点动画提示。AI 问答不提供「思考过程」展示入口：思维链仍在传输层拆分（防内联 <think> 泄入正文）但不渲染。浏览器预览的模拟到达速度同样对标真实 API（约 50 字/秒）。
 - 转录文本在渲染层做与 AI 问答同一节奏的流式揭示（共享 typewriter 核心）：导入/直播中新到达的段落与追加文本进入揭示队列，按 40 字/秒起步、随缓冲提速（160 字/秒封顶）逐拍铺开、标点处断句小停，一段铺完再铺下一段；非追加的识别修正立即到位不重打；历史内容、切换会议与 Reduced Motion 直接透传，绝不打字机。
+- 临时转写片段保留转写状态。新片段的正文定稿并显示完成后才提供可跳转的时间戳，已显示的时间戳在原段落续写时保留。逐字揭示只更新当前段落，跟随在转写内容高度变化时更新。
+- 现场声纹推理在录音会话的独立进程中执行。边缘相似度先沿用已有标签，同样的新声音反复出现才建立新的发言人编号，结束录音后用全场校准结果修正临时标签。
 - Data is stored locally by default. Remote model calls only occur after the user configures a provider.
 - Chinese and mixed Chinese/English meetings are the first-release language priority.
 - The iOS edition is a native SwiftUI universal app targeting iOS/iPadOS 18+, with an adaptive iPhone navigation stack and a three-column iPad workspace.

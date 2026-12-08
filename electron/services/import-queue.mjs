@@ -43,7 +43,7 @@ import { extractMeetingHotwords } from "./hotwords.mjs";
 import { correctTranscriptWithLLM } from "./transcript-correction.mjs";
 import { runSummaryPipeline } from "./summary-pipeline.mjs";
 import { decodeWithSherpaAsr, mapSenseVoiceLanguage } from "./asr-runtime.mjs";
-import { applyDiarization, diarizeWithSherpa } from "./diarization.mjs";
+import { applyDiarization, diarizeWithSherpa, isManualSpeakerName } from "./diarization.mjs";
 import { transcribeWithAppleSpeech } from "./apple-speech.mjs";
 import { chunkPlanDefaults, importTranscriptionRoute, isLocalModelGatedRoute, resolveImportSummaryRetryProfile, resolveJobProfile } from "./import-profiles.mjs";
 import { managedFfmpegPath, resolveLocalModelProfile } from "./local-models.mjs";
@@ -631,18 +631,18 @@ export async function runQueue() {
 }
 
 /**
- * 跳过或无法完成说话人校准时，把阶段性编号 `pending-speaker-N` 按原编号收敛为
- * `speaker-N`，保留已识别出的多位发言人区分，避免把发言人 2/3 全部塌缩成发言人 1。
+ * 跳过或无法完成校准时清除临时窗口编号，仅保留用户已经确认的姓名。
  */
 export function finalizePendingSpeakerLabels(transcript = []) {
   return transcript.map((segment) => {
     if (!segment?.speakerId?.startsWith("pending-speaker-")) return segment;
-    const number = segment.speakerId.replace(/^pending-speaker-/, "").replace(/\D/g, "") || "1";
-    const cleanedName = String(segment.speakerName || "").replace(/\s*·\s*待校准$/, "").trim();
+    if (isManualSpeakerName(segment.speakerName)) {
+      return { ...segment, speakerId: segment.speakerId.replace("pending-", "manual-") };
+    }
     return {
       ...segment,
-      speakerId: `speaker-${number}`,
-      speakerName: cleanedName || `发言人${number}`
+      speakerId: "speaker-1",
+      speakerName: "发言人1"
     };
   });
 }
@@ -703,8 +703,10 @@ function startImportDiarization(job, profiles, controller) {
         appendProvisionalTurns(window.turns);
         const meeting = loadMeeting(job.meetingId);
         if (meeting?.transcript.length) {
-          const transcript = applyDiarization(meeting.transcript, analysis.provisionalTurns.slice(firstNewTurn), { requireOverlap: true });
-          if (transcript.some((segment, index) => segment.speakerId !== meeting.transcript[index].speakerId)) {
+          const transcript = applyDiarization(meeting.transcript, analysis.provisionalTurns.slice(firstNewTurn), {
+            requireOverlap: true, preserveManualLabels: true
+          });
+          if (transcript.some((segment, index) => segment !== meeting.transcript[index])) {
             publishMeeting(saveMeeting({ ...meeting, transcript }));
           }
         }
@@ -1036,7 +1038,7 @@ async function processJob(initial) {
       if (turns?.length && !job.diarizationSkipped) {
         meeting = loadMeeting(job.meetingId) || meeting;
         meeting = publishMeeting(saveMeeting({
-          ...meeting, transcript: groupTranscriptSegments(applyDiarization(meeting.transcript, turns))
+          ...meeting, transcript: groupTranscriptSegments(applyDiarization(meeting.transcript, turns, { preserveManualLabels: true }))
         }));
       }
       const diarizationOutcome = job.diarizationSkipped ? "skipped"

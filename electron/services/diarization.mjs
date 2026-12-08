@@ -257,7 +257,7 @@ function runDiarizationWorker(request, { signal, onProgress } = {}) {
     let child;
     try {
       child = nodeRequire("electron").utilityProcess.fork(
-        new URL("./diarization-worker.mjs", import.meta.url).pathname,
+        fileURLToPath(new URL("./diarization-worker.mjs", import.meta.url)),
         [],
         { serviceName: "minuteflow-diarization", stdio: "ignore" }
       );
@@ -307,6 +307,12 @@ function runDiarizationWorker(request, { signal, onProgress } = {}) {
     });
     child.postMessage({ id: 1, ...request });
   });
+}
+
+function calibrateGpuTurns(turns, centroids, signal) {
+  // Node 调试脚本没有 Electron utilityProcess；桌面主进程始终在子进程中校准。
+  if (!process.versions.electron) return mergeDiarizationClusters(turns, new Map(Object.entries(centroids)));
+  return runDiarizationWorker({ calibration: { turns, centroids } }, { signal });
 }
 
 /** 对最终合并后的说话人轮次按声纹簿自动命名（与 diarization-worker.mjs 口径完全一致）。 */
@@ -402,11 +408,7 @@ async function diarizeWithGpu(request, plan, { signal, onProgress } = {}) {
         }))
       }, { pythonPath: plan.pythonPath, signal });
       embeddingDim = centroidResult.dim || embeddingDim;
-      const centroids = new Map();
-      for (const [speakerId, vec] of Object.entries(centroidResult.embeddings ?? {})) {
-        if (Array.isArray(vec) && vec.length) centroids.set(speakerId, Float32Array.from(vec));
-      }
-      turns = mergeDiarizationClusters(clustered, centroids);
+      turns = await calibrateGpuTurns(clustered, centroidResult.embeddings ?? {}, signal);
     } else {
       const gpuResult = await runDiarizationGpuProcess({
         command: "diarize",
@@ -420,11 +422,7 @@ async function diarizeWithGpu(request, plan, { signal, onProgress } = {}) {
       embeddingDim = gpuResult.dim || 0;
       const rawTurns = Array.isArray(gpuResult.rawTurns) ? gpuResult.rawTurns : [];
       if (!rawTurns.length) return [];
-      const centroids = new Map();
-      for (const [speakerId, vec] of Object.entries(gpuResult.centroids ?? {})) {
-        if (Array.isArray(vec) && vec.length) centroids.set(speakerId, Float32Array.from(vec));
-      }
-      turns = mergeDiarizationClusters(rawTurns, centroids);
+      turns = await calibrateGpuTurns(rawTurns, gpuResult.centroids ?? {}, signal);
     }
     return await matchMergedTurnsWithGpu(turns, embeddingDim, request, waveAsset.filePath, plan, { signal, onProgress });
   } finally {
@@ -504,6 +502,35 @@ function pickTurnForRange(startMs, endMs, turns) {
   return { turn, bestOverlap };
 }
 
+/** 只扫描转录区间附近的轮次。静音间隙保留左右最近轮次，用于最终归属。 */
+function indexTurnRanges(turns) {
+  const ordered = turns.some((turn, index) => index > 0 && turn.startMs < turns[index - 1].startMs)
+    ? [...turns].sort((left, right) => left.startMs - right.startMs)
+    : turns;
+  const latestEnd = [];
+  for (const turn of ordered) {
+    const previous = latestEnd.at(-1);
+    latestEnd.push(!previous || turn.endMs > previous.endMs ? turn : previous);
+  }
+  return (startMs, endMs) => {
+    let low = 0;
+    let high = ordered.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (latestEnd[mid].endMs <= startMs) low = mid + 1;
+      else high = mid;
+    }
+    const near = [];
+    if (low > 0) near.push(latestEnd[low - 1]);
+    for (let index = low; index < ordered.length; index += 1) {
+      const turn = ordered[index];
+      near.push(turn);
+      if (turn.startMs >= endMs) break;
+    }
+    return near;
+  };
+}
+
 function labelFromTurn(turn) {
   const speakerNumber = turn.speakerId.replace(/\D/g, "") || "1";
   return {
@@ -549,18 +576,18 @@ export function isManualSpeakerName(name) {
  */
 export function applyDiarization(transcript, turns, { requireOverlap = false, preserveManualLabels = false } = {}) {
   if (!turns.length) return transcript;
+  const turnsNear = indexTurnRanges(turns);
   return transcript.flatMap((segment) => {
     if (preserveManualLabels && isManualSpeakerName(segment.speakerName)) {
       return [segment];
     }
-    if (segment.status === "final" && hasMultipleSignificantSpeakers(segment.startMs, segment.endMs, turns)) {
+    const nearby = turnsNear(segment.startMs, segment.endMs);
+    // 临时窗口只回填标签。等整场校准完成后才拆跨人段落，避免把误分保留到终稿。
+    if (!requireOverlap && segment.status === "final" && hasMultipleSignificantSpeakers(segment.startMs, segment.endMs, nearby)) {
       const clauses = splitTimedTranscriptClauses(segment.text, segment.startMs, segment.endMs);
       if (clauses.length > 1) {
         const assigned = clauses.map((clause) => {
-          const picked = pickTurnForRange(clause.startMs, clause.endMs, turns);
-          if (requireOverlap && !picked.bestOverlap) {
-            return { ...clause, speakerId: segment.speakerId, speakerName: segment.speakerName };
-          }
+          const picked = pickTurnForRange(clause.startMs, clause.endMs, turnsNear(clause.startMs, clause.endMs));
           return { ...clause, ...labelFromTurn(picked.turn) };
         });
         const merged = [];
@@ -587,11 +614,13 @@ export function applyDiarization(transcript, turns, { requireOverlap = false, pr
         }
       }
     }
-    const { turn, bestOverlap } = pickTurnForRange(segment.startMs, segment.endMs, turns);
+    const { turn, bestOverlap } = pickTurnForRange(segment.startMs, segment.endMs, nearby);
     if (requireOverlap && !bestOverlap) return [segment];
+    const label = labelFromTurn(turn);
+    if (label.speakerId === segment.speakerId && label.speakerName === segment.speakerName) return [segment];
     return [{
       ...segment,
-      ...labelFromTurn(turn)
+      ...label
     }];
   });
 }
