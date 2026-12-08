@@ -1,14 +1,28 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.57",
+  "version": "0.1.58",
   "platform": "win32",
   "architectures": [
     "x64"
   ],
-  "publishedAt": "2026-12-07T10:30:57Z",
+  "publishedAt": "2026-12-08T09:11:27Z",
   "minimumSystemVersion": "10.0.19045",
-  "notes": "【新增】左侧会议库新增「主题」分组：支持行内新建、重命名、6 套色标切换、折叠与删除主题（删除仅解除归属、绝不删除会议），点击主题可快速筛选关联会议，在主题下新建会议自动归入当前主题。\n【新增】支持直接拖拽会议行至左侧主题进行归类，拖至「全部会议」即可移出主题；拖拽时自动展开主题区并提供清晰的落位高亮与确认提示。",
+  "notes": "【优化】现场录音的声纹推理改为在独立进程中运行。遇到相似声音时先沿用已有标签，重复识别到新声音后再分配编号，录音结束后统一校准。\n【优化】导入录音时统一显示「发言人待校准」，临时编号不计入人数。跳过校准时保留已确认的姓名和转写原文。\n【优化】优化实时转写的逐字显示和跟随滚动。新段落显示完成后即可点击时间戳回放，续写时保留已显示的时间戳。",
   "changelog": [
+    {
+      "version": "0.1.58",
+      "date": "2026-12-08",
+      "sections": [
+        {
+          "title": "优化",
+          "items": [
+            "现场录音的声纹推理改为在独立进程中运行。遇到相似声音时先沿用已有标签，重复识别到新声音后再分配编号，录音结束后统一校准。",
+            "导入录音时统一显示「发言人待校准」，临时编号不计入人数。跳过校准时保留已确认的姓名和转写原文。",
+            "优化实时转写的逐字显示和跟随滚动。新段落显示完成后即可点击时间戳回放，续写时保留已显示的时间戳。"
+          ]
+        }
+      ]
+    },
     {
       "version": "0.1.57",
       "date": "2026-12-07",
@@ -189,7 +203,7 @@
     }
   ],
   "downloadUrl": "../downloads/windows/latest/",
-  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.57",
-  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.57/MinuteFlow-Setup-0.1.57-Windows-x64.exe",
-  "sha256": "78a9941863a713b9cf9e503d5243fb27a8d5747487f2d5cc275a4392f6635550"
+  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.58",
+  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.58/MinuteFlow-Setup-0.1.58-Windows-x64.exe",
+  "sha256": "89fc2348f5ea3cf95d6a4239005c604c72cfcbc552eeec16483da9fba6e32520"
 }
