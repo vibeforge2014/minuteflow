@@ -1,14 +1,26 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.58",
+  "version": "0.1.59",
   "platform": "darwin",
   "architectures": [
     "arm64"
   ],
-  "publishedAt": "2026-12-08T09:11:27Z",
+  "publishedAt": "2026-12-09T06:29:27Z",
   "minimumSystemVersion": "14.2",
-  "notes": "【优化】现场录音的声纹推理改为在独立进程中运行。遇到相似声音时先沿用已有标签，重复识别到新声音后再分配编号，录音结束后统一校准。\n【优化】导入录音时统一显示「发言人待校准」，临时编号不计入人数。跳过校准时保留已确认的姓名和转写原文。\n【优化】优化实时转写的逐字显示和跟随滚动。新段落显示完成后即可点击时间戳回放，续写时保留已显示的时间戳。",
+  "notes": "【优化】转写段落的待校准提示改为发言人图标和三点动效，校准完成后自动显示发言人标签。完整提示可悬停查看，也支持读屏和系统「减少动态效果」设置。",
   "changelog": [
+    {
+      "version": "0.1.59",
+      "date": "2026-12-09",
+      "sections": [
+        {
+          "title": "优化",
+          "items": [
+            "转写段落的待校准提示改为发言人图标和三点动效，校准完成后自动显示发言人标签。完整提示可悬停查看，也支持读屏和系统「减少动态效果」设置。"
+          ]
+        }
+      ]
+    },
     {
       "version": "0.1.58",
       "date": "2026-12-08",
@@ -203,7 +215,7 @@
     }
   ],
   "downloadUrl": "../downloads/macos/latest/",
-  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.58",
-  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.58/MinuteFlow-0.1.58-macOS-arm64.dmg",
-  "sha256": "23407283f6e254368ea77116065db1e3998f8fb78760e864398a75e3f5850fd9"
+  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.59",
+  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.59/MinuteFlow-0.1.59-macOS-arm64.dmg",
+  "sha256": "8389eade58cb66cd3ae84603a8c8f2e9015530f016006d5498247fb5f2034add"
 }
