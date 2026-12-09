@@ -3093,7 +3093,8 @@ describe("导入任务的进度与可操作性文案", () => {
       }));
       expect(html).not.toContain(">未分离<");
       expect(html).toContain("正在识别发言人");
-      expect(html).toContain("发言人待校准");
+      expect(html).toContain('class="transcript-speaker-pending is-calibrating" role="img" aria-label="发言人待校准"');
+      expect(html).not.toContain(">发言人待校准<");
       expect(html).not.toContain("发言人1 · 待校准");
       expect(html).not.toContain("位发言人");
     } finally {

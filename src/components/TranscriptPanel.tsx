@@ -21,6 +21,7 @@ import {
   PencilSimple,
   Swap,
   Trash,
+  UserCircle,
   Users,
   WarningCircle,
   Waveform,
@@ -728,7 +729,7 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
   const diarizationInProgress = isImportDiarizationInProgress(importJob);
   const transcriptSubtitle = meeting.transcript.length
     ? `${meeting.transcript.length} 段内容${speakersUnassigned || hasPendingSpeakers
-      ? diarizationInProgress ? " · 正在识别发言人" : hasPendingSpeakers ? " · 发言人待校准" : " · 未分离发言人"
+      ? diarizationInProgress ? " · 正在识别发言人" : hasPendingSpeakers ? " · 待校准" : " · 未分离发言人"
       : speakers.length ? ` · ${speakers.length} 位发言人` : ""}`
     : "语音与录音时间轴自动同步";
 
@@ -1055,7 +1056,15 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
             >
             {!provisional && (!speakerUnassigned || hasTime) && <div className="transcript-item__meta">
               {pendingSpeaker ? (
-                <span className="speaker-name" title="识别完成后统一校准发言人">发言人待校准</span>
+                <span
+                  className={`transcript-speaker-pending${diarizationInProgress ? " is-calibrating" : ""}`}
+                  role="img"
+                  aria-label="发言人待校准"
+                  title="发言人待校准"
+                >
+                  <UserCircle size={14} aria-hidden="true" />
+                  <span className="transcript-speaker-pending__dots" aria-hidden="true"><i /><i /><i /></span>
+                </span>
               ) : speakerUnassigned ? null : (
                 <button className={`speaker-name speaker-name--${segmentSpeakerColor}`} onClick={() => openSpeakerEditor(segment.speakerId)}>
                 <span className="transcript-speaker-avatar" aria-hidden="true">{segment.speakerName.trim().charAt(0) || "人"}</span>
