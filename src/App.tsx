@@ -55,7 +55,7 @@ import { finishPermissionSetup, shouldOpenPermissionSetup, SYSTEM_AUDIO_PERMISSI
 import { applyAppearance } from "./lib/appearance";
 import { withViewTransition } from "./lib/motion";
 
-export function App() {
+export function App({ timelinePreview = false }: { timelinePreview?: boolean } = {}) {
   const forceMacPermissionPreview = import.meta.env.DEV
     && new URLSearchParams(window.location.search).get("permissionPreview") === "mac";
   // 精确订阅各字段：无 selector 的 useMeetingStore() 会让 store 任何字段变化都
@@ -116,6 +116,7 @@ export function App() {
   const retranscribeRequestRef = useRef(false);
   // 重新转写的应用内确认（替代原生 window.confirm，保持设计系统一致）。
   const retranscribeConfirm = useConfirmDialog();
+  const topicDeleteConfirm = useConfirmDialog();
 
   /** 打开某场导入生成的会议（Toast 动作与系统通知共用）：必要时先清掉过滤。 */
   const openImportedMeeting = useCallback((meetingId: string) => {
@@ -408,8 +409,8 @@ export function App() {
   const overlayActive = useCallback(() => Boolean(document.querySelector(
     ".modal-backdrop, .import-drawer, .speaker-popover, .export-menu, .more-menu, .review-hero__menu"
   )) || newMeetingOpen || settings.settingsOpen || trashOpen || onboardingOpen || permissionsOpen
-    || license.paywallOpen || importOpen || Boolean(liveDocument) || retranscribeConfirm.open,
-  [newMeetingOpen, settings.settingsOpen, trashOpen, onboardingOpen, permissionsOpen, license.paywallOpen, importOpen, liveDocument, retranscribeConfirm.open]);
+    || license.paywallOpen || importOpen || Boolean(liveDocument) || retranscribeConfirm.open || topicDeleteConfirm.open,
+  [newMeetingOpen, settings.settingsOpen, trashOpen, onboardingOpen, permissionsOpen, license.paywallOpen, importOpen, liveDocument, retranscribeConfirm.open, topicDeleteConfirm.open]);
 
   // 全局快捷键：⌘K/Ctrl+K 聚焦会议搜索、⌘N/Ctrl+N 快速开始录音；
   // Escape 依次收起导出/更多菜单与导入抽屉，弹层自身的 Escape 由各自组件处理。
@@ -562,11 +563,12 @@ export function App() {
   // 会让空状态引导在视觉上偏离居中。
   return (
     <div
-      className={`app-shell ${meeting ? "app-shell--document" : ""} ${splitWorkspace ? "app-shell--live" : rightPanelOpen && meeting ? "app-shell--right-open" : ""} ${splitWorkspace && libraryOpen ? "app-shell--library-open" : ""}`}
+      className={`app-shell ${timelinePreview ? "app-shell--timeline " : ""}${meeting ? "app-shell--document" : ""} ${splitWorkspace ? "app-shell--live" : rightPanelOpen && meeting ? "app-shell--right-open" : ""} ${splitWorkspace && libraryOpen ? "app-shell--library-open" : ""}`}
       {...fileDrop.rootProps}
     >
       {splitWorkspace && libraryOpen && <div className="live-library-scrim" aria-hidden="true" onClick={closeLibrary} />}
       <Sidebar
+        timelinePreview={timelinePreview}
         meetings={sidebarMeetings}
         allMeetings={meetings}
         topics={topics}
@@ -582,40 +584,24 @@ export function App() {
         }}
         onSelectTopic={(topicId) => selectTopic(topicId)}
         onCreateTopic={async (input) => {
-          try {
-            const created = await createTopic(input);
-            selectTopic(created.id);
-          } catch (err) {
-            notify(err instanceof Error ? err.message : "创建主题失败。");
-          }
+          const created = await createTopic(input);
+          void useMeetingStore.getState().setSearch("");
+          selectTopic(created.id);
         }}
-        onUpdateTopic={async (id, input) => {
-          try {
-            await updateTopic(id, input);
-          } catch (err) {
-            notify(err instanceof Error ? err.message : "更新主题失败。");
-          }
-        }}
+        onUpdateTopic={async (id, input) => { await updateTopic(id, input); }}
         onDeleteTopic={async (id) => {
-          try {
-            await deleteTopic(id);
-            notify("主题已删除，关联会议已保留在全部会议中。");
-          } catch (err) {
-            notify(err instanceof Error ? err.message : "删除主题失败。");
-          }
+          const topic = topics.find((item) => item.id === id);
+          if (!topic || !(await topicDeleteConfirm.confirm({
+            title: `删除「${topic.name}」？`,
+            body: "此主题下的会议将保留在「全部会议」中。",
+            confirmLabel: "删除主题",
+            destructive: true
+          }))) return false;
+          await deleteTopic(id);
+          return true;
         }}
-        onAssignMeetingTopic={async (meetingId, topicId) => {
-          const targetMeeting = meetings.find((item) => item.id === meetingId);
-          if (!targetMeeting) return;
-          if ((targetMeeting.topicId ?? null) === topicId) return;
-          try {
-            await assignMeetingTopic(meetingId, topicId);
-            const topicName = topicId ? topics.find((item) => item.id === topicId)?.name : null;
-            notify(topicName ? `已将「${targetMeeting.title}」移入主题「${topicName}」` : `已将「${targetMeeting.title}」移出主题`);
-          } catch (err) {
-            notify(err instanceof Error ? err.message : "更改主题失败。");
-          }
-        }}
+        onAssignMeetingTopic={assignMeetingTopic}
+        onNotify={notify}
         onQuickStart={handleQuickStart}
         onNew={fromLibrary(() => setNewMeetingOpen(true))}
         onImport={fromLibrary(handleImport)}
@@ -895,6 +881,7 @@ export function App() {
         onClose={() => setTrashOpen(false)}
         onRestored={initialize}
       />
+      <ConfirmDialog open={topicDeleteConfirm.open} request={topicDeleteConfirm.request} onSettle={topicDeleteConfirm.settle} />
       <ConfirmDialog open={retranscribeConfirm.open} request={retranscribeConfirm.request} onSettle={retranscribeConfirm.settle} />
       <OnboardingDialog
         open={onboardingOpen && !settings.settingsOpen}

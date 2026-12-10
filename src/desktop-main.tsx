@@ -8,16 +8,20 @@
  *
  * permission helper 小窗口同样加载本入口，通过 ?surface=permission-helper 只渲染拖拽引导。
  */
-import { StrictMode } from "react";
+import { lazy, StrictMode, Suspense } from "react";
 import { createRoot, type Root as ReactRoot } from "react-dom/client";
 import { api, isElectronRuntime } from "./lib/api";
 import { App } from "./App";
 import { PermissionDragHelper } from "./components/PermissionDragHelper";
 import "./styles/tokens.css";
 import "./styles/app.css";
+import "./styles/library-timeline.css";
 import { restoreAppearance } from "./lib/appearance";
 
 const params = new URLSearchParams(window.location.search);
+const ConceptGallery = import.meta.env.DEV
+  ? lazy(() => import("./components/LibraryConceptGallery").then((module) => ({ default: module.LibraryConceptGallery })))
+  : null;
 const previewPlatform = import.meta.env.DEV && !isElectronRuntime ? params.get("platform") : null;
 document.documentElement.dataset.platform =
   previewPlatform && ["darwin", "win32", "linux", "web"].includes(previewPlatform)
@@ -29,7 +33,10 @@ if (requestedSurface) document.documentElement.dataset.surface = requestedSurfac
 
 function Root() {
   if (requestedSurface === "permission-helper") return <PermissionDragHelper />;
-  return <App />;
+  if (ConceptGallery && !isElectronRuntime && params.get("library") === "compare") {
+    return <Suspense fallback={null}><ConceptGallery /></Suspense>;
+  }
+  return <App timelinePreview={import.meta.env.DEV && !isElectronRuntime && params.get("library") === "timeline"} />;
 }
 
 // Vite 热更新可能重新执行入口模块；复用既有 root，避免重复 createRoot 的 React 错误。
