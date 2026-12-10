@@ -1,14 +1,33 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.59",
+  "version": "0.1.60",
   "platform": "win32",
   "architectures": [
     "x64"
   ],
-  "publishedAt": "2026-12-09T06:32:27Z",
+  "publishedAt": "2026-12-10T12:38:10Z",
   "minimumSystemVersion": "10.0.19045",
-  "notes": "【优化】转写段落的待校准提示改为发言人图标和三点动效，校准完成后自动显示发言人标签。完整提示可悬停查看，也支持读屏和系统「减少动态效果」设置。",
+  "notes": "【新增】桌面会议库采用两行主题书架。点击主题标题旁的「目录」可搜索全部主题，目录与书架切换时会议列表保持原位。\n【新增】「新建主题」始终可见，新建后直接打开该主题。支持改名、换色、拖拽归类和批量移入已有会议。删除主题前会明确提示会议会被保留。\n【优化】会议列表的长标题可换行，当前会议显示已有纪要摘录，方便快速辨认。",
   "changelog": [
+    {
+      "version": "0.1.60",
+      "date": "2026-12-10",
+      "sections": [
+        {
+          "title": "新增",
+          "items": [
+            "桌面会议库采用两行主题书架。点击主题标题旁的「目录」可搜索全部主题，目录与书架切换时会议列表保持原位。",
+            "「新建主题」始终可见，新建后直接打开该主题。支持改名、换色、拖拽归类和批量移入已有会议。删除主题前会明确提示会议会被保留。"
+          ]
+        },
+        {
+          "title": "优化",
+          "items": [
+            "会议列表的长标题可换行，当前会议显示已有纪要摘录，方便快速辨认。"
+          ]
+        }
+      ]
+    },
     {
       "version": "0.1.59",
       "date": "2026-12-09",
@@ -199,23 +218,10 @@
           ]
         }
       ]
-    },
-    {
-      "version": "0.1.48",
-      "date": "2026-11-22",
-      "sections": [
-        {
-          "title": "优化",
-          "items": [
-            "导入会议在转写完成后即进入会后整理状态，发言人识别结果自动回填至参会人列表。",
-            "精简直播态布局，将 AI 问答收纳于右侧与底部入口，阅读转写更专注。"
-          ]
-        }
-      ]
     }
   ],
   "downloadUrl": "../downloads/windows/latest/",
-  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.59",
-  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.59/MinuteFlow-Setup-0.1.59-Windows-x64.exe",
-  "sha256": "26b76a39a644a453930f633e5e1a2199c625c486a953bb740b56f21efca224a4"
+  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.60",
+  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.60/MinuteFlow-Setup-0.1.60-Windows-x64.exe",
+  "sha256": "e26877fb98f0c2e529026cee96fa1bccc9bd7be563907f1eaafe698f94d54ae7"
 }
