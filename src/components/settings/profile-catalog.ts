@@ -14,7 +14,7 @@ export const LOCAL_WHISPER_RUNTIME_LABELS: Partial<Record<string, string>> = {
 };
 
 /** 新增的本机 ASR 家族（SenseVoice / Parakeet / Qwen3-ASR）：各自是独立引擎与单例本机服务。 */
-export const LOCAL_ASR_TRANSPORTS = ["sense-voice", "parakeet-tdt", "qwen3-asr"] as const;
+export const LOCAL_ASR_TRANSPORTS = ["sense-voice", "paraformer", "parakeet-tdt", "qwen3-asr"] as const;
 
 export const isLocalAsrTransport = (transport: string | undefined) =>
   !!transport && (LOCAL_ASR_TRANSPORTS as readonly string[]).includes(transport);
@@ -56,6 +56,7 @@ export const providerKeyForProfile = (profile: ModelProfile): string => {
   if (isLocalWhisperTransport(profile.transport)) return "whisper";
   if (profile.transport === "apple-speech") return "appleSpeech";
   if (profile.transport === "sense-voice") return "senseVoice";
+  if (profile.transport === "paraformer") return "funasr";
   if (profile.transport === "parakeet-tdt") return "parakeetTdt";
   if (profile.transport === "qwen3-asr") return "qwen3Asr";
   if (profile.transport === "sherpa-onnx") return "sherpa";
@@ -122,6 +123,7 @@ export const localProfileName = (profile: ModelProfile): string => {
   if (profile.transport === "sherpa-onnx") return "本地声纹识别";
   if (profile.transport === "local-summary") return "本机基础纪要";
   if (profile.transport === "sense-voice") return "SenseVoice 本地";
+  if (profile.transport === "paraformer") return "FunASR · Paraformer";
   if (profile.transport === "parakeet-tdt") return `Parakeet 本地 · ${parakeetVariantLabel(profile.model)}`;
   if (profile.transport === "qwen3-asr") return "Qwen3-ASR 本地";
   if (isLocalWhisperTransport(profile.transport)) {
@@ -276,6 +278,13 @@ export const providerPresets: Record<string, Partial<ModelProfile>> = {
     transport: "sense-voice",
     baseUrl: "",
     model: "sense-voice-2024-07-17-int8"
+  },
+  funasr: {
+    name: "FunASR",
+    kind: "stt",
+    transport: "paraformer",
+    baseUrl: "",
+    model: "paraformer-zh-2023-09-14-int8"
   },
   parakeetTdt: {
     name: "Parakeet",

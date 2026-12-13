@@ -304,10 +304,6 @@ button {
   transition: 130ms ease;
 }
 
-.meeting-row:hover {
-  background: var(--surface-raised);
-}
-
 .meeting-row.is-selected {
   background: var(--blue-soft);
 }
@@ -355,31 +351,36 @@ button {
   color: var(--accent-text);
 }
 
-/* 行容器：为悬浮星标提供定位上下文（星标浮在行右侧，不挤压标题排版）。 */
+/* 以整行作为悬浮区域，指针移到行内操作时保留背景和操作。 */
 .meeting-row-wrap {
   position: relative;
 }
 
-.meeting-row-fav {
+.meeting-row-fav,
+.meeting-row-delete {
   position: absolute;
-  right: 5px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 26px;
-  height: 26px;
+  bottom: 5px;
+  width: 22px;
+  height: 22px;
   display: grid;
   place-items: center;
+  padding: 0;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--r-sm);
   color: var(--ink-muted);
-  background: var(--surface-raised);
+  background: transparent;
   opacity: 0;
-  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+  pointer-events: none;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
 }
 
-.meeting-row-wrap:hover .meeting-row-fav,
-.meeting-row-fav:focus-visible {
+.meeting-row-fav { right: 5px; }
+.meeting-row-delete { right: 29px; }
+
+.meeting-row-wrap:is(:hover, :focus-within) > :is(.meeting-row-fav, .meeting-row-delete),
+.meeting-row-fav.is-favorited {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .meeting-row-fav:hover {
@@ -388,31 +389,7 @@ button {
 }
 
 .meeting-row-fav.is-favorited {
-  opacity: 1;
   color: var(--accent-text);
-}
-
-/* 行内删除：与星标同排悬浮出现，位于星标左侧，红色悬停以示危险（软删除可恢复）。 */
-.meeting-row-delete {
-  position: absolute;
-  right: 33px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 26px;
-  height: 26px;
-  display: grid;
-  place-items: center;
-  border: 0;
-  border-radius: 7px;
-  color: var(--ink-muted);
-  background: var(--surface-raised);
-  opacity: 0;
-  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
-}
-
-.meeting-row-wrap:hover .meeting-row-delete,
-.meeting-row-delete:focus-visible {
-  opacity: 1;
 }
 
 .meeting-row-delete:hover {
@@ -1885,7 +1862,7 @@ button {
 .new-meeting:active,
 .new-meeting-more:active,
 .readiness-item ~ .preparation-start:active,
-.meeting-row-wrap:active .meeting-row:not(.is-selected),
+.meeting-row:active:not(.is-selected),
 .import-subsection-heading button:active {
   transform: scale(0.97);
 }
@@ -7654,7 +7631,7 @@ html[data-surface="permission-helper"] #root {
   .model-switch:active:not(:disabled),
   .model-picker__trigger:active,
   .new-meeting:active,
-  .meeting-row-wrap:active .meeting-row:not(.is-selected) {
+  .meeting-row:active:not(.is-selected) {
     transform: none !important;
   }
 }
@@ -8083,7 +8060,6 @@ html[data-surface="permission-helper"] #root {
 .meeting-group h2 { margin-bottom: 7px; font-size: var(--text-state); font-weight: 650; letter-spacing: .04em; }
 .meeting-row-wrap { margin: 2px 0; }
 .meeting-row { position: relative; min-height: 61px; border: 1px solid transparent; border-radius: 9px; }
-.meeting-row:hover { background: var(--surface-hover); }
 .meeting-row.is-selected {
   border-color: color-mix(in srgb, var(--accent) 16%, var(--line-soft));
   background: var(--accent-soft);
@@ -8102,13 +8078,6 @@ html[data-surface="permission-helper"] #root {
 .meeting-row.is-selected .meeting-row__title { color: var(--ink); font-weight: 650; }
 .meeting-row__title { line-height: 1.45; }
 .meeting-row__meta { font-variant-numeric: tabular-nums; }
-.meeting-row-fav,
-.meeting-row-delete { top: 7px; transform: none; backdrop-filter: blur(8px); }
-.meeting-row-wrap:has(.meeting-row-fav.is-favorited) .meeting-row { padding-right: 36px; }
-.meeting-row-wrap:hover .meeting-row,
-.meeting-row-wrap:focus-within .meeting-row { padding-right: 62px; }
-.meeting-row-wrap:focus-within .meeting-row-fav,
-.meeting-row-wrap:focus-within .meeting-row-delete { opacity: 1; }
 .sidebar-actions { border-top-color: var(--line-soft); }
 .sidebar-actions button { border-radius: 8px; }
 .sidebar-actions button:hover { background: var(--surface-hover); }
@@ -9502,7 +9471,9 @@ select {
   border-radius: var(--r-md);
   background: transparent;
 }
-.meeting-row:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.meeting-row-wrap:is(:hover, :focus-within) > .meeting-row:not(.is-selected) {
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
 .meeting-row.is-selected {
   border: 0;
   background: var(--surface);
@@ -9513,10 +9484,6 @@ select {
 .meeting-row.is-selected .meeting-row__title { color: var(--ink); font-weight: 650; }
 .meeting-row__meta { margin-top: 3px; color: var(--ink-faint); font-size: 11.5px; }
 .meeting-row__meta strong { color: var(--green); font-weight: 600; }
-
-.meeting-row-fav,
-.meeting-row-delete { border-radius: var(--r-sm); }
-.meeting-row-fav.is-favorited { color: var(--accent); background: transparent; }
 
 .sidebar-actions {
   gap: 1px;

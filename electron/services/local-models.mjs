@@ -25,6 +25,7 @@ import path from "node:path";
 import ffmpegInstaller from "@ffmpeg-installer/ffmpeg";
 import { loadWhisperModule } from "@fugood/whisper.node";
 import { assertSafeHttpUrl } from "./model-profile-guard.mjs";
+import { SHERPA_ASR_TRANSPORTS } from "./import-profiles.mjs";
 
 /** 支持的单文件模型扩展名 → 格式与引擎（whisper.cpp 走 GGML/GGUF，Python 走 .pt）。 */
 const supportedExtensions = new Map([
@@ -457,7 +458,13 @@ async function describeAsrBundleDirectory(dirPath) {
   if (!names.has("tokens.txt") && !names.has("config.json")) return null;
   const onnxFiles = fileNames.filter((name) => name.toLowerCase().endsWith(".onnx"));
   const engine = (() => {
-    if (names.has("tokens.txt") && (names.has("model.int8.onnx") || names.has("model.onnx"))) return "sense-voice";
+    if (names.has("tokens.txt")) {
+      const namedParaformer = onnxFiles.some((name) => /^paraformer(?:\.int8)?\.onnx$/i.test(name));
+      const genericModel = names.has("model.int8.onnx") || names.has("model.onnx");
+      // 两种单模型导出都可能使用 model.int8.onnx，保留官方目录名或使用专名区分。
+      if (namedParaformer || (genericModel && /\bparaformer\b/i.test(path.basename(dirPath)))) return "paraformer";
+      if (genericModel) return "sense-voice";
+    }
     if (names.has("tokens.txt")
       && onnxFiles.some((name) => /^encoder\b/i.test(name))
       && onnxFiles.some((name) => /^decoder\b/i.test(name))
@@ -717,7 +724,7 @@ export async function resolveLocalModelProfile(profile, { roots, modelDirectory 
   const discovery = { models, runtimes: environment.runtimes };
   const matchingModel = discovery.models.find((model) => model.engine === profile.transport);
   const isPythonBased = ["whisper-python", "faster-whisper", "mlx-whisper", "qwen3-asr"].includes(profile.transport);
-  const isSherpaAsr = profile.transport === "sense-voice" || profile.transport === "parakeet-tdt";
+  const isSherpaAsr = SHERPA_ASR_TRANSPORTS.includes(profile.transport);
   const isQwen3Asr = profile.transport === "qwen3-asr";
   const options = {
     ...profile.options,
@@ -730,7 +737,9 @@ export async function resolveLocalModelProfile(profile, { roots, modelDirectory 
   };
   const resolvedProfile = { ...profile, options };
   const modelStat = options.modelPath ? await stat(options.modelPath).catch(() => null) : null;
-  const modelReady = Boolean(modelStat && (modelStat.isDirectory() || modelStat.size > 0));
+  const modelReady = profile.transport === "paraformer"
+    ? Boolean(modelStat?.isDirectory() && (await describeAsrBundleDirectory(options.modelPath))?.engine === "paraformer")
+    : Boolean(modelStat && (modelStat.isDirectory() || modelStat.size > 0));
   const runtimeReady = profile.transport === "whisper-cpp"
     ? Boolean(environment.runtimes.managedWhisper || options.executablePath)
     : isSherpaAsr

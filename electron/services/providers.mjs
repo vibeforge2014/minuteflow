@@ -23,8 +23,9 @@ import { writeFile, unlink } from "node:fs/promises";
 import { z } from "zod";
 import { initWhisper, loadWhisperModule } from "@fugood/whisper.node";
 import { buildBasicKeyPoints, isStandaloneSummaryText, simplifySummary } from "./chinese.mjs";
-import { testAppleSpeech, appleSpeechFixturePath } from "./apple-speech.mjs";
+import { testAppleSpeech, speechFixturePath } from "./apple-speech.mjs";
 import { decodeWithSherpaAsr } from "./asr-runtime.mjs";
+import { SHERPA_ASR_TRANSPORTS } from "./import-profiles.mjs";
 import { buildTranscriptionPrompt } from "./transcription-prompt.mjs";
 import { parsePcmWav } from "./audio-quality.mjs";
 
@@ -2377,7 +2378,7 @@ export async function testModelProfile(profile, apiKey) {
   if (profile.transport === "apple-speech") {
     // 真实识别测试：转录随包中文样例（对齐「连接测试必须跑真实请求」的约定），
     // 首次测试会触发系统「语音识别」授权弹窗（归属 MinuteFlow）。
-    const fixturePath = appleSpeechFixturePath();
+    const fixturePath = speechFixturePath();
     if (!fixturePath) throw new Error("Apple 语音识别测试样例缺失，请重新安装应用。");
     const result = await testAppleSpeech(fixturePath, "zh-CN", {
       allowServer: profile.options?.allowServer === true
@@ -2389,12 +2390,13 @@ export async function testModelProfile(profile, apiKey) {
       message: `Apple 语音识别已就绪（${result.onDeviceUsed ? "本机识别" : "在线识别"}，样例输出「${preview}…」）。`
     };
   }
-  if (profile.transport === "sense-voice" || profile.transport === "parakeet-tdt") {
+  if (SHERPA_ASR_TRANSPORTS.includes(profile.transport)) {
     // 真实识别测试：用内置中文样例跑一次完整解码（与 apple-speech 的「测试识别」
     // 同一约定——连接测试必须跑真实请求），同时验证 bundle 文件齐全与 worker 可用。
-    const label = profile.transport === "sense-voice" ? "SenseVoice" : "Parakeet";
+    const label = profile.transport === "paraformer" ? "FunASR · Paraformer"
+      : profile.transport === "sense-voice" ? "SenseVoice" : "Parakeet";
     if (!profile.options?.modelPath) throw new Error("本地模型尚未就绪，请先在转录设置中下载模型。");
-    const fixturePath = appleSpeechFixturePath();
+    const fixturePath = speechFixturePath();
     if (!fixturePath) throw new Error("识别测试样例缺失，请重新安装应用。");
     const result = await decodeWithSherpaAsr(profile, fixturePath, {
       language: profile.transport === "sense-voice" ? "zh" : "",

@@ -35,6 +35,12 @@ export const LOCAL_ASR_FAMILY_CONFIG: Record<string, {
     groups: ["sense-voice"],
     recommendedId: "sense-voice-2024-07-17-int8"
   },
+  paraformer: {
+    heading: "FunASR",
+    blurb: "Paraformer 在本机 CPU 上识别中文和中英混合音频。",
+    groups: ["paraformer"],
+    recommendedId: "paraformer-zh-2023-09-14-int8"
+  },
   "parakeet-tdt": {
     heading: "Parakeet",
     blurb: "NVIDIA NeMo 的离线识别，英文长会议吞吐极高；v3 覆盖 25 种欧洲语言。识别完全在本机进行。",

@@ -1,5 +1,5 @@
 /**
- * 本机 sherpa ASR（SenseVoice / Parakeet TDT）的主进程门面：
+ * 本机 sherpa ASR 的主进程门面：
  * - decodeWithSherpaAsr：把一个 16kHz 单声道 WAV 交给常驻 utilityProcess
  *   （asr-worker.mjs）解码，主进程事件循环不被同步原生推理阻塞；
  * - resolveAsrModelPaths：从 bundle 目录挑出引擎需要的具体文件（缺失给可读错误）；
@@ -11,6 +11,8 @@
 import { createRequire } from "node:module";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { SHERPA_ASR_TRANSPORTS } from "./import-profiles.mjs";
 
 const require = createRequire(import.meta.url);
 
@@ -25,39 +27,32 @@ export function mapSenseVoiceLanguage(language) {
 }
 
 let worker = null;
-let workerGeneration = 0;
 const pending = new Map();
 
 /** 拉起常驻 worker；已存活则复用。 */
 function ensureWorker() {
-  if (worker && !worker.child.killed) return worker;
-  const generation = workerGeneration + 1;
-  workerGeneration = generation;
+  if (worker) return worker;
   const child = require("electron").utilityProcess.fork(
-    new URL("./asr-worker.mjs", import.meta.url).pathname,
+    fileURLToPath(new URL("./asr-worker.mjs", import.meta.url)),
     [],
     { serviceName: "minuteflow-asr", stdio: "ignore" }
   );
-  worker = { child, generation };
-  child.on("message", (event) => {
-    const { id } = event.data ?? {};
+  worker = child;
+  child.on("message", (message) => {
+    if (worker !== child) return;
+    const { id } = message ?? {};
     const entry = id ? pending.get(id) : null;
     if (!entry) return;
     pending.delete(id);
     clearTimeout(entry.timer);
-    if (event.data.ok) entry.resolve(event.data);
-    else entry.reject(new Error(event.data.error || "本机识别失败。"));
+    if (message.ok) entry.resolve(message);
+    else entry.reject(new Error(message.error || "本机识别失败。"));
   });
   child.on("exit", () => {
     // 崩溃/被杀：所有在途请求按失败落定；下一次调用重新 fork。
-    if (worker?.generation !== generation) return;
-    const outstanding = [...pending.values()];
-    pending.clear();
+    if (worker !== child) return;
     worker = null;
-    outstanding.forEach((entry) => {
-      clearTimeout(entry.timer);
-      entry.reject(new Error("本机识别进程已退出，请重试。"));
-    });
+    rejectPending(new Error("本机识别进程已退出，请重试。"));
   });
   return worker;
 }
@@ -67,27 +62,38 @@ function decodeWithTimeout(payload) {
   return new Promise((resolve, reject) => {
     const running = ensureWorker();
     const id = `asr-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const timer = setTimeout(() => {
-      pending.delete(id);
-      killWorker();
-      reject(new Error("本机识别超时，请重试。"));
-    }, DECODE_TIMEOUT_MS);
+    const timer = setTimeout(() => stopWorker(new Error("本机识别超时，请重试。")), DECODE_TIMEOUT_MS);
     pending.set(id, { resolve, reject, timer });
-    running.child.postMessage({ id, ...payload });
+    try {
+      running.postMessage({ id, ...payload });
+    } catch (error) {
+      pending.delete(id);
+      clearTimeout(timer);
+      reject(error);
+    }
   });
 }
 
-function killWorker() {
-  if (!worker) return;
+function rejectPending(error) {
+  for (const entry of pending.values()) {
+    clearTimeout(entry.timer);
+    entry.reject(error);
+  }
+  pending.clear();
+}
+
+function stopWorker(error) {
+  const child = worker;
+  worker = null;
+  rejectPending(error);
   try {
-    worker.child.kill();
+    child?.kill();
   } catch {
     // 已退出的 worker 忽略。
   }
-  worker = null;
 }
 
-/** SenseVoice / Parakeet bundle 目录 → 引擎需要的具体文件路径（缺失抛可读错误）。 */
+/** 本机 ASR bundle 目录 → 引擎需要的具体文件路径（缺失抛可读错误）。 */
 export async function resolveAsrModelPaths(engine, modelDirectory) {
   if (!modelDirectory) throw new Error("尚未选择本地模型，请在转录设置中下载或选择模型。");
   let entries;
@@ -106,9 +112,10 @@ export async function resolveAsrModelPaths(engine, modelDirectory) {
     if (leftInt8 !== rightInt8) return leftInt8 ? 1 : -1;
     return left.localeCompare(right);
   })[0];
-  if (engine === "sense-voice") {
-    const model = pick(/^model(?:\.int8)?\.onnx$/i);
-    if (!model) throw new Error("本地模型目录缺少 model.int8.onnx，请重新下载模型。");
+  if (engine === "sense-voice" || engine === "paraformer") {
+    const namedModel = engine === "paraformer" ? pick(/^paraformer(?:\.int8)?\.onnx$/i) : undefined;
+    const model = namedModel ?? pick(/^model(?:\.int8)?\.onnx$/i);
+    if (!model) throw new Error("本地模型目录缺少 ONNX 模型，请重新下载模型。");
     return { tokens: path.join(modelDirectory, tokens), model: path.join(modelDirectory, model) };
   }
   if (engine === "parakeet-tdt") {
@@ -134,7 +141,7 @@ export async function resolveAsrModelPaths(engine, modelDirectory) {
  */
 export async function decodeWithSherpaAsr(profile, wavPath, { language = "", useItn = true, numThreads = 2 } = {}) {
   const engine = profile?.transport;
-  if (engine !== "sense-voice" && engine !== "parakeet-tdt") {
+  if (!SHERPA_ASR_TRANSPORTS.includes(engine)) {
     throw new Error(`引擎 ${engine} 不使用本机 sherpa 运行时。`);
   }
   const paths = await resolveAsrModelPaths(engine, profile?.options?.modelPath);
@@ -151,11 +158,5 @@ export async function decodeWithSherpaAsr(profile, wavPath, { language = "", use
 
 /** 应用退出前回收 worker（before-quit 调用；在途请求按失败落定）。 */
 export function shutdownLocalAsr() {
-  const outstanding = [...pending.values()];
-  pending.clear();
-  killWorker();
-  outstanding.forEach((entry) => {
-    clearTimeout(entry.timer);
-    entry.reject(new Error("应用正在退出，本机识别已取消。"));
-  });
+  stopWorker(new Error("应用正在退出，本机识别已取消。"));
 }

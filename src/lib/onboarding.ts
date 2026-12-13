@@ -13,7 +13,7 @@ export const LOCAL_WHISPER_TRANSPORTS = new Set([
 export function isOnboardingTranscriptionReady(profile: ModelProfile) {
   if (profile.enabled === false || profile.kind !== "stt") return false;
   if (profile.transport === "apple-speech") return true;
-  if (LOCAL_WHISPER_TRANSPORTS.has(profile.transport) || ["sense-voice", "parakeet-tdt", "qwen3-asr"].includes(profile.transport)) {
+  if (LOCAL_WHISPER_TRANSPORTS.has(profile.transport) || ["sense-voice", "paraformer", "parakeet-tdt", "qwen3-asr"].includes(profile.transport)) {
     return Boolean(profile.options.modelPath?.trim());
   }
   return Boolean(profile.baseUrl.trim() && profile.model.trim());

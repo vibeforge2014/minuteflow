@@ -1848,6 +1848,7 @@ describe("model provider compatibility", () => {
       "ggml-small.en",
       "ggml-medium.en",
       "sense-voice-2024-07-17-int8",
+      "paraformer-zh-2023-09-14-int8",
       "parakeet-tdt-v2-en-int8",
       "parakeet-tdt-v3-euro-int8",
       "qwen3-asr-0.6b",
@@ -1855,7 +1856,7 @@ describe("model provider compatibility", () => {
       "diarization-eres2netv2-zh"
     ]);
     // Whisper 项全部走 whisper-cpp 且单文件；ASR bundle 按族分组。
-    expect(catalog.filter((model) => model.group !== "diarization" && !["sense-voice", "parakeet-tdt", "qwen3-asr"].includes(model.engine))
+    expect(catalog.filter((model) => model.group !== "diarization" && !model.files?.length)
       .every((model) => model.engine === "whisper-cpp" && model.installed === false)).toBe(true);
     // 摘要算法必须是 sha256（体积与 HuggingFace 官方仓库逐一核对）。
     expect(catalog.every((model) => model.digestAlgorithm === "sha256")).toBe(true);

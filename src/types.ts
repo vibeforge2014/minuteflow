@@ -268,8 +268,8 @@ export interface ModelProfile {
   name: string;
   /** 用途：llm=纪要总结，stt=语音转录，diarization=说话人分离。 */
   kind: "llm" | "stt" | "diarization";
-  /** 调用通道：OpenAI 兼容 chat/audio、Ollama、离线基础纪要、whisper.cpp、Python Whisper、faster-whisper、MLX、SenseVoice、Parakeet、Qwen3-ASR、sherpa-onnx、Apple Speech（macOS 内置）。 */
-  transport: "openai-chat" | "openai-audio" | "ollama" | "local-summary" | "whisper-cpp" | "whisper-python" | "faster-whisper" | "mlx-whisper" | "sense-voice" | "parakeet-tdt" | "qwen3-asr" | "sherpa-onnx" | "apple-speech";
+  /** 调用通道：OpenAI 兼容 chat/audio、Ollama、离线基础纪要、whisper.cpp、Python Whisper、faster-whisper、MLX、SenseVoice、Paraformer、Parakeet、Qwen3-ASR、sherpa-onnx、Apple Speech（macOS 内置）。 */
+  transport: "openai-chat" | "openai-audio" | "ollama" | "local-summary" | "whisper-cpp" | "whisper-python" | "faster-whisper" | "mlx-whisper" | "sense-voice" | "paraformer" | "parakeet-tdt" | "qwen3-asr" | "sherpa-onnx" | "apple-speech";
   /** 服务基础地址。 */
   baseUrl: string;
   /** 模型名/本地模型文件名。 */
@@ -617,7 +617,7 @@ export interface LocalModelFile {
   path: string;
   name: string;
   format: string;
-  engine: "whisper-cpp" | "whisper-python" | "faster-whisper" | "mlx-whisper" | "sense-voice" | "parakeet-tdt" | "qwen3-asr";
+  engine: "whisper-cpp" | "whisper-python" | "faster-whisper" | "mlx-whisper" | "sense-voice" | "paraformer" | "parakeet-tdt" | "qwen3-asr";
   sizeBytes: number;
 }
 
@@ -664,10 +664,10 @@ export interface DownloadableModel {
   id: string;
   name: string;
   description: string;
-  engine: "whisper-cpp" | "whisper-python" | "faster-whisper" | "mlx-whisper" | "sense-voice" | "parakeet-tdt" | "qwen3-asr" | "diarization";
+  engine: "whisper-cpp" | "whisper-python" | "faster-whisper" | "mlx-whisper" | "sense-voice" | "paraformer" | "parakeet-tdt" | "qwen3-asr" | "diarization";
   format: string;
   /** 展示分组：多语言推荐 / 轻量量化 / 英文专用 / SenseVoice / Parakeet / Qwen3-ASR / 说话人分离。 */
-  group: "multilingual" | "quantized" | "english" | "sense-voice" | "parakeet" | "qwen3" | "diarization";
+  group: "multilingual" | "quantized" | "english" | "sense-voice" | "paraformer" | "parakeet" | "qwen3" | "diarization";
   /** 模型覆盖的语言（UI 展示）。 */
   languages?: string;
   sizeBytes: number;

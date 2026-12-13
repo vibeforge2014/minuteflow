@@ -9,7 +9,7 @@
 const WHISPER_RUNTIMES = ["whisper-cpp", "whisper-python", "faster-whisper", "mlx-whisper"];
 
 /** 本机 sherpa ASR（SenseVoice / Parakeet TDT）：常驻 worker 执行，同样需要解析 bundle。 */
-const SHERPA_ASR_TRANSPORTS = ["sense-voice", "parakeet-tdt"];
+export const SHERPA_ASR_TRANSPORTS = ["sense-voice", "paraformer", "parakeet-tdt"];
 
 /**
  * 通用档案解析：任务显式选择 > 默认档 > 第一条可用档案。

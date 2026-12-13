@@ -27,6 +27,33 @@
     ]
   },
   {
+    "id": "paraformer-zh-2023-09-14-int8",
+    "name": "Paraformer（中文 / 英文 · int8）",
+    "description": "FunASR 的 Paraformer 离线模型，适用于中文及中英混合会议，在本机 CPU 上运行。",
+    "engine": "paraformer",
+    "format": "ONNX",
+    "group": "paraformer",
+    "languages": "中文 · 英文",
+    "sizeBytes": 243446974,
+    "repo": "csukuangfj/sherpa-onnx-paraformer-zh-2023-09-14",
+    "digestAlgorithm": "sha256",
+    "license": "Apache-2.0",
+    "files": [
+      {
+        "remoteFileName": "model.int8.onnx",
+        "fileName": "paraformer.int8.onnx",
+        "sizeBytes": 243371218,
+        "digest": "f36a0433bcf096bd6d6f11b80a3ac8bed110bdca632fe0d731df8d1a84475945"
+      },
+      {
+        "remoteFileName": "tokens.txt",
+        "fileName": "tokens.txt",
+        "sizeBytes": 75756,
+        "digest": "59aba8873a2ed1e122c25fee421e25f283b63290efbde85c1f01a853d83cb6e6"
+      }
+    ]
+  },
+  {
     "id": "parakeet-tdt-v2-en-int8",
     "name": "Parakeet TDT v2（英文 · int8）",
     "description": "NVIDIA NeMo 的英文离线识别，长音频吞吐极高（RTF 极低），英文会议的速度优选；约 640MB。",

@@ -24,16 +24,18 @@ import {
   resolveLocalModelProfile
 } from "../electron/services/local-models.mjs";
 import { importTranscriptionRoute } from "../electron/services/import-profiles.mjs";
+import { resolveAsrModelPaths } from "../electron/services/asr-runtime.mjs";
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
 describe("本地 ASR bundle 目录", () => {
-  it("SenseVoice / Parakeet / Qwen3-ASR 的 bundle 在 shared/local-asr-models.json 中逐文件带 sha256", async () => {
+  it("本地 ASR bundle 逐文件带 sha256", async () => {
     const catalog = await listDownloadableModels("/nonexistent/asr-catalog");
     const engines = catalog.map((model) => model.engine);
     expect(engines).toContain("sense-voice");
+    expect(engines).toContain("paraformer");
     expect(engines).toContain("parakeet-tdt");
     expect(engines).toContain("qwen3-asr");
     for (const model of catalog.filter((item) => item.files?.length)) {
@@ -108,10 +110,40 @@ describe("本地 ASR bundle 目录", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it("导入路由把 SenseVoice / Parakeet 钉在 sherpa 路径", () => {
+  it("导入路由把 SenseVoice / Paraformer / Parakeet 钉在 sherpa 路径", () => {
     expect(importTranscriptionRoute("sense-voice")).toBe("sherpa");
+    expect(importTranscriptionRoute("paraformer")).toBe("sherpa");
     expect(importTranscriptionRoute("parakeet-tdt")).toBe("sherpa");
     expect(importTranscriptionRoute("qwen3-asr")).toBe("qwen3-asr");
+  });
+
+  it("扫描 FunASR 托管包和官方目录，缺少词表时提示模型无效", { timeout: 30_000 }, async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "minuteflow-paraformer-"));
+    try {
+      const whisperDirectory = path.join(root, "whisper");
+      const managed = path.join(localAsrModelDirectory(whisperDirectory), "paraformer-zh-2023-09-14-int8");
+      const official = path.join(root, "sherpa-onnx-paraformer-zh-2023-09-14");
+      for (const [directory, file] of [[managed, "paraformer.int8.onnx"], [official, "model.int8.onnx"]]) {
+        await mkdir(directory, { recursive: true });
+        await writeFile(path.join(directory, file), "model");
+        await writeFile(path.join(directory, "tokens.txt"), "tokens");
+        await expect(resolveAsrModelPaths("paraformer", directory)).resolves.toEqual({
+          model: path.join(directory, file),
+          tokens: path.join(directory, "tokens.txt")
+        });
+      }
+      const discovery = await discoverLocalModels({ roots: [root], modelDirectory: whisperDirectory });
+      expect(discovery.models.filter((model) => model.engine === "paraformer").map((model) => model.path))
+        .toEqual(expect.arrayContaining([managed, official]));
+      await rm(path.join(managed, "tokens.txt"));
+      const result = await resolveLocalModelProfile({
+        transport: "paraformer",
+        options: { modelPath: managed }
+      }, { roots: [root], modelDirectory: whisperDirectory });
+      expect(result.readiness.status).toBe("invalid_model");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("SenseVoice 档案在 bundle 就位后即视为就绪", { timeout: 30_000 }, async () => {

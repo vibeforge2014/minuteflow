@@ -233,7 +233,7 @@
   transition: scale 180ms var(--ease-emphasized), background-color 170ms ease, box-shadow 170ms ease;
 }
 
-.sidebar--timeline .meeting-row-wrap .meeting-row:hover {
+.sidebar--timeline .meeting-row-wrap:is(:hover, :focus-within) > .meeting-row:not(.is-selected) {
   background: var(--surface);
   box-shadow: inset 0 0 0 1px var(--border-strong);
 }
@@ -300,16 +300,11 @@
   width: 22px;
   height: 22px;
   background: var(--surface);
-  backdrop-filter: none;
-  pointer-events: none;
 }
 
 .sidebar--timeline .meeting-row-delete { right: 27px; }
 .sidebar--timeline .meeting-row-fav { right: 4px; }
 .sidebar--timeline .meeting-row-fav.is-favorited { background: var(--surface); }
-
-.sidebar--timeline .meeting-row-wrap:is(:hover, :focus-within) :is(.meeting-row-delete, .meeting-row-fav),
-.sidebar--timeline .meeting-row-fav.is-favorited { pointer-events: auto; }
 
 .sidebar--timeline .meeting-row-wrap:has(.meeting-row-fav.is-favorited) .meeting-row__meta { padding-right: 20px; }
 

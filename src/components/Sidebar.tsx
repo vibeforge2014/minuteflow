@@ -130,6 +130,9 @@ export function Sidebar({
     const overview = !searching && isSelected
       ? meeting.summary.overview?.trim() || meeting.summary.keyPoints.find((point) => point.trim())
       : undefined;
+    const excerpt = overview && (
+      <span className={timelinePreview ? "library-timeline-overview" : "meeting-row__overview"}>{overview}</span>
+    );
     return (
       <div
         key={meeting.id}
@@ -161,12 +164,13 @@ export function Sidebar({
                 part.match ? <mark key={`sn-${index}`}>{part.text}</mark> : <span key={`sn-${index}`}>{part.text}</span>)}
             </span>
           )}
+          {!timelinePreview && excerpt}
           <span className="meeting-row__meta">
             {timelinePreview ? (
               <TimelineMeetingMeta meeting={meeting} showDate={showDate || searching} />
             ) : (
               <>
-                {formatDate(meeting.scheduledAt)}
+                <time dateTime={meeting.scheduledAt}>{formatDate(meeting.scheduledAt)}</time>
                 {meeting.status === "recording" ? <strong>进行中</strong> : (
                   <span>{formatDuration(meeting.durationSeconds)}</span>
                 )}
@@ -179,7 +183,7 @@ export function Sidebar({
               </span>
             )}
           </span>
-          {overview && <span className={timelinePreview ? "library-timeline-overview" : "meeting-row__overview"}>{overview}</span>}
+          {timelinePreview && excerpt}
         </button>
         <button
           className="meeting-row-delete"

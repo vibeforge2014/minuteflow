@@ -9,6 +9,7 @@ export const MODEL_GROUP_LABELS: Partial<Record<DownloadableModel["group"], stri
   quantized: "轻量量化",
   english: "英文专用",
   "sense-voice": "SenseVoice · 中英日韩粤",
+  paraformer: "FunASR · Paraformer",
   parakeet: "Parakeet · 英文/欧洲语言",
   qwen3: "Qwen3-ASR · 实验性（需 GPU）"
 };

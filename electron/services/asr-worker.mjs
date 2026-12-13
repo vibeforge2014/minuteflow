@@ -1,5 +1,5 @@
 /**
- * 本机 sherpa ASR（SenseVoice / Parakeet TDT）的 utilityProcess 入口
+ * 本机 sherpa ASR 的 utilityProcess 入口
  * （由 asr-runtime.mjs 常驻 fork）。
  *
  * OfflineRecognizer 的创建与解码都是同步原生调用：放在主进程会卡住事件循环
@@ -38,10 +38,10 @@ function getSherpaOnnx() {
 const recognizers = new Map();
 
 function recognizerKey(request) {
-  return JSON.stringify([request.engine, request.paths, request.language ?? "", request.useItn !== false]);
+  return JSON.stringify([request.engine, request.paths, request.language ?? "", request.useItn !== false, request.numThreads ?? 2]);
 }
 
-/** 按引擎构造 OfflineModelConfig：SenseVoice 单模型 / NeMo TDT 三件套。 */
+/** 按引擎构造 sherpa 的 OfflineModelConfig。 */
 function buildModelConfig(request) {
   const { paths } = request;
   const base = {
@@ -60,6 +60,9 @@ function buildModelConfig(request) {
         useInverseTextNormalization: request.useItn === false ? 0 : 1
       }
     };
+  }
+  if (request.engine === "paraformer") {
+    return { ...base, paraformer: { model: paths.model } };
   }
   return {
     ...base,

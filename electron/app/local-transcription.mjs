@@ -15,6 +15,7 @@ import {
   transcribeWithQwen3Asr
 } from "../services/providers.mjs";
 import { decodeWithSherpaAsr, mapSenseVoiceLanguage } from "../services/asr-runtime.mjs";
+import { SHERPA_ASR_TRANSPORTS } from "../services/import-profiles.mjs";
 import { resolveLocalModelProfile } from "../services/local-models.mjs";
 
 export function modelPathIdentity(file) {
@@ -50,6 +51,7 @@ export function transcribeLocally(profile, audio, fileName, language, glossary, 
     case "qwen3-asr":
       return transcribeWithQwen3Asr(profile, audio, fileName, language, glossary, undefined, previousText);
     case "sense-voice":
+    case "paraformer":
     case "parakeet-tdt":
       // sherpa 系引擎没有 prompt 通道，前文上下文只能靠切块与语言参数间接维持。
       return transcribeWithSherpaAsr(profile, audio, language);
@@ -59,7 +61,7 @@ export function transcribeLocally(profile, audio, fileName, language, glossary, 
 }
 
 /**
- * SenseVoice / Parakeet 的直播块解码：8 秒块已是 16k 单声道 WAV（录音器归一化），
+ * sherpa ASR 的直播块解码：8 秒块已是 16k 单声道 WAV（录音器归一化），
  * 落临时文件后交给常驻 sherpa worker；无字级时间戳按整块出段（与导入路径一致）。
  */
 export async function transcribeWithSherpaAsr(profile, audio, language) {
@@ -79,7 +81,7 @@ export async function transcribeWithSherpaAsr(profile, audio, language) {
 /** 视为"在本机运行"的转录 transport 集合；命中时需先过 resolveLocalTranscriptionProfile 就绪检查。 */
 export const LOCAL_TRANSCRIPTION_TRANSPORTS = [
   "whisper-cpp", "whisper-python", "faster-whisper", "mlx-whisper",
-  "sense-voice", "parakeet-tdt", "qwen3-asr"
+  ...SHERPA_ASR_TRANSPORTS, "qwen3-asr"
 ];
 
 /**

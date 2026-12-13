@@ -165,9 +165,8 @@ function runHelper(helperPath, args, timeoutMs, signal) {
   });
 }
 
-/** 随包中文测试样例（设置页「测试连接」用它跑一次真实识别）。 */
-export function appleSpeechFixturePath() {
-  if (process.platform !== "darwin") return null;
+/** 随包中文测试样例，用于本地转录引擎的实际识别测试。 */
+export function speechFixturePath() {
   const name = "apple-speech-test-zh.wav";
   const packaged = path.join(process.resourcesPath ?? "", "fixtures", name);
   if (existsSync(packaged)) return packaged;

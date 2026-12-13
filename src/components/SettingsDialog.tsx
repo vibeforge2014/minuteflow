@@ -936,14 +936,14 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
 
   /** 「添加服务」选择：无模型可选的本机服务（Apple / 本机纪要）点选即落库；
    *  其余进入草稿，由模型选择或底部保存完成配置。 */
-  const addService = async (key: "whisper" | "appleSpeech" | "senseVoice" | "parakeetTdt" | "qwen3Asr" | "openaiWhisper" | "sherpa" | "localSummary" | "ollama" | "openai") => {
+  const addService = async (key: "whisper" | "appleSpeech" | "senseVoice" | "funasr" | "parakeetTdt" | "qwen3Asr" | "openaiWhisper" | "sherpa" | "localSummary" | "ollama" | "openai") => {
     if (busy) return;
     setModelView("edit");
     setDraftPresetKey(key);
     const preset = providerPresets[key];
     // 本机服务天然只有一份：已有配置时直接打开，不产生同名副本。
     // 在线服务相反——「添加在线服务」就是要新建一份，不复用已有档案。
-    const singleton = key === "whisper" || key === "appleSpeech" || key === "senseVoice" || key === "parakeetTdt" || key === "qwen3Asr" || key === "sherpa" || key === "localSummary" || key === "ollama";
+    const singleton = key === "whisper" || key === "appleSpeech" || key === "senseVoice" || key === "funasr" || key === "parakeetTdt" || key === "qwen3Asr" || key === "sherpa" || key === "localSummary" || key === "ollama";
     const reusable = singleton
       ? profiles
         .filter((profile) => profile.kind === preset.kind && (
@@ -1160,7 +1160,7 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
   const serviceItems = (items: ModelProfile[]): SettingsServiceItem[] => items.map((profile) => ({
     profile,
     draft: Boolean(pendingDrafts[settingsDraftKey(profile, "")]),
-    subtitle: profileIssue(profile) ?? (isLocalWhisperTransport(profile.transport) ? `${whisperModelLabel(profile.model)} · 离线识别` : profile.transport === "apple-speech" ? "macOS 内置" : profile.transport === "sense-voice" ? "中英日韩粤 · 离线识别" : profile.transport === "parakeet-tdt" ? `${parakeetVariantLabel(profile.model)} · 离线识别` : profile.transport === "qwen3-asr" ? "实验性 · 需 GPU" : profile.transport === "local-summary" ? "已停用" : profile.model),
+    subtitle: profileIssue(profile) ?? (isLocalWhisperTransport(profile.transport) ? `${whisperModelLabel(profile.model)} · 离线识别` : profile.transport === "apple-speech" ? "macOS 内置" : profile.transport === "sense-voice" ? "中英日韩粤 · 离线识别" : profile.transport === "paraformer" ? "Paraformer · 中英离线识别" : profile.transport === "parakeet-tdt" ? `${parakeetVariantLabel(profile.model)} · 离线识别` : profile.transport === "qwen3-asr" ? "实验性 · 需 GPU" : profile.transport === "local-summary" ? "已停用" : profile.model),
     issue: Boolean(profileIssue(profile))
   }));
   const serviceGroups = tab === "llm" ? [
@@ -1177,6 +1177,7 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
   ] : [
     { key: "whisper", name: "本地 Whisper", description: "离线识别 · 需下载模型", local: true },
     { key: "senseVoice", name: "SenseVoice", description: "中英日韩粤 · 需下载模型", local: true },
+    { key: "funasr", name: "FunASR", description: "Paraformer · 中英混合离线转录", local: true },
     { key: "parakeetTdt", name: "Parakeet", description: "英文/欧洲语言 · 需下载模型", local: true },
     { key: "qwen3Asr", name: "Qwen3-ASR", description: "实验性 · 需 GPU · 需下载模型", local: true },
     ...(api.system.platform === "darwin" ? [{ key: "appleSpeech", name: "Apple 语音识别", description: "macOS 内置 · 无需下载模型", local: true }] : []),
