@@ -527,6 +527,10 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
   const handleMeetingChange = (next: Meeting) => {
     updateMeeting(next.id, () => next);
   };
+  // 异步结果的增量合并入口：基于 store 里的最新会议计算，不覆盖请求期间的其它编辑。
+  const handleMeetingPatch = useCallback((id: string, updater: (current: Meeting) => Meeting) => {
+    void updateMeeting(id, updater);
+  }, [updateMeeting]);
 
   // 侧栏行内星标：切换收藏（收藏项固定在会议库顶部）。
   const handleToggleFavorite = useCallback((id: string) => {
@@ -559,6 +563,8 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
     );
   }
 
+  const toastAtBottom = Boolean(toast && (toast.action || toast.secondaryAction));
+
   // 无会议时逐字稿侧栏不可能渲染，也不预留它的栅格列——否则右侧留出的空白列
   // 会让空状态引导在视觉上偏离居中。
   return (
@@ -580,7 +586,13 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
           // 空间连续：在列表里往下选，新会议从下方推入；往上选则从上方推入。
           const from = sidebarMeetings.findIndex((item) => item.id === selectedId);
           const to = sidebarMeetings.findIndex((item) => item.id === id);
-          withViewTransition(() => selectMeeting(id), ["meeting", to > from ? "forward" : "backward"]);
+          // 共享元素：被点中的会议标题从列表里「飞」到文档标题位，交代新内容的来处。
+          const sourceTitle = document.querySelector(`.meeting-row[data-meeting-id="${CSS.escape(id)}"] .meeting-row__title`);
+          withViewTransition(() => selectMeeting(id), ["meeting", to > from ? "forward" : "backward"], {
+            name: "meeting-title",
+            from: sourceTitle,
+            to: ".document-header__topic input"
+          });
         }}
         onSelectTopic={(topicId) => selectTopic(topicId)}
         onCreateTopic={async (input) => {
@@ -708,6 +720,7 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
               emptyActionLabel={workspaceStage === "review" ? "继续录音" : undefined}
               onEmptyAction={workspaceStage === "review" ? continueRecording : undefined}
               onChange={handleMeetingChange}
+              onPatch={handleMeetingPatch}
               onStartRecording={() => startRecording()}
               onConfigureTranscription={() => openSettings(meetingImportJob?.status === "waiting_for_summary_model" ? "llm" : "transcription")}
               transcriptionFailure={selectedIsRecording ? recorder.transcriptionFailure : null}
@@ -947,14 +960,16 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
 
       {/* 错误与操作反馈分成两条独立通道：store 错误（警告样式）不再吞掉成功提示。
           带撤销/直达动作的提示贴近底部录音条。 */}
-      {error && (
+      {/* 顶部通道共用一个叠放容器：错误与普通提示同时出现时上下排列，而不是重叠在同一位置。 */}
+      {(error || (toast && !toastAtBottom)) && (
         <div className="toast-stack">
-          <Toast tone="warning" message={error} onClose={clearError} />
+          {error && <Toast tone="warning" message={error} onClose={clearError} />}
+          {toast && !toastAtBottom && <Toast message={toast.message} onClose={dismissToast} />}
         </div>
       )}
-      {toast && (
-        <div className={`toast-stack ${toast.action || toast.secondaryAction ? "toast-stack--bottom" : ""}`}>
-          <Toast message={toast.message} action={toast.action} secondaryAction={toast.secondaryAction} onClose={dismissToast} />
+      {toast && toastAtBottom && (
+        <div className="toast-stack toast-stack--bottom">
+          <Toast placement="bottom" message={toast.message} action={toast.action} secondaryAction={toast.secondaryAction} onClose={dismissToast} />
         </div>
       )}
 

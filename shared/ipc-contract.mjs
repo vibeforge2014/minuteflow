@@ -72,7 +72,8 @@ export const IPC_CONTRACT = {
   "transcription:chunk": z.tuple([loose({
     profileId: optionalId,
     data: binary,
-    fileName: z.string().min(1).max(200),
+    // 只接受纯文件名：主进程用它拼临时路径，带路径分隔符的值一律拒收。
+    fileName: z.string().min(1).max(200).refine((value) => !/[\\/]/.test(value) && value !== "..", "fileName must be a bare file name"),
     language: z.string().max(40).nullish(),
     startMs: z.number(),
     endMs: z.number(),

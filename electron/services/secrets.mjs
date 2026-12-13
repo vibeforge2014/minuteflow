@@ -13,24 +13,35 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 
 const secretsPath = () => path.join(app.getPath("userData"), "secrets.json");
-// Serialize read-modify-write of the vault so two concurrent IPC handlers
-// (e.g. saving a profile while deleting another secret) cannot interleave and
-// silently drop a key.
-// 串行化密钥库的读-改-写：两个并发 IPC（如保存档案的同时删另一条密钥）
-// 若交错执行会互相覆盖丢键，这里用 Promise 链保证逐个落盘。
+// 内存中的密钥库是唯一事实来源：首次访问时从磁盘载入一次，之后的增删都同步改这份对象，
+// 写盘队列每次落的都是「当时的最新全量」。旧实现在队列外 readVault()，
+// 两次修改若都发生在第一次写盘完成前，各自拿到的是不含对方改动的旧快照，后写的会
+// 把先写的那条从磁盘上抹掉（内存缓存还在，重启后才发现密钥或激活码丢失）。
+let vaultState = null;
 let vaultWriteQueue = Promise.resolve();
 // 已解密密钥的内存缓存：避免每次远程调用都触发 Keychain 访问（也可能弹出系统提示）。
 const decryptedCache = new Map();
 
-/** 读取密钥库 JSON；文件不存在或损坏时返回空对象（视作尚未存任何密钥）。 */
+/** 读取密钥库（内存态，首次从磁盘载入）；文件不存在或损坏时视作空库。 */
 function readVault() {
+  if (vaultState) return vaultState;
   const file = secretsPath();
-  if (!existsSync(file)) return {};
-  try {
-    return JSON.parse(readFileSync(file, "utf8"));
-  } catch {
-    return {};
+  let loaded = {};
+  if (existsSync(file)) {
+    try {
+      const parsed = JSON.parse(readFileSync(file, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) loaded = parsed;
+    } catch {
+      loaded = {};
+    }
   }
+  vaultState = loaded;
+  return vaultState;
+}
+
+/** 把内存态排进写盘队列；写入时取最新全量，排在后面的写入总包含前面的改动。 */
+function scheduleVaultWrite() {
+  vaultWriteQueue = vaultWriteQueue.catch(() => {}).then(() => writeVault({ ...readVault() }));
 }
 
 /**
@@ -70,10 +81,8 @@ export function storeSecret(value, existingId) {
   } else {
     vault[id] = { encrypted: false, data: value };
   }
-  // Run inside the write queue; storeSecret historically returned synchronously
-  // (callers await the IPC handler, not this), so we keep the signature but the
-  // actual disk write is serialized. The id is known before the write resolves.
-  vaultWriteQueue = vaultWriteQueue.catch(() => {}).then(() => writeVault(vault));
+  // 同步返回 id，磁盘写入在串行队列里异步完成。
+  scheduleVaultWrite();
   decryptedCache.set(id, value);
   return id;
 }
@@ -123,7 +132,7 @@ export function deleteSecret(id) {
   const vault = readVault();
   delete vault[id];
   decryptedCache.delete(id);
-  vaultWriteQueue = vaultWriteQueue.catch(() => {}).then(() => writeVault(vault));
+  scheduleVaultWrite();
 }
 
 /** 当前密钥是否以加密形式存储（false 时渲染层显示"密钥未加密"警示）。 */

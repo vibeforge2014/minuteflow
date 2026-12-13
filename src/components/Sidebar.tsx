@@ -22,6 +22,7 @@ import { groupLibraryMeetings, splitHighlight } from "../lib/library";
 import { findMeetingSearchSnippet } from "../../shared/meeting-search.mjs";
 import { BrandMark } from "./BrandMark";
 import { useEnteringItemIds } from "../hooks/useContentMotion";
+import { useSelectionPlate } from "../hooks/useSelectionPlate";
 import { LibraryTimeline, TimelineMeetingMeta } from "./LibraryTimeline";
 import { LibraryTopicShelf, MEETING_DRAG_MIME } from "./LibraryTopicShelf";
 
@@ -94,6 +95,7 @@ export function Sidebar({
   // 收藏置顶 + 时间分组（搜索时退回纯时间分组），meetings/搜索状态变化时才重算。
   const groups = useMemo(() => groupLibraryMeetings(meetings, searching), [meetings, searching]);
   const visibleMeetingIds = useMemo(() => groups.flatMap((group) => group.meetings.map((meeting) => meeting.id)), [groups]);
+  const selectionPlate = useSelectionPlate(selectedId, groups);
   const enteringMeetingIds = useEnteringItemIds(`library:${selectedTopicId ?? "all"}:${appliedSearch}`, visibleMeetingIds);
 
   function handleMeetingDragStart(event: React.DragEvent, meeting: Meeting) {
@@ -147,6 +149,7 @@ export function Sidebar({
       >
         <button
           className={`meeting-row ${isSelected ? "is-selected" : ""}`}
+          data-meeting-id={meeting.id}
           aria-current={isSelected ? "page" : undefined}
           title={`${meeting.title}（可拖拽至左侧主题归类）`}
           onClick={() => onSelect(meeting.id)}
@@ -302,7 +305,8 @@ export function Sidebar({
           onKeyDown={handleMeetingListKeyDown}
         />
       ) : (
-        <div className="meeting-groups" onKeyDown={handleMeetingListKeyDown}>
+        <div ref={selectionPlate.containerRef} className="meeting-groups" onKeyDown={handleMeetingListKeyDown}>
+          <span ref={selectionPlate.plateRef} className="meeting-selection-plate" data-state="hidden" aria-hidden="true" />
           {groups.map((group) => (
             <section key={group.key} className={`meeting-group ${group.key === "favorites" ? "meeting-group--favorites" : ""}`}>
               <h2>

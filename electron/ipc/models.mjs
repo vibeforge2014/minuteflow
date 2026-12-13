@@ -105,7 +105,7 @@ export function registerModelsIpc() {
     const credential = resolveProfileCredential(profile, apiKey, listModelProfiles());
     const key = credential.useStoredSecret ? readSecret(profile.secretId) : credential.apiKey;
     const resolved = LOCAL_TRANSCRIPTION_TRANSPORTS.includes(profile.transport)
-      ? await resolveLocalTranscriptionProfile(profile)
+      ? await resolveLocalTranscriptionProfile(profile, { persist: false })
       : profile;
     return testModelProfile(resolved, key);
   });

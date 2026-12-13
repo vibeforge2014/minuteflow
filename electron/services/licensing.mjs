@@ -307,6 +307,9 @@ function temporaryLicenseIsValid(state) {
     && Date.now() < Date.parse(temporaryLicenseExpiresAt);
 }
 
+/** 进行中的非强制授权查询；并发调用共用这一次。 */
+let pendingLicenseStatus = null;
+
 /**
  * 查询授权状态（licensing:get-status 通道调用）。副作用：可能网络验证、写 license.json。
  * 决策顺序：未激活直接返回；临时授权校验指纹与有效期；正式授权在 72 小时缓存内
@@ -315,7 +318,18 @@ function temporaryLicenseIsValid(state) {
  * @param {{refresh?: boolean}} options refresh=true 跳过缓存强制远程验证
  * @returns {Promise<object>} 渲染层可见的授权状态
  */
-export async function getLicenseStatus({ refresh = false } = {}) {
+export function getLicenseStatus({ refresh = false } = {}) {
+  // 并发去重：缓存过期后多个调用同时到达（录音开始、导入、总结等），共用同一次验证，
+  // 不各自发远程请求、也不交错改写 license.json。强制刷新不复用、也不被复用。
+  if (!refresh && pendingLicenseStatus) return pendingLicenseStatus;
+  const request = computeLicenseStatus({ refresh }).finally(() => {
+    if (pendingLicenseStatus === request) pendingLicenseStatus = null;
+  });
+  if (!refresh) pendingLicenseStatus = request;
+  return request;
+}
+
+async function computeLicenseStatus({ refresh = false } = {}) {
   const config = await getConfig();
   const state = await readState();
   // 遗留的无签名状态只放行到「强制联网复核」这一步，不享受 72h 缓存；

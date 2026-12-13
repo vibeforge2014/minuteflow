@@ -29,6 +29,16 @@ import { SHERPA_ASR_TRANSPORTS } from "./import-profiles.mjs";
 import { buildTranscriptionPrompt } from "./transcription-prompt.mjs";
 import { parsePcmWav } from "./audio-quality.mjs";
 
+
+/**
+ * 临时文件名只取渲染层文件名的最后一段，并把非常规字符替换掉：
+ * fileName 来自 IPC，若含 ../ 会把临时文件写到 tmpdir 之外，finally 里的 unlink 还会删掉目标文件。
+ */
+function tempFileName(fileName) {
+  const base = path.basename(String(fileName || "audio")).replace(/[^\w.\-]+/g, "_").replace(/^\.+/, "");
+  return base.slice(-120) || "audio";
+}
+
 function modelTranscriptionPrompt(profile, language, glossary, previousText) {
   return buildTranscriptionPrompt({
     language,
@@ -1604,7 +1614,7 @@ async function transcribeWithPythonPackage(profile, audioBuffer, fileName, langu
     || (process.platform === "win32" ? "python" : "python3");
   if (!modelPath) throw new Error("请先选择本地模型目录或填写 Hugging Face 仓库 ID。");
   const prompt = modelTranscriptionPrompt(profile, language, glossary, previousText);
-  const inputPath = path.join(tmpdir(), `${randomUUID()}-${fileName}`);
+  const inputPath = path.join(tmpdir(), `${randomUUID()}-${tempFileName(fileName)}`);
   let wavePath = inputPath;
   await writeFile(inputPath, audioBuffer);
   const environment = { ...process.env };
@@ -1864,7 +1874,7 @@ export async function transcribeWithPythonWhisper(
   if (path.extname(modelPath).toLowerCase() !== ".pt") {
     throw new Error("Python Whisper 运行时需要 .pt 模型文件。");
   }
-  const inputPath = path.join(tmpdir(), `${randomUUID()}-${fileName}`);
+  const inputPath = path.join(tmpdir(), `${randomUUID()}-${tempFileName(fileName)}`);
   await writeFile(inputPath, audioBuffer);
   const script = [
     "import json, sys, whisper",
@@ -1941,7 +1951,7 @@ export async function transcribeWithWhisperCpp(
     return transcribeWithManagedWhisper(profile, audioBuffer, fileName, language, glossary, signal, previousText);
   }
 
-  const inputPath = path.join(tmpdir(), `${randomUUID()}-${fileName}`);
+  const inputPath = path.join(tmpdir(), `${randomUUID()}-${tempFileName(fileName)}`);
   const wavePath = `${inputPath}.wav`;
   const outputBase = `${inputPath}-out`;
   await writeFile(inputPath, audioBuffer);
@@ -2077,7 +2087,7 @@ async function transcribeWithManagedWhisper(profile, audioBuffer, fileName, lang
   if (!modelPath) throw new Error("本地模型尚未就绪，请在转录设置中下载一个模型。");
   await access(modelPath);
 
-  const inputPath = path.join(tmpdir(), `${randomUUID()}-${fileName}`);
+  const inputPath = path.join(tmpdir(), `${randomUUID()}-${tempFileName(fileName)}`);
   const wavePath = `${inputPath}.wav`;
   const wave = parsePcmWav(audioBuffer);
   const pcm = wave?.sampleRate === 16_000 && wave.channels === 1

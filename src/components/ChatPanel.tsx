@@ -8,7 +8,7 @@
  * - 输入区内可直接勾选本次问答使用的 LLM 档案（在线/本机 Ollama）：
  *   智谱式多可用，勾选随消息发送 profileId，不写库改默认档。
  */
-import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import { ChatTeardropText, CheckCircle, Eraser, PaperPlaneRight, SlidersHorizontal, Square, X } from "@phosphor-icons/react";
 import type { Meeting, ModelProfile } from "../types";
 import { api } from "../lib/api";
@@ -27,8 +27,40 @@ export interface ChatMessage {
   stopped?: boolean;
 }
 
-/** meeting.id → 当次会话的问答记录（内存态，随窗口关闭清空）。 */
-const chatSessions = new Map<string, ChatMessage[]>();
+/**
+ * meeting.id → 当次会话（内存态，随窗口关闭清空）。
+ *
+ * 会话放在组件之外的外部存储里，用 useSyncExternalStore 订阅：回答流式输出期间收起面板
+ * （组件卸载）、切换会议后，仍在进行的请求继续写入它所属的会话，重新打开即看到最新进度；
+ * 「回答中」与停止目标也按会议各自记录，A 会议作答时 B 会议照常可问。
+ */
+interface ChatSession {
+  messages: ChatMessage[];
+  /** 进行中回答的 streamId；非空即该会议正在作答，停止按钮据此中止主进程请求。 */
+  streamId: string | null;
+  /** 用户点了「停止」：区分主动停止与真实失败。 */
+  stopRequested: boolean;
+  /** 最近一次失败提问的原文，供「重试」原样重发。 */
+  lastFailedPrompt: string;
+}
+
+const EMPTY_SESSION: ChatSession = { messages: [], streamId: null, stopRequested: false, lastFailedPrompt: "" };
+const chatSessions = new Map<string, ChatSession>();
+const chatListeners = new Set<() => void>();
+
+function readSession(meetingId: string) {
+  return chatSessions.get(meetingId) ?? EMPTY_SESSION;
+}
+
+function writeSession(meetingId: string, patch: Partial<ChatSession>) {
+  chatSessions.set(meetingId, { ...readSession(meetingId), ...patch });
+  for (const listener of chatListeners) listener();
+}
+
+function subscribeSessions(listener: () => void) {
+  chatListeners.add(listener);
+  return () => { chatListeners.delete(listener); };
+}
 
 function newMessageId() {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -194,9 +226,10 @@ interface ChatPanelProps {
 }
 
 export function ChatPanel({ meeting, profiles, closing, onClose, onOpenSettings, onSeek, liveSummary }: ChatPanelProps) {
-  const [messages, setMessages] = useState<ChatMessage[]>(() => chatSessions.get(meeting.id) ?? []);
+  const session = useSyncExternalStore(subscribeSessions, () => readSession(meeting.id));
+  const messages = session.messages;
+  const busy = session.streamId !== null;
   const [draft, setDraft] = useState("");
-  const [busy, setBusy] = useState(false);
   const [liveChatOpen, setLiveChatOpen] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
   const conversationVisible = !liveSummary || (liveChatOpen && messages.length > 0);
@@ -212,9 +245,8 @@ export function ChatPanel({ meeting, profiles, closing, onClose, onOpenSettings,
     setChatProfileId(profileId);
   }, []);
 
-  // 切换会议时载入该会议自己的会话记录。
+  // 切换会议时收起 live 态的问答记录（会话本身由外部存储按会议提供）。
   useEffect(() => {
-    setMessages(chatSessions.get(meeting.id) ?? []);
     setLiveChatOpen(false);
   }, [meeting.id]);
 
@@ -230,40 +262,35 @@ export function ChatPanel({ meeting, profiles, closing, onClose, onOpenSettings,
     });
   }, [conversationVisible, messages]);
 
-  /** 当前会议 id 的镜像：发送进行中用户切换会议时，只写会话存储不覆盖正在看的列表。 */
+  /** 当前会议 id 的镜像：失败时只有仍停留在发问的会议，才把问题放回输入框。 */
   const meetingIdRef = useRef(meeting.id);
   meetingIdRef.current = meeting.id;
-  // 最近一次失败提问的原文，供「重试」按钮原样重发。
-  const lastFailedPrompt = useRef("");
-  /** 当前回答的 streamId：停止按钮据此中止主进程请求（id 由渲染层生成，先于 invoke 就绪）。 */
-  const activeStreamId = useRef<string | null>(null);
-  /** 用户点了「停止」：用于区分主动停止与真实失败，避免把取消渲染成红色错误。 */
-  const stopRequested = useRef(false);
-
-  const commitMessages = (next: ChatMessage[]) => {
-    chatSessions.set(meeting.id, next);
-    if (meetingIdRef.current === meeting.id) setMessages(next);
-  };
 
   const send = async (question: string) => {
     const trimmed = question.trim();
-    if (!trimmed || busy) return;
+    // 整次发送都绑定发起时的会议：期间切换会议或收起面板，写入仍落在这场会议的会话里。
+    const sessionId = meeting.id;
+    if (!trimmed || readSession(sessionId).streamId !== null) return;
+    const commitMessages = (next: ChatMessage[]) => writeSession(sessionId, { messages: next });
+    const stopRequested = () => readSession(sessionId).stopRequested;
     // live 态纪要为主视图：发问后不强制展开问答区，避免与纪要两套 header 同时堆叠。
     // 有新回答时用底部「查看 N 条问答」入口提示，用户想看再展开。
     setDraft("");
-    setBusy(true);
-    lastFailedPrompt.current = trimmed;
     const pendingId = newMessageId();
-    const history = messages.map(({ role, text }) => ({ role, text }));
-    commitMessages([
-      ...messages,
-      { id: newMessageId(), role: "user", text: trimmed },
-      { id: pendingId, role: "assistant", text: "", pending: true }
-    ]);
+    const previous = readSession(sessionId).messages;
+    const history = previous.map(({ role, text }) => ({ role, text }));
     // 渲染层先定 streamId，停止按钮才能在首个增量到达前就生效。
     const streamId = newMessageId();
-    activeStreamId.current = streamId;
-    stopRequested.current = false;
+    writeSession(sessionId, {
+      streamId,
+      stopRequested: false,
+      lastFailedPrompt: trimmed,
+      messages: [
+        ...previous,
+        { id: newMessageId(), role: "user", text: trimmed },
+        { id: pendingId, role: "assistant", text: "", pending: true }
+      ]
+    });
     // 打字机平滑队列（Codex 观感）：传输层增量先入缓冲，按真实模型的生成速度出字——
     // 约 40 字/秒起步、随缓冲增大提速（160 字/秒封顶），130 字回答约 3-4 秒铺完；
     // 出字在标点处断句并小停（句号 ~120ms、逗号 ~40ms），带自然呼吸而不是机械节拍器。
@@ -284,7 +311,7 @@ export function ChatPanel({ meeting, profiles, closing, onClose, onOpenSettings,
       buffer.reasoning = "";
     };
     const patchPending = (patch: (message: ChatMessage) => ChatMessage) => {
-      commitMessages((chatSessions.get(meeting.id) ?? messages).map((message) =>
+      commitMessages(readSession(sessionId).messages.map((message) =>
         message.id === pendingId ? patch(message) : message));
     };
     const startDrain = () => {
@@ -326,7 +353,7 @@ export function ChatPanel({ meeting, profiles, closing, onClose, onOpenSettings,
       // 这段等待同样可被「停止」打断：请求已结束，只能截断缓冲队列。
       await new Promise<void>((resolve) => {
         const check = () => {
-          if (stopRequested.current) {
+          if (stopRequested()) {
             truncateDrain();
             resolve();
             return;
@@ -336,7 +363,7 @@ export function ChatPanel({ meeting, profiles, closing, onClose, onOpenSettings,
         };
         check();
       });
-      if (stopRequested.current) {
+      if (stopRequested()) {
         patchPending((message) => ({ ...message, pending: false, failed: false, stopped: true }));
         return;
       }
@@ -344,7 +371,7 @@ export function ChatPanel({ meeting, profiles, closing, onClose, onOpenSettings,
         ({ ...message, text: result.answer, reasoning: result.reasoning || undefined, pending: false, failed: false }));
     } catch (error) {
       if (drainTimer !== null) window.clearInterval(drainTimer);
-      const aborted = stopRequested.current
+      const aborted = stopRequested()
         || (error as { name?: string })?.name === "AbortError"
         || /abort/i.test(String((error as Error)?.message ?? ""));
       if (aborted) {
@@ -356,34 +383,33 @@ export function ChatPanel({ meeting, profiles, closing, onClose, onOpenSettings,
       patchPending((message) =>
         ({ ...message, text: reason.replace(/^Error invoking remote method '[^']+':\s*/, ""), pending: false, failed: true }));
       // 发送失败不丢字：把问题放回输入框，用户可直接改后重发或点气泡上的「重试」。
-      setDraft(trimmed);
+      if (meetingIdRef.current === sessionId) setDraft(trimmed);
     } finally {
-      activeStreamId.current = null;
-      stopRequested.current = false;
-      setBusy(false);
+      writeSession(sessionId, { streamId: null, stopRequested: false });
     }
   };
 
   /** 停止当前回答：通知主进程中止请求，界面等 catch 里的 aborted 分支收尾。 */
   const stopAnswer = () => {
-    const streamId = activeStreamId.current;
+    const { streamId } = readSession(meeting.id);
     if (!streamId) return;
-    stopRequested.current = true;
+    writeSession(meeting.id, { stopRequested: true });
     void api.chat.cancel(streamId).catch(() => {});
   };
 
   /** 重试上一条失败或被停止的提问：移除对应气泡后原样重发。 */
   const retryLastFailure = () => {
-    const prompt = lastFailedPrompt.current;
+    const prompt = session.lastFailedPrompt;
     if (!prompt || busy) return;
-    commitMessages(messages.filter((message) =>
-      !(message.role === "assistant" && (message.failed || message.stopped))));
+    writeSession(meeting.id, {
+      messages: messages.filter((message) => !(message.role === "assistant" && (message.failed || message.stopped)))
+    });
     void send(prompt);
   };
 
   const clearSession = () => {
-    chatSessions.delete(meeting.id);
-    setMessages([]);
+    // 作答中清空：保留 streamId，让进行中的请求照常收尾（停止按钮仍可用）。
+    writeSession(meeting.id, { messages: [] });
   };
 
   /** 点击回答中的时间戳回链：换算成毫秒交给外层定位播放器。 */

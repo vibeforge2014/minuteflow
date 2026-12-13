@@ -5683,6 +5683,35 @@ html[data-surface="permission-helper"] #root {
   animation: none;
 }
 
+/* 底部通道从下方弹入，与它被甩走的方向一致（来处即去处）。 */
+.toast-stack--bottom .toast {
+  animation-name: toast-pop-in-bottom;
+}
+
+.toast-stack--bottom .toast.is-closing {
+  transform: translate(var(--toast-x), 6px);
+}
+
+@keyframes toast-pop-in-bottom {
+  from { opacity: 0; transform: translate(0%, 10px) scale(0.97); }
+}
+
+/* 可甩走：拖动期间不选中文字、投影加深，读作「被拿起来」。 */
+.toast-stack .toast {
+  touch-action: none;
+  cursor: grab;
+}
+
+.toast-stack .toast > button {
+  cursor: pointer;
+}
+
+.toast-stack .toast.is-dragging {
+  cursor: grabbing;
+  user-select: none;
+  box-shadow: 0 18px 44px light-dark(rgba(21, 26, 35, 0.22), rgb(0 0 0 / 0.56));
+}
+
 .dialog-error {
   display: flex;
   align-items: center;
@@ -11187,6 +11216,44 @@ select {
 
 ::view-transition-new(workspace-view) {
   animation: vt-slide-in var(--spring-smooth-duration) var(--spring-smooth) both;
+}
+
+/* —— 换会议：被点中的标题从列表飞到文档标题位（共享元素，见 withViewTransition 的 shared）——
+   两端字号不同：快照保持原始尺寸、贴左对齐，只移动不拉伸，文字不会被放大成模糊的位图；
+   旧标题在前 40% 内淡出，新标题随后接替，读作「同一行字换了位置和字重」。 */
+::view-transition-group(meeting-title) {
+  animation-duration: var(--spring-morph-duration);
+  animation-timing-function: var(--spring-morph);
+  z-index: 2;
+}
+
+::view-transition-image-pair(meeting-title) {
+  isolation: auto;
+}
+
+::view-transition-old(meeting-title),
+::view-transition-new(meeting-title) {
+  inline-size: auto;
+  block-size: auto;
+  inset-block-start: 50%;
+  translate: 0 -50%;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(meeting-title) {
+  animation: vt-title-out calc(var(--spring-morph-duration) * .4) var(--ease-out-ui) both;
+}
+
+::view-transition-new(meeting-title) {
+  animation: vt-title-in calc(var(--spring-morph-duration) * .55) var(--ease-out-ui) calc(var(--spring-morph-duration) * .12) both;
+}
+
+@keyframes vt-title-out {
+  to { opacity: 0; filter: blur(2px); }
+}
+
+@keyframes vt-title-in {
+  from { opacity: 0; filter: blur(2px); }
 }
 
 @keyframes vt-push-out {

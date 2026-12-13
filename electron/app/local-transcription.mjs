@@ -5,7 +5,7 @@ import { realpathSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
-import { saveModelProfile } from "../database.mjs";
+import { listModelProfiles, saveModelProfile } from "../database.mjs";
 import { assertSafeLocalExecutablePath } from "../services/model-profile-guard.mjs";
 import {
   transcribeWithWhisperCpp,
@@ -87,10 +87,13 @@ export const LOCAL_TRANSCRIPTION_TRANSPORTS = [
 /**
  * 转录前解析并补全本地模型配置：自动发现缺失的模型文件 / 可执行文件 / FFmpeg 路径，
  * 未就绪则抛错引导用户去设置页下载模型；首次解析出的 modelPath 会回写进模型档案（写库副作用）。
- * @param {object} profile 渲染层提交的模型档案
+ * 回写只改库里已存在的那条档案的 modelPath 字段，绝不把传入的 profile 整体落库：
+ * 设置页「测试连接」传的是未保存的草稿，整体落库会凭空建出幽灵档案或覆盖未确认的修改。
+ * @param {object} profile 模型档案（可能是设置页的未保存草稿）
+ * @param {{persist?: boolean}} [options] persist=false 时只解析不写库（测试连接用）
  * @returns {Promise<object>} 补全后的可用 profile
  */
-export async function resolveLocalTranscriptionProfile(profile) {
+export async function resolveLocalTranscriptionProfile(profile, { persist = true } = {}) {
   if (!LOCAL_TRANSCRIPTION_TRANSPORTS.includes(profile.transport)) return profile;
   // 渲染层可写 executablePath / pythonExecutablePath，转写前统一过一次路径白名单，
   // 避免主进程被指向 shell / 脚本宿主。Python 解释器仍允许（多个本地引擎依赖它）。
@@ -108,11 +111,12 @@ export async function resolveLocalTranscriptionProfile(profile) {
     // [STT_NOT_READY] 标记让渲染层把这类失败挂起补转，而不是当作配置错误放弃该块。
     throw new Error(`[STT_NOT_READY] ${resolution.readiness.message}请在转录设置中下载模型后重试。`);
   }
-  if (!profile.options?.modelPath && resolution.profile.options?.modelPath) {
-    saveModelProfile({
-      ...profile,
-      options: { ...profile.options, modelPath: resolution.profile.options.modelPath }
-    });
+  const discoveredPath = resolution.profile.options?.modelPath;
+  if (persist && profile.id && !profile.options?.modelPath && discoveredPath) {
+    const stored = listModelProfiles().find((item) => item.id === profile.id);
+    if (stored && !stored.options?.modelPath) {
+      saveModelProfile({ ...stored, options: { ...stored.options, modelPath: discoveredPath } });
+    }
   }
   return resolution.profile;
 }

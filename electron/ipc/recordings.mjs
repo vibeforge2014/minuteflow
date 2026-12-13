@@ -145,7 +145,9 @@ export function registerRecordingsIpc() {
   // 磁盘剩余空间；瞬时错误只记录在会话上（首个错误即时经 recordings:write-error 推送），
   // stop 时统一上报，避免单个坏块毒化整个会话。
   trustedHandle("recordings:append", async (event, payload) => {
-    await requireLicense();
+    // 授权只在 recordings:start 检查一次：能拿到有效会话本身就证明已通过授权。
+    // 逐块检查会让写盘等网络验证，离线宽限期恰在会中到期时整块音频被拒、录音中途丢失，
+    // 而界面仍显示在录音。
     assertUuid(payload.sessionId, "录音会话 ID");
     assertUuid(payload.meetingId, "会议 ID");
     const record = recordingFiles.get(`${payload.sessionId}:${payload.track}`);

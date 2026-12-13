@@ -56,6 +56,7 @@ import {
 } from "../lib/glossary-suggestions";
 import type { GlossarySuggestion } from "../lib/glossary-suggestions";
 import type { WorkspaceStage } from "../lib/workspace";
+import { mergeTranscriptResult } from "../lib/meeting-merge";
 
 export interface TranscriptJump {
   ms: number;
@@ -70,6 +71,8 @@ interface TranscriptViewProps {
   splitWorkspace?: boolean;
   stage: WorkspaceStage;
   onChange(meeting: Meeting): void;
+  /** 长耗时请求的结果合并：updater 基于最新会议计算，避免覆盖请求期间的编辑。 */
+  onPatch(id: string, updater: (current: Meeting) => Meeting): void;
   /** 当前播放位置（毫秒），用于高亮同步段落。 */
   playbackMs?: number;
   playbackPlaying?: boolean;
@@ -97,7 +100,7 @@ interface TranscriptViewProps {
   onConfigureTranscription?(): void;
 }
 
-export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, splitWorkspace = stage === "live", onChange, playbackMs = 0, playbackPlaying = false, onSeek, emptyActionLabel, onEmptyAction, jumpTarget, summaryBusy, transcriptionFailure, transcriptionIsLocal = false, onUseLocalWhisper, onChooseTranscriptionService, onDismissTranscriptionFailure, onRetryImport, onCancelImport, onSkipDiarization, onRetranscribe, onConfigureTranscription }: TranscriptViewProps) {
+export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, splitWorkspace = stage === "live", onChange, onPatch, playbackMs = 0, playbackPlaying = false, onSeek, emptyActionLabel, onEmptyAction, jumpTarget, summaryBusy, transcriptionFailure, transcriptionIsLocal = false, onUseLocalWhisper, onChooseTranscriptionService, onDismissTranscriptionFailure, onRetryImport, onCancelImport, onSkipDiarization, onRetranscribe, onConfigureTranscription }: TranscriptViewProps) {
   /** 段落批量改写（查找替换 / 撤销）走 store：在最新转写上执行，不会被渲染快照覆盖。 */
   const patchTranscript = useMeetingStore((state) => state.patchTranscript);
   /** 正在重命名的说话人 id（显示浮层输入框）。 */
@@ -601,8 +604,9 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
     setCorrectingTranscript(true);
     setVoiceprintMessage("");
     try {
-      const result = await api.transcription.correct({ meetingId: meeting.id });
-      onChange(result.meeting);
+      const before = meeting;
+      const result = await api.transcription.correct({ meetingId: before.id });
+      onPatch(before.id, (current) => mergeTranscriptResult(current, before, result.meeting));
       setVoiceprintMessage(
         result.correctedCount > 0
           ? `已完成 AI 校对：修正 ${result.correctedCount} 段（保留原稿可恢复）`
@@ -623,8 +627,9 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
     setRetranscribingSegmentId(segmentId);
     setVoiceprintMessage("");
     try {
-      const result = await api.transcription.retranscribeSegment({ meetingId: meeting.id, segmentId });
-      onChange(result.meeting);
+      const before = meeting;
+      const result = await api.transcription.retranscribeSegment({ meetingId: before.id, segmentId });
+      onPatch(before.id, (current) => mergeTranscriptResult(current, before, result.meeting));
       setVoiceprintMessage("已完成该段落的局部重识别。");
     } catch (error) {
       setVoiceprintMessage(`局部重识别失败：${error instanceof Error ? error.message : String(error)}`);

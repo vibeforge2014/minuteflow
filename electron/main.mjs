@@ -57,7 +57,21 @@ import { registerIpc } from "./ipc/index.mjs";
 // 特权协议，才能支持 fetch 与流式传输（会议播放器按需读取本地音频文件）。
 protocol.registerSchemesAsPrivileged([{ scheme: "minuteflow-media", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 
+// 单实例：第二个实例启动时的中断恢复会改名/删除第一个实例正在写的 .partial 录音、
+// 并把运行中的导入任务重置为排队，造成录音丢失和重复导入。拿不到锁就立即退出，
+// 由已在运行的实例把窗口带到前台。
+const hasInstanceLock = app.requestSingleInstanceLock();
+if (!hasInstanceLock) app.exit(0);
+app.on("second-instance", () => {
+  const window = runtime.mainWindow;
+  if (!window || window.isDestroyed()) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+});
+
 app.whenReady().then(async () => {
+  if (!hasInstanceLock) return;
   // 尽早安装崩溃守卫：后续启动装配中的异常也要能落盘并给出可见反馈。
   installCrashGuard({
     app,

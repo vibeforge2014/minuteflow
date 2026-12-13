@@ -34,19 +34,45 @@ export function springToken(name: "snappy" | "smooth" | "bouncy" | "morph") {
  * 在视图切换中提交一次 React 更新。types 会成为 :active-view-transition-type() 的匹配值，
  * CSS 据此决定哪些区域参与以及往哪个方向移动。
  */
-export function withViewTransition(update: () => void, types: string[] = []) {
+export function withViewTransition(update: () => void, types: string[] = [], shared?: SharedElement) {
   const doc = document as ViewTransitionDocument;
   if (!doc.startViewTransition || prefersReducedMotion() || document.visibilityState === "hidden") {
     update();
     return;
   }
+  // 共享元素：旧画面里由 from 承担这个名字，提交更新后再交给 to。同一时刻只能有一个元素
+  // 持有同名 view-transition-name，否则整次转场会被浏览器放弃。
+  const from = shared?.from instanceof HTMLElement ? shared.from : null;
+  let to: HTMLElement | null = null;
+  if (from && shared) from.style.viewTransitionName = shared.name;
+  const commit = () => {
+    if (from) from.style.viewTransitionName = "";
+    flushSync(update);
+    if (!shared) return;
+    to = document.querySelector<HTMLElement>(shared.to);
+    if (to && from) to.style.viewTransitionName = shared.name;
+  };
+  const release = () => {
+    if (from) from.style.viewTransitionName = "";
+    if (to) to.style.viewTransitionName = "";
+  };
   try {
-    doc.startViewTransition({ update: () => flushSync(update), types });
+    let transition: { finished: Promise<void> };
+    try {
+      transition = doc.startViewTransition({ update: commit, types });
+    } catch {
+      // 不支持 types 的旧实现：退化为无方向的视图切换。
+      transition = doc.startViewTransition(commit);
+    }
+    transition.finished.then(release, release);
   } catch {
-    // 不支持 types 的旧实现：退化为无方向的视图切换。
-    doc.startViewTransition(() => flushSync(update));
+    release();
+    update();
   }
 }
+
+/** 跨区域的共享元素：from 是旧画面中的元素，to 是新画面中接替它的元素选择器。 */
+export type SharedElement = { name: string; from: Element | null; to: string };
 
 type MorphOrigin = { rect: DOMRect; radius: number; at: number };
 const origins = new Map<string, MorphOrigin>();

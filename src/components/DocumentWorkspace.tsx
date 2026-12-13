@@ -31,6 +31,8 @@ import {
   X,
   XCircle
 } from "@phosphor-icons/react";
+import { EditorState } from "@tiptap/pm/state";
+import { mergeSectionResult } from "../lib/meeting-merge";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
@@ -84,6 +86,8 @@ interface DocumentWorkspaceProps {
   emptyActionLabel?: string;
   onEmptyAction?(): void;
   onChange(meeting: Meeting): void;
+  /** 长耗时请求的结果合并：updater 基于最新会议计算，避免覆盖请求期间的编辑。 */
+  onPatch(id: string, updater: (current: Meeting) => Meeting): void;
   onStartRecording(): Promise<void>;
   onConfigureTranscription(): void;
   /** 实时转写连续失败（重试耗尽）：在转写视图顶部展示可操作的持久横幅。 */
@@ -134,6 +138,7 @@ export function DocumentWorkspace({
   emptyActionLabel,
   onEmptyAction,
   onChange,
+  onPatch,
   onStartRecording,
   onConfigureTranscription,
   transcriptionFailure,
@@ -215,7 +220,7 @@ export function DocumentWorkspace({
     setSectionRegenError("");
     try {
       const result = await api.summary.regenerateSection({ meetingId: meeting.id, sectionIndex });
-      onChange(result.meeting);
+      onPatch(result.meeting.id, (current) => mergeSectionResult(current, result.meeting, sectionIndex));
     } catch (error) {
       setSectionRegenError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -289,10 +294,20 @@ export function DocumentWorkspace({
 
   // 外部数据变化（切换会议、转写更新回写、Markdown 源码模式编辑）同步进编辑器；
   // 但用户正在编辑（聚焦）时不覆盖，避免光标跳动。
+  const editorMeetingIdRef = useRef(meeting.id);
   useEffect(() => {
-    if (!editor || editor.isFocused) return;
+    if (!editor || editor.isDestroyed) return;
+    const switched = editorMeetingIdRef.current !== meeting.id;
+    editorMeetingIdRef.current = meeting.id;
+    if (!switched && editor.isFocused) return;
     const next = markdownToHtml(meetingMarkdown(meeting));
-    if (editor.getHTML() !== next) editor.commands.setContent(next, { emitUpdate: false });
+    // 外部回写不是用户的编辑，不进撤销栈。
+    if (editor.getHTML() !== next) editor.chain().setMeta("addToHistory", false).setContent(next, { emitUpdate: false }).run();
+    // 撤销栈属于单场会议：切换后用新的 EditorState 清空历史。否则 ⌘Z 会把上一场会议的
+    // 笔记退回来，并经 onUpdate 写进当前会议。
+    if (switched) {
+      editor.view.updateState(EditorState.create({ doc: editor.state.doc, plugins: editor.state.plugins }));
+    }
   }, [editor, meeting.id, meeting.notes, meeting.notesMarkdown]);
 
   useEffect(() => {
@@ -1005,6 +1020,7 @@ export function DocumentWorkspace({
             stage={stage}
             splitWorkspace={splitWorkspace}
             onChange={onChange}
+            onPatch={onPatch}
             playbackMs={playbackMs}
             playbackPlaying={playbackPlaying}
             onSeek={onSeek}
