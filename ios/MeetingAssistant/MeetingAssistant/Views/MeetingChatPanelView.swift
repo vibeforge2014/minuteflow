@@ -4,7 +4,8 @@
 //
 //  AI 问答面板：基于当前会议的纪要与转录回答问题（复用已启用的在线纪要模型，
 //  只发送文本上下文）。iPad 作为洞察面板第三标签，iPhone 作为详情分段之一。
-//  回答以打字机平滑铺出，等待期间显示输入点动画；未配置在线模型时给出
+//  回答以打字机平滑铺出，等待期间显示输入点动画；回答里的 [mm:ss] 时间戳可点按
+//  跳到原文播放位置；可停止生成、失败重试（问题放回输入框）。未配置在线模型时给出
 //  可行动的设置引导而不是静默失败。
 //  所属层：视图层。
 //
@@ -21,6 +22,8 @@ struct MeetingChatPanelView: View {
   @Environment(RecordingCoordinator.self) private var recorder
   /// 全局 UI 状态（打开设置弹层）。
   @Environment(AppState.self) private var appState
+  /// 回放播放器（时间戳回链跳转）。
+  @Environment(MeetingPlayer.self) private var player
   /// iPhone 上「去设置」直接切底部设置 tab，避免 sheet 叠 sheet 还要多退一层。
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
   /// 关闭包着本面板的弹层（iPhone 问答 sheet）。
@@ -31,18 +34,27 @@ struct MeetingChatPanelView: View {
 
   /// 输入框草稿。
   @State private var draft = ""
-  /// 发送/流式失败文案（inline 展示）。
-  @State private var sendError: String?
+  /// 回链无法跳转等轻提示（inline 展示）。
+  @State private var notice: String?
 
   /// 当前会议的会话轮次。
   private var turns: [ChatTurn] {
     chatStore.turns(for: meeting.id)
   }
 
+  /// 本会议是否正在作答（网络请求在途；打字机收尾不算）。
+  private var isAnswering: Bool {
+    chatStore.isStreaming(meeting.id)
+  }
+
+  /// 最近一次失败（问题原文 + 原因）。
+  private var failure: ChatFailure? {
+    chatStore.failure(for: meeting.id)
+  }
+
   /// 是否可发送（有草稿且当前没有在途回答）。
   private var canSend: Bool {
-    !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      && !turns.contains { $0.isStreaming }
+    !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isAnswering
   }
 
   /// 在线模型是否已配置（问答与纪要共用）。
@@ -62,6 +74,14 @@ struct MeetingChatPanelView: View {
       }
     }
     .background(MeetingTheme.surface)
+    // 失败不丢字：问题放回输入框（输入框已有新内容时不覆盖），可直接改后重发或点「重试」。
+    .onChange(of: failure?.id) { _, _ in
+      guard let failure, draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+      draft = failure.question
+    }
+    .onChange(of: meeting.id) { _, _ in
+      notice = nil
+    }
   }
 
   // MARK: - 面板页眉
@@ -136,7 +156,8 @@ struct MeetingChatPanelView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-              // 猜你想问：从当前纪要内容推导，点按即发送（与桌面端一致）。
+              // 猜你想问：从当前纪要内容推导，点按即发送（与桌面端一致）；
+              // 会议还没有任何内容时不给建议，免得问出一串“没有提到”。
               VStack(spacing: 8) {
                 ForEach(suggestedQuestions, id: \.self) { question in
                   Button {
@@ -165,22 +186,35 @@ struct MeetingChatPanelView: View {
           }
 
           ForEach(turns) { turn in
-            ChatBubbleView(turn: turn)
-              .id(turn.id)
+            ChatBubbleView(
+              turn: turn,
+              onRetryStopped: turn.id == turns.last?.id && turn.isStopped && !isAnswering
+                ? { retryStopped() } : nil,
+              onCite: openCitation
+            )
+            .id(turn.id)
+            .transition(ContentMotion.insertion(reduceMotion: reduceMotion))
+          }
+
+          if let failure {
+            failureRow(failure)
+              .id("chat-failure")
               .transition(ContentMotion.insertion(reduceMotion: reduceMotion))
           }
 
-          if let sendError {
-            Label(sendError, systemImage: "exclamationmark.triangle")
+          if let notice {
+            Label(notice, systemImage: "info.circle")
               .font(.caption)
-              .foregroundStyle(MeetingTheme.warning)
+              .foregroundStyle(.secondary)
               .frame(maxWidth: .infinity, alignment: .leading)
               .padding(.horizontal, 14)
+              .transition(.opacity)
           }
         }
         .padding(14)
         .padding(.bottom, 8)
       }
+      .animation(reduceMotion ? nil : ContentMotion.content, value: failure?.id)
       .scrollDismissesKeyboard(.interactively)
       .defaultScrollAnchor(.bottom)
       // 新轮次或铺字推进时保持最底部可见（歌词式跟随）。
@@ -272,25 +306,27 @@ struct MeetingChatPanelView: View {
         .onSubmit { send() }
         .accessibilityIdentifier("chat-input-field")
 
+      // 作答中：发送键原地变成停止键（同一控件换状态）；已生成的内容会保留。
       Button {
-        send()
-      } label: {
-        Group {
-          if turns.contains(where: \.isStreaming) {
-            ProgressView().controlSize(.small)
-          } else {
-            Image(systemName: "arrow.up.circle.fill")
-              .font(.system(size: 30))
-          }
+        if isAnswering {
+          chatStore.stop(meetingID: meeting.id)
+        } else {
+          send()
         }
-        .foregroundStyle(
-          canSend || turns.contains(where: \.isStreaming)
-            ? MeetingTheme.primary : Color.secondary.opacity(0.4)
-        )
+      } label: {
+        Image(systemName: isAnswering ? "stop.circle.fill" : "arrow.up.circle.fill")
+          .font(.system(size: 30))
+          .contentTransition(.symbolEffect(.replace))
+          .foregroundStyle(
+            canSend || isAnswering
+              ? MeetingTheme.primary : Color.secondary.opacity(0.4)
+          )
       }
       .buttonStyle(.plain)
-      .disabled(!canSend)
-      .accessibilityLabel("发送问题")
+      .disabled(!canSend && !isAnswering)
+      .animation(ContentMotion.quick, value: isAnswering)
+      .accessibilityLabel(isAnswering ? "停止回答" : "发送问题")
+      .accessibilityIdentifier("chat-send-button")
     }
     .padding(.horizontal, 14)
     .padding(.vertical, 10)
@@ -300,50 +336,97 @@ struct MeetingChatPanelView: View {
 
   // MARK: - 动作
 
-  /// 从当前纪要内容推导「猜你想问」：优先指向本场会议实际存在的内容
-  /// （与桌面端 ChatPanel 同一套规则）。
+  /// 「猜你想问」（与桌面端 ChatPanel 同一套规则）：指向会议真正需要交付的东西——
+  /// 谁做什么、还没定下什么、已经确认了什么；会议还没有任何内容时不给建议。
   private var suggestedQuestions: [String] {
-    var questions = ["用三句话总结这场会议"]
+    let hasContent = !meeting.transcriptSegments.isEmpty
+      || !meeting.summaryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      || (recorder.activeMeetingID == meeting.id && !recorder.liveParagraphs.isEmpty)
+    guard hasContent else { return [] }
+    var questions: [String] = []
+    if !meeting.orderedActionItems.isEmpty {
+      questions.append("谁负责哪些事项，分别什么时候交付？")
+    }
+    if !meeting.openQuestionsText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      questions.append("还有哪些未决问题需要跟进？")
+    }
     if !meeting.decisionsText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       questions.append("这次会议确认了哪些决定？")
     }
-    if !meeting.orderedActionItems.isEmpty {
-      questions.append("行动项分别由谁负责？")
+    for fallback in ["这次会议确认了什么？", "下一步要做什么？"] where !questions.contains(fallback) {
+      questions.append(fallback)
     }
-    if !meeting.openQuestionsText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-      questions.append("还有哪些未决问题？")
-    }
-    if questions.count < 3 { questions.append("会议的重点内容是什么？") }
-    return Array(questions.prefix(4))
+    return Array(questions.prefix(3))
   }
 
-  /// 发送当前草稿；失败以 inline 错误展示（不弹窗打断）。
+  /// 失败行：原因 + 「重试」（原样重发失败的问题）。
+  private func failureRow(_ failure: ChatFailure) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 8) {
+      Label(failure.message, systemImage: "exclamationmark.triangle")
+        .font(.caption)
+        .foregroundStyle(MeetingTheme.warning)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      Button("重试") {
+        retryFailed(failure)
+      }
+      .font(.caption.weight(.semibold))
+      .buttonStyle(.borderless)
+      .disabled(isAnswering)
+      .accessibilityLabel("重试：\(failure.question)")
+    }
+    .padding(.horizontal, 14)
+  }
+
+  /// 发送当前草稿。
   private func send() {
     let question = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !question.isEmpty else { return }
     send(question)
   }
 
-  /// 发送一条问题（草稿或「猜你想问」chip）；失败以 inline 错误展示。
+  /// 发送一条问题（草稿、「猜你想问」或重试）；失败由存储记录，界面就地展示并放回输入框。
   private func send(_ question: String) {
     let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !question.isEmpty, !turns.contains(where: { $0.isStreaming }) else {
+    guard !question.isEmpty, !isAnswering else { return }
+    draft = ""
+    notice = nil
+    let live = recorder.activeMeetingID == meeting.id ? recorder.liveParagraphs : []
+    let target = meeting
+    Task {
+      try? await chatStore.send(
+        question: question,
+        meeting: target,
+        liveParagraphs: live,
+        preferences: preferences
+      )
+    }
+  }
+
+  /// 重试失败的问题：输入框里还是同一个问题时一并清空，避免重复。
+  private func retryFailed(_ failure: ChatFailure) {
+    if draft.trimmingCharacters(in: .whitespacesAndNewlines) == failure.question {
+      draft = ""
+    }
+    chatStore.clearFailure(for: meeting.id)
+    send(failure.question)
+  }
+
+  /// 重新提问被停止的问题：移除那一问一答后原样重发。
+  private func retryStopped() {
+    guard let question = chatStore.takeStoppedExchange(for: meeting.id) else { return }
+    send(question)
+  }
+
+  /// 时间戳回链：跳到原文播放位置并播放（必要时挂载本会议音频，回放条随之展开）。
+  private func openCitation(_ seconds: TimeInterval) {
+    if recorder.isRecording {
+      withAnimation(ContentMotion.quick) { notice = "录音中暂不能回放原文。" }
       return
     }
-    draft = ""
-    sendError = nil
-    let live = recorder.activeMeetingID == meeting.id ? recorder.liveTranscript : ""
-    Task {
-      do {
-        try await chatStore.send(
-          question: question,
-          meeting: meeting,
-          liveTranscript: live,
-          preferences: preferences
-        )
-      } catch {
-        sendError = error.localizedDescription
-      }
+    if player.playCitation(meeting: meeting, at: seconds) {
+      withAnimation(ContentMotion.quick) { notice = nil }
+    } else {
+      withAnimation(ContentMotion.quick) { notice = "这场会议没有可回放的本机录音。" }
     }
   }
 }
@@ -351,9 +434,14 @@ struct MeetingChatPanelView: View {
 // MARK: - 气泡
 
 /// 单条消息气泡：用户右侧主色底、助手左侧浅底；助手流式未开始铺字时显示输入点。
+/// 助手回答里的时间戳渲染为回链，点按跳到原文；被停止的回答标「已停止」。
 struct ChatBubbleView: View {
   /// 展示的轮次（目标文本与打字机可见文本分开读）。
   let turn: ChatTurn
+  /// 「重新提问」（仅最后一条被停止的回答提供）。
+  var onRetryStopped: (() -> Void)? = nil
+  /// 点按时间戳回链（秒）。
+  var onCite: ((TimeInterval) -> Void)? = nil
 
   private var isUser: Bool { turn.role == "user" }
 
@@ -361,13 +449,40 @@ struct ChatBubbleView: View {
     HStack(alignment: .bottom, spacing: 8) {
       if isUser { Spacer(minLength: 28) }
       VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
-        Text(turn.displayedText)
-          .font(.subheadline)
-          .foregroundStyle(isUser ? .white : .primary)
-          .fixedSize(horizontal: false, vertical: true)
+        if isUser {
+          Text(turn.displayedText)
+            .font(.subheadline)
+            .foregroundStyle(.white)
+            .fixedSize(horizontal: false, vertical: true)
+        } else if !turn.displayedText.isEmpty {
+          Text(ChatCitationParser.attributedAnswer(turn.displayedText))
+            .font(.subheadline)
+            .foregroundStyle(.primary)
+            .tint(MeetingTheme.primaryStrong)
+            .fixedSize(horizontal: false, vertical: true)
+            .environment(\.openURL, OpenURLAction { url in
+              guard let seconds = ChatCitationParser.seconds(from: url) else {
+                return .systemAction
+              }
+              onCite?(seconds)
+              return .handled
+            })
+        }
         if !isUser, turn.isStreaming, turn.displayedText.isEmpty {
           TypingDots()
             .padding(.vertical, 4)
+        }
+        if !isUser, turn.isStopped {
+          HStack(spacing: 10) {
+            Text("已停止")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+            if let onRetryStopped {
+              Button("重新提问", action: onRetryStopped)
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.borderless)
+            }
+          }
         }
       }
       .padding(.horizontal, 13)
@@ -380,8 +495,8 @@ struct ChatBubbleView: View {
       )
       if !isUser { Spacer(minLength: 28) }
     }
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel(isUser ? "我的提问" : "AI 回答")
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel(isUser ? "我的提问" : (turn.isStopped ? "AI 回答，已停止" : "AI 回答"))
   }
 }
 

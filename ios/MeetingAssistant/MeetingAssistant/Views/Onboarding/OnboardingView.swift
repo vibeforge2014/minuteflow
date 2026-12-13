@@ -21,6 +21,8 @@ struct OnboardingView: View {
   @State private var summaryAPIKey = ""
   @State private var errorMessage: String?
   @State private var isRequestingPermission = false
+  /// 进入引导时的转录方式：从设置重新打开引导后「跳过」应恢复它，而不是重置为 Apple Speech。
+  @State private var initialTranscriptionProvider: TranscriptionProviderKind?
 
   private let pageTitles = ["欢迎", "录音权限", "语音转录", "AI 总结"]
 
@@ -49,6 +51,9 @@ struct OnboardingView: View {
     .tint(MeetingTheme.primary)
     .interactiveDismissDisabled()
     .task {
+      if initialTranscriptionProvider == nil {
+        initialTranscriptionProvider = preferences.transcriptionProvider
+      }
       transcriptionAPIKey = (try? KeychainService().load(
         account: KeychainService.transcriptionAPIKeyAccount
       )) ?? ""
@@ -281,7 +286,7 @@ struct OnboardingView: View {
       // 可以跳过模型配置，之后从设置补充。
       if page > 0 {
         Button("跳过，稍后配置") {
-          preferences.transcriptionProvider = .appleSpeech
+          preferences.transcriptionProvider = initialTranscriptionProvider ?? .appleSpeech
           preferences.hasCompletedOnboarding = true
         }
         .foregroundStyle(.secondary)

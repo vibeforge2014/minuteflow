@@ -63,7 +63,9 @@ struct RemoteWhisperService {
   ///   （请求完成后删除）；发起 HTTPS 上传（超时 180 秒）。
   func transcribe(
     audioURL: URL,
-    preferences: AppPreferences
+    preferences: AppPreferences,
+    language: String? = nil,
+    prompt: String = ""
   ) async throws -> TranscriptRecognitionResult {
     guard
       let apiKey = try KeychainService().load(
@@ -84,7 +86,8 @@ struct RemoteWhisperService {
       let bodyURL = try makeMultipartBody(
         audioURL: audioURL,
         model: preferences.transcriptionModel,
-        language: preferences.language,
+        language: language ?? preferences.language,
+        prompt: prompt,
         responseFormat: responseFormat,
         boundary: boundary
       )
@@ -267,6 +270,7 @@ struct RemoteWhisperService {
     audioURL: URL,
     model: String,
     language: String,
+    prompt: String = "",
     responseFormat: String?,
     boundary: String
   ) throws -> URL {
@@ -280,6 +284,7 @@ struct RemoteWhisperService {
         audioURL: audioURL,
         model: model,
         language: language,
+        prompt: prompt,
         responseFormat: responseFormat,
         boundary: boundary
       )
@@ -298,6 +303,7 @@ struct RemoteWhisperService {
     audioURL: URL,
     model: String,
     language: String,
+    prompt: String = "",
     responseFormat: String?,
     boundary: String
   ) throws {
@@ -313,6 +319,13 @@ struct RemoteWhisperService {
     try write("--\(boundary)\r\n")
     try write("Content-Disposition: form-data; name=\"language\"\r\n\r\n")
     try write("\(language.prefix(2))\r\n")
+
+    // 热词提示：术语表、参与者与领域热词拼成 Whisper prompt，提升专有名词准确率。
+    if !prompt.isEmpty {
+      try write("--\(boundary)\r\n")
+      try write("Content-Disposition: form-data; name=\"prompt\"\r\n\r\n")
+      try write("\(prompt)\r\n")
+    }
 
     if let responseFormat {
       try write("--\(boundary)\r\n")

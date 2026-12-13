@@ -30,12 +30,14 @@ final class AppState {
     case newMeeting
     case settings
     case importAudio
+    case releaseNotes
 
     var id: String {
       switch self {
       case .newMeeting: "newMeeting"
       case .settings: "settings"
       case .importAudio: "importAudio"
+      case .releaseNotes: "releaseNotes"
       }
     }
   }
@@ -50,6 +52,42 @@ final class AppState {
   var presentedSheet: AppSheet?
   /// 会议库搜索关键字（iPad 侧栏使用）。
   var searchText = ""
-  /// 临时 Toast 文案；非 nil 时由界面提示。
-  var toastMessage: String?
+  /// 当前 Toast；非 nil 时由根视图底部浮出。
+  var toast: AppToast?
+  /// 会议库当前筛选的主题；nil 表示「全部会议」。新建会议自动归入该主题。
+  var selectedTopicID: UUID?
+
+  /// 兼容旧调用：只带文案的提示。
+  var toastMessage: String? {
+    get { toast?.message }
+    set { toast = newValue.map { AppToast(message: $0) } }
+  }
+
+  /// 弹出 Toast；可带一个操作按钮（如「继续录音」「撤销」「打开」）。
+  func showToast(
+    _ message: String,
+    tone: AppToast.Tone = .info,
+    actionTitle: String? = nil,
+    action: (() -> Void)? = nil
+  ) {
+    toast = AppToast(message: message, tone: tone, actionTitle: actionTitle, action: action)
+  }
+}
+
+/// 一条 Toast：信息 5 秒、警告 8 秒、带操作 15 秒后自动收起（与桌面端一致）。
+struct AppToast: Identifiable, Equatable {
+  enum Tone { case info, warning }
+
+  let id = UUID()
+  let message: String
+  var tone: Tone = .info
+  var actionTitle: String?
+  var action: (() -> Void)?
+
+  var lifetime: Duration {
+    if actionTitle != nil { return .seconds(15) }
+    return tone == .warning ? .seconds(8) : .seconds(5)
+  }
+
+  static func == (lhs: AppToast, rhs: AppToast) -> Bool { lhs.id == rhs.id }
 }

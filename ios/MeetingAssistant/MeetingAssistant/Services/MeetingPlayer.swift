@@ -35,17 +35,20 @@ enum MeetingPlayerError: LocalizedError {
 ///
 /// 设计约束（与桌面端回放决策对齐）：
 /// - 只有存在已验证的本机音频资产才可用；文件缺失/不可读时不留空播放器。
-/// - 倍速在 1.0 → 1.5 → 2.0 → 0.75 间循环，本次启动会话内记忆。
+/// - 倍速档位 0.75 / 1 / 1.25 / 1.5 / 2 / 3（与桌面端一致），本次启动会话内记忆。
+/// - ±15 秒跳转；拖动进度时暂停时间回写，松手后精确定位。
 /// - 转录时间戳可跳转播放器；当前播放时间对应的片段高亮如同步歌词。
 @MainActor
 @Observable
 final class MeetingPlayer {
   // MARK: - 会话级倍速记忆
 
-  /// 倍速循环档位（与桌面端一致）。
-  private static let rateLadder: [Float] = [1.0, 1.5, 2.0, 0.75]
-  /// 本次启动会话记住的倍速下标（跨会议共享，不持久化）。
-  private static var sessionRateIndex = 0
+  /// 倍速档位（与桌面端一致，升序）。
+  nonisolated static let rateLadder: [Float] = [0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
+  /// 跳转步长（秒）。
+  nonisolated static let skipInterval: TimeInterval = 15
+  /// 本次启动会话记住的倍速下标（跨会议共享，不持久化）；默认 1×。
+  private static var sessionRateIndex = 1
 
   // MARK: - 私有属性
 
@@ -70,22 +73,42 @@ final class MeetingPlayer {
   private(set) var currentSegmentID: UUID?
   /// 面向用户的回放错误文案。
   var errorMessage: String?
+  /// 是否正在拖动进度（期间周期回调不回写 currentTime，避免滑块抖回）。
+  private(set) var isScrubbing = false
+  /// 外部请求展示回放时间轴的计数（如点按 AI 回答里的时间戳）；回放条据此展开。
+  private(set) var revealRequest = 0
+  /// 当前倍速下标：会话级静态记忆的可观察镜像（静态属性不触发视图刷新）。
+  private(set) var rateIndexSnapshot = 1
 
   /// 当前倍速（会话内记忆）。
   var rate: Float {
-    Self.rateLadder[Self.sessionRateIndex]
+    Self.rateLadder[rateIndexSnapshot]
+  }
+
+  /// 倍速显示文案：0.75× / 1× / 1.25× / 1.5× / 2× / 3×。
+  var rateLabel: String {
+    Self.rateLabel(rate)
+  }
+
+  /// 倍速文案（纯函数）。
+  nonisolated static func rateLabel(_ rate: Float) -> String {
+    var text = String(format: "%.2f", rate)
+    while text.hasSuffix("0") { text.removeLast() }
+    if text.hasSuffix(".") { text.removeLast() }
+    return "\(text)×"
   }
 
   // MARK: - 初始化
 
   /// 配置播放器并挂接时间/结束观察者。
   init() {
+    rateIndexSnapshot = Self.sessionRateIndex
     timeObserver = player.addPeriodicTimeObserver(
       forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
       queue: .main
     ) { [weak self] time in
       Task { @MainActor in
-        guard let self else { return }
+        guard let self, !self.isScrubbing else { return }
         self.currentTime = max(0, time.seconds)
         // 播到末尾自动复位（AVPlayer 默认停在末帧，isPlaying 需手动收口）。
         if self.duration > 0, self.currentTime >= self.duration - 0.05 {
@@ -137,6 +160,16 @@ final class MeetingPlayer {
         !seconds.isNaN, seconds > 0
       else { return }
       self?.duration = seconds
+    }
+  }
+
+  /// 会议音频文件变化（如继续录音后拼接）时强制重新挂载；保留大致进度。
+  func reload(meeting: MeetingRecord) {
+    let resumeAt = attachedMeetingID == meeting.id ? currentTime : 0
+    attachedMeetingID = nil
+    attach(meeting: meeting)
+    if resumeAt > 0, attachedMeetingID == meeting.id {
+      seek(to: resumeAt)
     }
   }
 
@@ -217,13 +250,79 @@ final class MeetingPlayer {
     }
   }
 
-  /// 循环切换倍速（1.0 → 1.5 → 2.0 → 0.75），会话内记忆。
+  /// 循环切换倍速（1 → 1.25 → 1.5 → 2 → 3 → 0.75 → 1），会话内记忆。
   func cycleRate() {
-    Self.sessionRateIndex =
-      (Self.sessionRateIndex + 1) % Self.rateLadder.count
+    setRateIndex((rateIndexSnapshot + 1) % Self.rateLadder.count)
+  }
+
+  /// 直接选择某一档倍速（不在档位内的值忽略）。
+  func setRate(_ value: Float) {
+    guard let index = Self.rateLadder.firstIndex(of: value) else { return }
+    setRateIndex(index)
+  }
+
+  private func setRateIndex(_ index: Int) {
+    Self.sessionRateIndex = index
+    rateIndexSnapshot = index
     if isPlaying {
       player.rate = rate
     }
+  }
+
+  /// 前后跳转（负数后退），夹在 0…duration。
+  func skip(by seconds: TimeInterval) {
+    seek(to: currentTime + seconds)
+  }
+
+  // MARK: - 拖动进度
+
+  /// 开始拖动：冻结周期回写，拖动中用宽容差快速定位（跟手）。
+  func beginScrubbing() {
+    isScrubbing = true
+  }
+
+  /// 拖动中：更新读数并快速定位到附近关键帧。
+  func scrub(to time: TimeInterval) {
+    let clamped = duration > 0 ? min(max(0, time), duration) : max(0, time)
+    currentTime = clamped
+    player.seek(
+      to: CMTime(seconds: clamped, preferredTimescale: 600),
+      toleranceBefore: CMTime(seconds: 0.5, preferredTimescale: 600),
+      toleranceAfter: CMTime(seconds: 0.5, preferredTimescale: 600)
+    )
+  }
+
+  /// 松手：精确定位到最终位置并恢复周期回写。
+  func endScrubbing() {
+    isScrubbing = false
+    seek(to: currentTime)
+  }
+
+  // MARK: - 引用跳转
+
+  /// 跳到会议时间轴的某一秒并播放（AI 回答里的时间戳回链）；必要时先挂载该会议音频。
+  /// - Returns: 是否有可回放音频。
+  @discardableResult
+  func playCitation(meeting: MeetingRecord, at seconds: TimeInterval) -> Bool {
+    if attachedMeetingID != meeting.id {
+      attach(meeting: meeting)
+    }
+    guard attachedMeetingID == meeting.id, hasAudio else { return false }
+    revealRequest += 1
+    let meetingID = meeting.id
+    Task { [weak self] in
+      // 刚挂载的条目时长异步加载；等就绪再精确定位，避免跳转被夹到 0。
+      for _ in 0..<30 {
+        guard let self, self.duration <= 0 else { break }
+        try? await Task.sleep(for: .milliseconds(100))
+      }
+      guard let self, self.attachedMeetingID == meetingID else { return }
+      self.seek(to: seconds)
+      if !self.isPlaying {
+        self.play()
+      }
+    }
+    return true
   }
 
   // MARK: - 转录同步

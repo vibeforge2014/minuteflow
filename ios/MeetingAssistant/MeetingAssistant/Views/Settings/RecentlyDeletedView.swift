@@ -15,6 +15,7 @@ struct RecentlyDeletedView: View {
   /// 全部会议（按更新时间倒序）。
   @Query(sort: \MeetingRecord.updatedAt, order: .reverse)
   private var meetings: [MeetingRecord]
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     List {
@@ -35,8 +36,11 @@ struct RecentlyDeletedView: View {
             }
             Spacer()
             Button("恢复") {
-              meeting.isDeleted = false
-              meeting.updatedAt = .now
+              // 行从这里收起、回到会议库：用平滑弹簧让离开可被看见。
+              withAnimation(reduceMotion ? nil : ContentMotion.content) {
+                meeting.isDeleted = false
+                meeting.updatedAt = .now
+              }
             }
             .buttonStyle(.bordered)
           }
@@ -52,5 +56,3 @@ struct RecentlyDeletedView: View {
     meetings.filter(\.isDeleted)
   }
 }
-
-// MARK: - 首次引导

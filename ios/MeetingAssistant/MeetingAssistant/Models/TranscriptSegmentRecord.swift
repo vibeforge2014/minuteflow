@@ -30,6 +30,12 @@ final class TranscriptSegmentRecord {
   var isFinal: Bool
   /// 创建时间。
   var createdAt: Date
+  /// AI 校对或替换前的原始识别文本；非 nil 时可一键恢复原稿。
+  var rawText: String? = nil
+  /// 是否已由 AI 校对修正。
+  var isCorrected: Bool = false
+  /// 识别置信度（0–1）；nil 表示引擎未提供。低于 0.55 视为存疑。
+  var confidence: Double? = nil
   /// 所属会议（多对一）；与 MeetingRecord.transcriptSegments 互为 inverse。
   /// 迁移注意：关系名与 inverse 键路径不可修改，否则需要自定义迁移。
   var meeting: MeetingRecord?
@@ -53,8 +59,10 @@ final class TranscriptSegmentRecord {
     text: String,
     isFinal: Bool = true,
     createdAt: Date = .now,
+    confidence: Double? = nil,
     meeting: MeetingRecord? = nil
   ) {
+    self.confidence = confidence
     self.id = id
     self.startTime = startTime
     self.endTime = endTime
@@ -63,5 +71,14 @@ final class TranscriptSegmentRecord {
     self.isFinal = isFinal
     self.createdAt = createdAt
     self.meeting = meeting
+  }
+
+  /// 低置信阈值（与桌面端 transcript-confidence 一致）。
+  static let lowConfidenceThreshold = 0.55
+
+  /// 是否为存疑片段（置信度低于阈值）。
+  var isLowConfidence: Bool {
+    guard let confidence else { return false }
+    return confidence < Self.lowConfidenceThreshold
   }
 }

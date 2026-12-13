@@ -18,6 +18,8 @@ enum MeetingStatus: String, Codable, CaseIterable {
   case recording
   case processing
   case completed
+  /// 录音被意外打断（App 被系统终止等）；下次启动时由恢复逻辑标记。
+  case interrupted
 
   /// 面向用户的中文状态文案。
   var title: String {
@@ -26,6 +28,7 @@ enum MeetingStatus: String, Codable, CaseIterable {
     case .recording: "会议进行中"
     case .processing: "录音处理中"
     case .completed: "会后整理"
+    case .interrupted: "录音已中断"
     }
   }
 }
@@ -84,6 +87,25 @@ final class MeetingRecord {
   var visualSummaryData: Data?
   /// 视觉版所依据的普通纪要更新时间，用于判断过期。
   var visualSummarySourceUpdatedAt: Date?
+
+  // MARK: 与桌面端对齐新增的字段（均带默认值，支持 SwiftData 轻量迁移）
+
+  /// 所属主题 id（弱关联 MeetingTopic.id）；nil 表示未归类。
+  var topicID: UUID? = nil
+  /// 一句话会议概览（AI 纪要生成）。
+  var summaryOverview: String = ""
+  /// 自动识别出的会议类型（如「技术研讨会」）。
+  var detectedMeetingType: String = ""
+  /// 生成本纪要时使用的模板 id（SummaryTemplate.rawValue）。
+  var summaryTemplateID: String = ""
+  /// 生成本纪要时使用的质量档位（ProcessingQuality.rawValue）。
+  var summaryQualityRaw: String = ""
+  /// 高精度档事实核验结果说明；空表示未核验。
+  var summaryVerificationNote: String = ""
+  /// 转写或标题在纪要生成后又被修改：提示「更新纪要」。
+  var summaryIsStale: Bool = false
+  /// 上一次自动纪要覆盖到的转录片段数（避免内容未增长时反复请求）。
+  var summarySourceSegmentCount: Int = 0
 
   /// 转录片段（一对多）；deleteRule .cascade 表示删除会议时一并删除全部片段，
   /// inverse 指向 TranscriptSegmentRecord.meeting 完成双向绑定。
@@ -291,6 +313,9 @@ final class MeetingRecord {
     openQuestionsText = summary.openQuestions.map { "• \($0)" }.joined(separator: "\n")
     risksText = summary.risks.map { "• \($0)" }.joined(separator: "\n")
     nextStepsText = summary.nextSteps.map { "• \($0)" }.joined(separator: "\n")
+    if let overview = summary.overview, !overview.isEmpty { summaryOverview = overview }
+    summaryIsStale = false
+    summarySourceSegmentCount = transcriptSegments.count
     lastSummaryAt = .now
     updatedAt = .now
     if var previous = visualSummary {
@@ -305,6 +330,21 @@ final class MeetingRecord {
     }
   }
 
+
+  /// 应用流水线结果：纪要正文 + 会议类型、模板、质量档位与核验说明。
+  func apply(outcome: SummaryOutcome, template: SummaryTemplate, quality: ProcessingQuality) {
+    apply(summary: outcome.draft)
+    detectedMeetingType = outcome.meetingType
+    summaryTemplateID = template.rawValue
+    summaryQualityRaw = quality.rawValue
+    summaryVerificationNote = outcome.verificationNote
+  }
+
+  /// 转写、标题等纪要来源在纪要生成后被修改：标记纪要待更新。
+  func markSummaryStaleIfNeeded() {
+    guard lastSummaryAt != nil, !summaryIsStale else { return }
+    summaryIsStale = true
+  }
 
   /// 保存经过校验的视觉纪要；普通纪要始终保留为事实源。
   func apply(visualSummary: VisualSummary) throws {

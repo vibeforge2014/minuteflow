@@ -120,7 +120,7 @@ struct StatusPill: View {
     switch status {
     case .draft: .secondary
     case .recording: MeetingTheme.success
-    case .processing: MeetingTheme.warning
+    case .processing, .interrupted: MeetingTheme.warning
     case .completed: MeetingTheme.primary
     }
   }

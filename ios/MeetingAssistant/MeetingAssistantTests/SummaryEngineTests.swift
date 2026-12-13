@@ -159,6 +159,7 @@ final class SummaryEngineTests: XCTestCase {
       MeetingRecord.self,
       TranscriptSegmentRecord.self,
       ActionItemRecord.self,
+      MeetingTopic.self,
     ])
     let configuration = ModelConfiguration(
       schema: schema,

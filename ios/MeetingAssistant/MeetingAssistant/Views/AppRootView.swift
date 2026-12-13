@@ -38,6 +38,10 @@ struct AppRootView: View {
   @State private var isFileImporterPresented = false
   /// 播种失败文案（alert 展示）。
   @State private var seedError: String?
+  /// 已暂存、等待确认导入的文件。
+  @State private var stagedImport: StagedImport?
+  /// 每场会议上次自动纪要时的实时文本长度。
+  @State private var autoSummaryLiveLength: [UUID: Int] = [:]
 
   // MARK: - 视图内容
 
@@ -73,6 +77,8 @@ struct AppRootView: View {
             uitestingInitialTask: Self.uitestingSettingsTask
           )
         }
+      case .releaseNotes:
+        NavigationStack { ReleaseNotesView(showsDoneButton: true) }
       case .importAudio:
         ImportHelpView {
           appState.presentedSheet = nil
@@ -86,33 +92,37 @@ struct AppRootView: View {
       allowedContentTypes: [.audio, .movie],
       allowsMultipleSelection: false
     ) { result in
-      guard case .success(let urls) = result, let url = urls.first else {
-        if case .failure(let error) = result {
-          importCoordinator.errorMessage = error.localizedDescription
-        }
-        return
-      }
-      Task {
+      switch result {
+      case .success(let urls):
+        guard let url = urls.first else { return }
         do {
-          let meeting = try await importCoordinator.importAudio(
-            from: url,
-            preferences: preferences,
-            modelContext: modelContext
-          )
-          appState.selectedMeetingID = meeting.id
+          stagedImport = try importCoordinator.stage(url)
         } catch {
           importCoordinator.errorMessage = error.localizedDescription
         }
+      case .failure(let error):
+        importCoordinator.errorMessage = error.localizedDescription
       }
     }
-    // 导入中显示全屏进度遮罩。
-    .overlay {
+    // 选中文件后确认标题与处理选项，再在后台导入。
+    .sheet(item: $stagedImport) { staged in
+      ImportOptionsView(
+        staged: staged,
+        onConfirm: { options in runImport(staged, options: options) },
+        onCancel: { importCoordinator.discard(staged) }
+      )
+    }
+    // 导入在后台进行：顶部进度胶囊不阻挡继续浏览与编辑。
+    .overlay(alignment: .top) {
       if importCoordinator.isImporting {
         ImportProgressOverlay(text: importCoordinator.progressText)
-          .transition(ContentMotion.insertion(reduceMotion: reduceMotion))
+          .padding(.top, 6)
+          .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
       }
     }
     .animation(reduceMotion ? ContentMotion.quick : ContentMotion.content, value: importCoordinator.isImporting)
+    // 全局 Toast（底部浮出，可下滑收起）。
+    .overlay { ToastHost() }
     // 导入失败提示。
     .alert(
       "无法导入",
@@ -148,6 +158,7 @@ struct AppRootView: View {
     }
     // 首启播种演示数据并默认选中最近一场会议。
     .task {
+      runLaunchMaintenance()
       do {
         try DemoDataSeeder.seedIfNeeded(modelContext: modelContext)
         if appState.selectedMeetingID == nil {
@@ -164,6 +175,17 @@ struct AppRootView: View {
         appState.selectedMeetingID = activeMeetings.first?.id
       }
     }
+    // 收紧录音保留期限后立即清理过期音频（不必等到下次启动）。
+    .onChange(of: preferences.retention) { _, _ in
+      let report = LaunchMaintenance.run(
+        modelContext: modelContext,
+        preferences: preferences,
+        activeRecordingMeetingID: recorder.activeMeetingID
+      )
+      if report.prunedRecordings > 0 {
+        appState.showToast("已清理 \(report.prunedRecordings) 份过期录音，笔记与转写均保留")
+      }
+    }
     // 录音到达自动纪要间隔时刷新当前会议纪要。
     .onChange(of: recorder.summaryTick) { _, _ in
       guard let meeting = activeRecordingMeeting else { return }
@@ -172,6 +194,61 @@ struct AppRootView: View {
   }
 
   // MARK: - 私有辅助
+
+  /// 后台导入：完成后提示并可一键打开；纪要失败单独提示（转写已保存）。
+  private func runImport(_ staged: StagedImport, options: ImportOptions) {
+    Task {
+      do {
+        let meeting = try await importCoordinator.importStaged(
+          staged,
+          options: options,
+          preferences: preferences,
+          modelContext: modelContext
+        )
+        let meetingID = meeting.id
+        if let failure = importCoordinator.summaryFailure {
+          importCoordinator.summaryFailure = nil
+          appState.showToast("「\(meeting.title)」已转写，纪要生成失败：\(failure)", tone: .warning)
+        } else {
+          let ready = meeting.lastSummaryAt != nil ? "转写与纪要已就绪" : "转写已就绪"
+          appState.showToast("「\(meeting.title)」的\(ready)", actionTitle: "打开") {
+            appState.selectedMeetingID = meetingID
+          }
+        }
+        if horizontalSizeClass == .regular { appState.selectedMeetingID = meetingID }
+      } catch {
+        importCoordinator.errorMessage = error.localizedDescription
+      }
+    }
+  }
+
+  /// 启动维护：中断恢复与录音保留期清理；升级后首次启动提示查看更新内容。
+  private func runLaunchMaintenance() {
+    let report = LaunchMaintenance.run(
+      modelContext: modelContext,
+      preferences: preferences,
+      activeRecordingMeetingID: recorder.activeMeetingID
+    )
+    if let first = report.interruptedTitles.first {
+      appState.showToast(
+        report.interruptedTitles.count == 1
+          ? "「\(first)」的录音意外中断，已保存的音频和转写都还在。"
+          : "\(report.interruptedTitles.count) 场会议的录音意外中断，已保存的内容都还在。",
+        tone: .warning
+      )
+      return
+    }
+    let version = ReleaseNotes.currentVersion
+    if preferences.hasCompletedOnboarding, !version.isEmpty, preferences.lastSeenVersion != version {
+      let isUpgrade = !preferences.lastSeenVersion.isEmpty
+      preferences.lastSeenVersion = version
+      if isUpgrade, ReleaseNotes.current != nil {
+        appState.showToast("已更新至 \(version)", actionTitle: "查看更新内容") {
+          appState.presentedSheet = .releaseNotes
+        }
+      }
+    }
+  }
 
   /// 过滤掉软删除会议后的列表。
   private var activeMeetings: [MeetingRecord] {
@@ -208,43 +285,55 @@ struct AppRootView: View {
     }
   }
 
-  /// 汇总当前转录（含实时文本）与笔记生成纪要并应用；失败时以 Toast 提示。
-  /// - 副作用：修改 meeting 字段并保存 SwiftData；远程模式下发起网络调用。
+  /// 录音中按间隔滚动更新纪要（快速档）；新增内容不足时跳过，避免反复请求同样的内容。
+  /// - 副作用：修改 meeting 字段并保存 SwiftData；发起网络调用。
   private func refreshSummary(for meeting: MeetingRecord) async {
+    guard preferences.summaryProvider == .openAICompatible else { return }
+    let liveLength = recorder.liveTranscript.count
+    let previous = autoSummaryLiveLength[meeting.id] ?? 0
+    let newSegments = meeting.transcriptSegments.count - meeting.summarySourceSegmentCount
+    // 与桌面端一致：约 30 秒新语音（按 80 字估算）或 4 段新定稿才触发。
+    guard liveLength - previous >= 80 || newSegments >= 4 else { return }
+    autoSummaryLiveLength[meeting.id] = liveLength
     do {
-      let draft = try await SummaryService().summarize(
-        transcript: meeting.transcriptText + "\n" + recorder.liveTranscript,
-        notes: meeting.personalNotes,
+      let template = meeting.summaryTemplateID.isEmpty
+        ? preferences.summaryTemplate : SummaryTemplate.byID(meeting.summaryTemplateID)
+      let request = SummaryRequest.from(
+        meeting: meeting,
+        liveTail: recorder.liveTranscript,
+        template: template,
+        quality: .fast,
         preferences: preferences
       )
-      withAnimation(ContentMotion.content) { meeting.apply(summary: draft) }
+      let outcome = try await SummaryPipeline.run(request, preferences: preferences)
+      withAnimation(ContentMotion.content) {
+        meeting.apply(outcome: outcome, template: template, quality: .fast)
+      }
       try modelContext.save()
     } catch {
-      appState.toastMessage = "自动纪要稍后重试：\(error.localizedDescription)"
+      appState.showToast("自动纪要稍后重试：\(error.localizedDescription)", tone: .warning)
     }
   }
 }
 
-/// 全屏导入进度遮罩（毛玻璃卡片 + 转圈 + 进度文案）。
+/// 后台导入进度胶囊（顶部浮出，不遮挡内容）。
 private struct ImportProgressOverlay: View {
-  /// 进度文案。
   let text: String
 
   var body: some View {
-    ZStack {
-      Color.black.opacity(0.18)
-        .ignoresSafeArea()
-      VStack(spacing: 14) {
-        ProgressView()
-          .controlSize(.large)
-        Text(text)
-          .font(.headline)
-          .contentTransition(.opacity)
-          .animation(ContentMotion.quick, value: text)
-      }
-      .padding(28)
-      .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+    HStack(spacing: 10) {
+      ProgressView().controlSize(.small)
+      Text(text)
+        .font(.subheadline.weight(.medium))
+        .lineLimit(1)
+        .contentTransition(.opacity)
+        .animation(ContentMotion.quick, value: text)
     }
+    .padding(.horizontal, 16)
+    .padding(.vertical, 10)
+    .background(.regularMaterial, in: Capsule())
+    .overlay(Capsule().stroke(MeetingTheme.divider))
+    .shadow(color: .black.opacity(0.1), radius: 10, y: 4)
     .accessibilityElement(children: .combine)
     .accessibilityLabel(text)
   }
@@ -262,5 +351,6 @@ private struct ImportProgressOverlay: View {
         MeetingRecord.self,
         TranscriptSegmentRecord.self,
         ActionItemRecord.self,
+        MeetingTopic.self,
       ], inMemory: true)
 }

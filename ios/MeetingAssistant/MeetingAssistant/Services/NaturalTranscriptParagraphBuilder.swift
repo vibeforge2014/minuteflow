@@ -16,6 +16,8 @@ struct TranscriptFragment: Identifiable, Equatable {
   let speaker: String
   let text: String
   let isFinal: Bool
+  /// 识别置信度（0~1）；引擎未给出（或部分结果恒为 0）时为 nil。
+  let confidence: Double?
 
   init(
     id: UUID = UUID(),
@@ -23,7 +25,8 @@ struct TranscriptFragment: Identifiable, Equatable {
     endTime: TimeInterval,
     speaker: String,
     text: String,
-    isFinal: Bool = true
+    isFinal: Bool = true,
+    confidence: Double? = nil
   ) {
     self.id = id
     self.startTime = startTime
@@ -31,6 +34,7 @@ struct TranscriptFragment: Identifiable, Equatable {
     self.speaker = speaker
     self.text = text
     self.isFinal = isFinal
+    self.confidence = confidence
   }
 }
 
@@ -42,6 +46,17 @@ struct NaturalTranscriptParagraph: Identifiable, Equatable {
   var speaker: String
   var text: String
   var isFinal: Bool
+  /// 段内片段置信度按字数加权的平均值；没有任何片段带置信度时为 nil。
+  var confidence: Double? = nil
+
+  /// 时间轴整体平移（继续录音时新段落接在已有录音之后）。
+  func shifted(by offset: TimeInterval) -> NaturalTranscriptParagraph {
+    guard offset != 0 else { return self }
+    var copy = self
+    copy.startTime += offset
+    copy.endTime += offset
+    return copy
+  }
 }
 
 /// 一次转录调用的全文与原子片段；支持时间片的服务填写 fragments，否则走全文降级。
@@ -121,33 +136,49 @@ enum NaturalTranscriptParagraphBuilder {
 
   /// 按自然发言边界整理片段；第一片的 UUID 作为段落稳定 ID。
   static func paragraphs(from fragments: [TranscriptFragment]) -> [NaturalTranscriptParagraph] {
-    fragments
+    var paragraphs: [NaturalTranscriptParagraph] = []
+    // 与 paragraphs 一一对应的置信度累加器（加权和, 权重）；只统计带置信度的片段。
+    var confidenceTotals: [(sum: Double, weight: Double)] = []
+    let ordered = fragments
       .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
       .sorted { $0.startTime < $1.startTime }
-      .reduce(into: [NaturalTranscriptParagraph]()) { paragraphs, fragment in
-        let current = NaturalTranscriptParagraph(
-          id: fragment.id,
-          startTime: fragment.startTime,
-          endTime: max(fragment.startTime, fragment.endTime),
-          speaker: fragment.speaker,
-          text: fragment.text.trimmingCharacters(in: .whitespacesAndNewlines),
-          isFinal: fragment.isFinal
-        )
-        guard var previous = paragraphs.last,
-          canMerge(previous, current)
-        else {
-          paragraphs.append(current)
-          return
-        }
-
-        let spacer = needsLatinSpacer(previous.text, current.text) ? " " : ""
-        previous.endTime = max(previous.endTime, current.endTime)
-        previous.isFinal = previous.isFinal && current.isFinal
-        if !normalized(previous.text).contains(normalized(current.text)) {
-          previous.text += spacer + current.text
-        }
-        paragraphs[paragraphs.count - 1] = previous
+    for fragment in ordered {
+      let text = fragment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+      let weight = Double(max(1, normalized(text).count))
+      let contribution: (sum: Double, weight: Double) = fragment.confidence.map {
+        (min(1, max(0, $0)) * weight, weight)
+      } ?? (0, 0)
+      let current = NaturalTranscriptParagraph(
+        id: fragment.id,
+        startTime: fragment.startTime,
+        endTime: max(fragment.startTime, fragment.endTime),
+        speaker: fragment.speaker,
+        text: text,
+        isFinal: fragment.isFinal,
+        confidence: fragment.confidence.map { min(1, max(0, $0)) }
+      )
+      guard var previous = paragraphs.last,
+        canMerge(previous, current)
+      else {
+        paragraphs.append(current)
+        confidenceTotals.append(contribution)
+        continue
       }
+
+      let spacer = needsLatinSpacer(previous.text, current.text) ? " " : ""
+      previous.endTime = max(previous.endTime, current.endTime)
+      previous.isFinal = previous.isFinal && current.isFinal
+      if !normalized(previous.text).contains(normalized(current.text)) {
+        previous.text += spacer + current.text
+      }
+      var totals = confidenceTotals[confidenceTotals.count - 1]
+      totals.sum += contribution.sum
+      totals.weight += contribution.weight
+      confidenceTotals[confidenceTotals.count - 1] = totals
+      previous.confidence = totals.weight > 0 ? totals.sum / totals.weight : nil
+      paragraphs[paragraphs.count - 1] = previous
+    }
+    return paragraphs
   }
 
   /// 只有全文时按句末标点拆分，并按非标点文字长度分配近似时间。

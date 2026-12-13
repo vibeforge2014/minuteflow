@@ -231,6 +231,45 @@ struct SummaryService {
     }
   }
 
+  // MARK: - 流水线共用
+
+  /// 解析在线纪要模型的端点与密钥；未配置时抛出可读错误。
+  func chatContext(preferences: AppPreferences) throws -> (endpoint: URL, apiKey: String) {
+    guard preferences.summaryProvider == .openAICompatible else {
+      throw SummaryServiceError.server("请先在「设置 → AI 总结」配置模型。")
+    }
+    guard
+      let apiKey = try KeychainService().load(account: KeychainService.summaryAPIKeyAccount),
+      !apiKey.isEmpty
+    else {
+      throw SummaryServiceError.missingAPIKey
+    }
+    guard let endpoint = endpoint(baseURL: preferences.summaryBaseURL, path: "chat/completions") else {
+      throw SummaryServiceError.invalidEndpoint
+    }
+    return (endpoint, apiKey)
+  }
+
+  /// 发一次要求严格 JSON 的请求，返回剥掉围栏后的 JSON 文本。
+  func completeJSON(
+    system: String,
+    user: String,
+    preferences: AppPreferences,
+    temperature: Double = 0.2
+  ) async throws -> String {
+    let context = try chatContext(preferences: preferences)
+    let content = try await requestChatCompletion(
+      endpoint: context.endpoint,
+      apiKey: context.apiKey,
+      model: preferences.summaryModel,
+      systemPrompt: system,
+      userPrompt: user,
+      temperature: temperature,
+      errorPrefix: "模型请求失败"
+    )
+    return Self.extractJSONObject(from: content)
+  }
+
   // MARK: - 私有方法
 
   /// 专用 300s 会话：URLSession.shared 默认 resource 超时较长但 request 超时仅 60s。
@@ -243,7 +282,7 @@ struct SummaryService {
 
   /// 向 OpenAI 兼容端点发 SSE 流式请求并拼接 delta.content；
   /// 若网关返回非流式 JSON 自动直接解包；若 400/404/422 不认 stream 或 response_format 则剥离重试。
-  private func requestChatCompletion(
+  func requestChatCompletion(
     endpoint: URL,
     apiKey: String,
     model: String,
@@ -369,7 +408,7 @@ struct SummaryService {
   }
 
   /// 剥离推理模型可能内联的 `<think>...</think>` 与 Markdown 代码围栏，提取 JSON 对象。
-  private static func extractJSONObject(from raw: String) -> String {
+  static func extractJSONObject(from raw: String) -> String {
     var text = raw.replacingOccurrences(
       of: "<think>[\\s\\S]*?</think>",
       with: "",

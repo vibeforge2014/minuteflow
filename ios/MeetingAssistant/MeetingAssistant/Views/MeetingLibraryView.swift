@@ -7,6 +7,7 @@
 //  所属层：视图层。
 //
 
+import SwiftData
 import SwiftUI
 
 /// 会议库侧栏视图。
@@ -26,6 +27,8 @@ struct MeetingLibraryView: View {
   let onImport: () -> Void
   /// 快速开会启动失败的错误文案（alert 展示）。
   @State private var quickStartError: String?
+  /// 全部主题（按创建时间）。
+  @Query(sort: \MeetingTopic.createdAt) private var topics: [MeetingTopic]
 
   var body: some View {
     @Bindable var appState = appState
@@ -36,20 +39,49 @@ struct MeetingLibraryView: View {
         .padding(.horizontal, 14)
         .padding(.bottom, 10)
 
+      TopicShelfView(topics: topics, meetings: meetings)
+        .padding(.bottom, 6)
+
       // List(selection:) 双向绑定选中会议，驱动中栏/右栏内容。
+      let snapshot = LibrarySnapshot(
+        meetings: meetings,
+        topicID: appState.selectedTopicID,
+        query: appState.searchText
+      )
       List(selection: $appState.selectedMeetingID) {
-        if !favoriteMeetings.isEmpty {
-          Section("收藏") {
-            meetingRows(favoriteMeetings)
+        ForEach(snapshot.groups) { group in
+          Section(group.label) {
+            ForEach(group.hits) { hit in
+              MeetingLibraryRow(
+                meeting: hit.meeting,
+                query: appState.searchText,
+                snippet: hit.snippet,
+                topic: appState.selectedTopicID == nil ? topic(for: hit.meeting) : nil
+              )
+              .tag(hit.meeting.id)
+              .meetingRowActions(hit.meeting, topics: topics) {
+                if appState.selectedMeetingID == hit.meeting.id {
+                  appState.selectedMeetingID = meetings.first { $0.id != hit.meeting.id && !$0.isDeleted }?.id
+                }
+              }
+            }
           }
-        }
-        Section("最近会议") {
-          meetingRows(nonFavoriteMeetings)
         }
       }
       .themedList()
       .listStyle(.sidebar)
       .scrollContentBackground(.hidden)
+      .overlay {
+        if snapshot.isEmpty {
+          LibraryEmptyState(
+            isSearching: snapshot.isSearching,
+            query: appState.searchText,
+            topicName: selectedTopic?.name,
+            onClearSearch: { appState.searchText = "" }
+          )
+        }
+      }
+      .animation(ContentMotion.content, value: snapshot.groups.flatMap { $0.hits.map(\.id) })
 
       libraryFooter
     }
@@ -130,39 +162,6 @@ struct MeetingLibraryView: View {
     }
   }
 
-  /// 渲染会议行：左滑收藏/取消收藏，右滑软删除（移到最近删除）。
-  @ViewBuilder
-  private func meetingRows(_ values: [MeetingRecord]) -> some View {
-    ForEach(values) { meeting in
-      MeetingLibraryRow(meeting: meeting)
-        .tag(meeting.id)
-        .swipeActions(edge: .leading) {
-          Button {
-            meeting.isFavorite.toggle()
-          } label: {
-            Label(
-              meeting.isFavorite ? "取消收藏" : "收藏",
-              systemImage: meeting.isFavorite ? "star.slash" : "star"
-            )
-          }
-          .tint(.yellow)
-        }
-        .swipeActions(edge: .trailing) {
-          Button(role: .destructive) {
-            meeting.isDeleted = true
-            if appState.selectedMeetingID == meeting.id {
-              appState.selectedMeetingID =
-                filteredMeetings.first {
-                  $0.id != meeting.id
-                }?.id
-            }
-          } label: {
-            Label("移到最近删除", systemImage: "trash")
-          }
-        }
-    }
-  }
-
   /// 侧栏底栏：设置入口与导入入口。
   private var libraryFooter: some View {
     HStack {
@@ -185,32 +184,14 @@ struct MeetingLibraryView: View {
     }
   }
 
-  // MARK: - 过滤辅助
+  // MARK: - 主题辅助
 
-  /// 过滤后的收藏会议。
-  private var favoriteMeetings: [MeetingRecord] {
-    filteredMeetings.filter(\.isFavorite)
+  private var selectedTopic: MeetingTopic? {
+    topics.first { $0.id == appState.selectedTopicID }
   }
 
-  /// 过滤后的非收藏（最近）会议。
-  private var nonFavoriteMeetings: [MeetingRecord] {
-    filteredMeetings.filter { !$0.isFavorite }
-  }
-
-  /// 按搜索词过滤（匹配标题/标签/笔记/纪要/转录，大小写不敏感）。
-  private var filteredMeetings: [MeetingRecord] {
-    let query = appState.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !query.isEmpty else { return meetings }
-    return meetings.filter { meeting in
-      [
-        meeting.title,
-        meeting.tagsText,
-        meeting.personalNotes,
-        meeting.summaryText,
-        meeting.transcriptText,
-      ]
-      .contains { $0.localizedCaseInsensitiveContains(query) }
-    }
+  private func topic(for meeting: MeetingRecord) -> MeetingTopic? {
+    topics.first { $0.id == meeting.topicID }
   }
 
   // MARK: - 快速开会
@@ -219,59 +200,18 @@ struct MeetingLibraryView: View {
   private func startQuickMeeting() {
     Task {
       do {
-        _ = try await MeetingQuickStart.createAndStartRecording(
+        let meeting = try await MeetingQuickStart.createAndStartRecording(
           in: modelContext,
           appState: appState,
           recorder: recorder,
           preferences: preferences
         )
+        // 在主题内新建的会议自动归入当前主题（与桌面端一致）。
+        meeting.topicID = appState.selectedTopicID
+        try? modelContext.save()
       } catch {
         quickStartError = error.localizedDescription
       }
     }
-  }
-}
-
-/// 会议库行：标题（录音中带红点/星标）+ 日期、时长与状态摘要。
-/// iPad 侧栏与 iPhone 会议列表共用。
-struct MeetingLibraryRow: View {
-  /// 展示的会议。
-  let meeting: MeetingRecord
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 7) {
-      HStack(spacing: 7) {
-        // 录音中的会议显示红色呼吸圆点。
-        if meeting.status == .recording {
-          Circle()
-            .fill(.red)
-            .frame(width: 7, height: 7)
-        }
-        Text(meeting.title)
-          .font(.subheadline.weight(.medium))
-          .lineLimit(1)
-        Spacer(minLength: 4)
-        if meeting.isFavorite {
-          Image(systemName: "star.fill")
-            .font(.caption2)
-            .foregroundStyle(.yellow)
-        }
-      }
-      HStack(spacing: 8) {
-        Text(MeetingFormatters.shortDate(meeting.startedAt))
-        Text(MeetingFormatters.compactDuration(meeting.duration))
-        if meeting.status == .recording {
-          Text("进行中")
-            .foregroundStyle(MeetingTheme.success)
-        }
-      }
-      .font(.caption)
-      .foregroundStyle(.secondary)
-    }
-    .padding(.vertical, 3)
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel(
-      "\(meeting.title)，\(meeting.status.title)，时长 \(MeetingFormatters.compactDuration(meeting.duration))"
-    )
   }
 }

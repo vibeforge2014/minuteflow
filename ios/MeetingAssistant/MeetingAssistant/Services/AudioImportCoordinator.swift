@@ -34,6 +34,34 @@ enum AudioImportError: LocalizedError {
 }
 
 /// 重新转录的前置校验错误（与桌面端文案一致）。
+/// 已复制进沙盒、等待确认导入的音频。
+struct StagedImport: Identifiable, Equatable {
+  let url: URL
+  let originalName: String
+  let duration: TimeInterval
+  let byteCount: Int
+
+  var id: URL { url }
+}
+
+/// 本次导入的处理选项（对齐桌面端导入抽屉）。
+struct ImportOptions {
+  var title: String
+  var language: String
+  /// 本次导入额外术语（≤180 字，按、，,；; 与换行拆分）。
+  var extraTerms: [String] = []
+  var autoSummarize = true
+  var topicID: UUID? = nil
+
+  static func parseTerms(_ text: String) -> [String] {
+    var seen = Set<String>()
+    return String(text.prefix(180))
+      .split(whereSeparator: { "、，,；;".contains($0) || $0.isNewline })
+      .map { $0.trimmingCharacters(in: .whitespaces) }
+      .filter { !$0.isEmpty && seen.insert($0).inserted }
+  }
+}
+
 enum RetranscribeError: LocalizedError {
   case noArchivedAudio
   case recordingActive
@@ -65,89 +93,114 @@ final class AudioImportCoordinator {
 
   // MARK: - 导入流程
 
-  /// 导入一段外部音频并生成已完成转录的会议。
-  ///
-  /// - Parameters:
-  ///   - sourceURL: 文件选择器返回的（可能受安全作用域保护的）音频 URL。
-  ///   - preferences: 用户偏好，决定转录 Provider 与语言。
-  ///   - modelContext: SwiftData 写入上下文。
-  /// - Returns: 新建的 MeetingRecord。
-  /// - 副作用：访问安全作用域资源；复制文件到 Application Support/Imports；
-  ///   插入并保存 SwiftData 数据；转录失败时会议停留在 processing 状态并记录错误。
+  /// 把文件选择器返回的音频复制进沙盒（确认导入前先暂存，取消时删除）。
+  func stage(_ sourceURL: URL) throws -> StagedImport {
+    let didStartAccess = sourceURL.startAccessingSecurityScopedResource()
+    defer { if didStartAccess { sourceURL.stopAccessingSecurityScopedResource() } }
+    let url = try copyIntoAppStorage(sourceURL)
+    return StagedImport(
+      url: url,
+      originalName: sourceURL.deletingPathExtension().lastPathComponent,
+      duration: audioDuration(at: url),
+      byteCount: (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+    )
+  }
+
+  /// 放弃暂存的导入文件。
+  func discard(_ staged: StagedImport) {
+    try? FileManager.default.removeItem(at: staged.url)
+  }
+
+  /// 兼容入口：按默认选项直接导入。
   func importAudio(
     from sourceURL: URL,
     preferences: AppPreferences,
     modelContext: ModelContext
   ) async throws -> MeetingRecord {
+    let staged = try stage(sourceURL)
+    return try await importStaged(
+      staged,
+      options: ImportOptions(title: staged.originalName, language: preferences.language),
+      preferences: preferences,
+      modelContext: modelContext
+    )
+  }
+
+  /// 导入已暂存的音频：建会议占位 → 转录（带热词）→ 可选自动生成纪要。
+  /// - 副作用：插入并保存 SwiftData；失败时会议停留在 processing 状态并记录错误。
+  func importStaged(
+    _ staged: StagedImport,
+    options: ImportOptions,
+    preferences: AppPreferences,
+    modelContext: ModelContext
+  ) async throws -> MeetingRecord {
     isImporting = true
-    progressText = "正在复制音频…"
+    progressText = "正在准备音频…"
     errorMessage = nil
     defer {
       isImporting = false
       progressText = ""
     }
 
-    // 文件选择器返回的 URL 可能需要安全作用域才能读取。
-    let didStartAccess = sourceURL.startAccessingSecurityScopedResource()
-    defer {
-      if didStartAccess {
-        sourceURL.stopAccessingSecurityScopedResource()
-      }
-    }
-
-    // 先复制进沙盒，再创建“导入录音”会议占位并立即落盘。
-    let importedURL = try copyIntoAppStorage(sourceURL)
+    let title = options.title.trimmingCharacters(in: .whitespacesAndNewlines)
     let meeting = MeetingRecord(
-      title: sourceURL.deletingPathExtension().lastPathComponent,
+      title: title.isEmpty ? staged.originalName : title,
       status: .processing,
       meetingMode: "导入录音",
-      audioFilename: importedURL.lastPathComponent
+      tagsText: "导入",
+      audioFilename: staged.url.lastPathComponent
     )
+    meeting.topicID = options.topicID
     modelContext.insert(meeting)
     try modelContext.save()
 
-    progressText = "正在转录音频…"
+    progressText = "正在转录「\(meeting.title)」…"
     do {
-      // 按偏好选择转录路径：Apple Speech（本地系统）或远程 Whisper（网络）。
-      let recognition: TranscriptRecognitionResult
-      switch preferences.transcriptionProvider {
-      case .appleSpeech:
-        recognition = try await transcribe(
-          url: importedURL,
-          language: preferences.language
-        )
-      case .remoteWhisper:
-        recognition = try await RemoteWhisperService().transcribe(
-          audioURL: importedURL,
-          preferences: preferences
-        )
-      }
-      // 上传/识别窗口不作为可见段落；按自然发言边界分别固化。
-      let paragraphs = NaturalTranscriptParagraphBuilder.paragraphs(from: recognition.fragments)
-      for paragraph in paragraphs {
-        meeting.transcriptSegments.append(
-          TranscriptSegmentRecord(
-            id: paragraph.id,
-            startTime: paragraph.startTime,
-            endTime: paragraph.endTime,
-            speaker: paragraph.speaker,
-            text: paragraph.text,
-            meeting: meeting
-          )
-        )
-      }
+      let hotwords = hotwords(for: meeting, extraTerms: options.extraTerms, preferences: preferences)
+      let recognition = try await recognize(
+        url: staged.url,
+        language: options.language,
+        hotwords: hotwords,
+        preferences: preferences
+      )
+      append(recognition, to: meeting)
+      meeting.duration = max(meeting.duration, staged.duration)
       meeting.status = .completed
       meeting.updatedAt = .now
       try modelContext.save()
-      return meeting
     } catch {
-      // 失败时保留会议（整理中）供稍后重试，并记录错误信息。
       meeting.status = .processing
       errorMessage = error.localizedDescription
       try? modelContext.save()
       throw error
     }
+
+    if options.autoSummarize && preferences.summaryProvider == .openAICompatible {
+      progressText = "正在生成纪要…"
+      do {
+        let template = preferences.summaryTemplate
+        let request = SummaryRequest.from(
+          meeting: meeting,
+          liveTail: "",
+          template: template,
+          quality: preferences.processingQuality,
+          preferences: preferences
+        )
+        let outcome = try await SummaryPipeline.run(request, preferences: preferences) { [weak self] stage in
+          self?.progressText = stage
+        }
+        meeting.apply(outcome: outcome, template: template, quality: preferences.processingQuality)
+        try modelContext.save()
+      } catch {
+        // 转写已保存；纪要失败不影响导入结果，由调用方提示。
+        summaryFailure = error.localizedDescription
+      }
+    }
+    return meeting
   }
+
+  /// 最近一次导入后自动纪要的失败原因（转写已成功保存）。
+  var summaryFailure: String?
 
   // MARK: - 重新转录
 
@@ -177,22 +230,56 @@ final class AudioImportCoordinator {
       progressText = ""
     }
 
-    // 与导入相同的转写路径选择：Apple Speech（系统）或远程 Whisper。
-    let recognition: TranscriptRecognitionResult
-    switch preferences.transcriptionProvider {
-    case .appleSpeech:
-      recognition = try await transcribe(url: audioURL, language: preferences.language)
-    case .remoteWhisper:
-      recognition = try await RemoteWhisperService().transcribe(
-        audioURL: audioURL,
-        preferences: preferences
-      )
-    }
+    // 与导入相同的转写路径选择，并带上本场会议的热词。
+    let recognition = try await recognize(
+      url: audioURL,
+      language: preferences.language,
+      hotwords: hotwords(for: meeting, extraTerms: [], preferences: preferences),
+      preferences: preferences
+    )
 
     // 用识别片段重建自然段并整体替换旧转写；纪要/笔记字段原样保留。
     for segment in meeting.transcriptSegments {
       modelContext.delete(segment)
     }
+    append(recognition, to: meeting)
+    meeting.markSummaryStaleIfNeeded()
+    meeting.updatedAt = .now
+    try modelContext.save()
+  }
+
+  // MARK: - 私有方法
+
+  /// 本场会议的热词（术语表、参与者、内置领域）+ 本次导入额外术语。
+  private func hotwords(for meeting: MeetingRecord, extraTerms: [String], preferences: AppPreferences) -> MeetingHotwords {
+    var result = HotwordLibrary.hotwords(for: meeting, preferences: preferences)
+    let extra = extraTerms.filter { !result.terms.contains($0) }
+    result.terms = Array((extra + result.terms).prefix(24))
+    return result
+  }
+
+  /// 按偏好选择转写路径：Apple Speech（系统）或远程 Whisper。
+  private func recognize(
+    url: URL,
+    language: String,
+    hotwords: MeetingHotwords,
+    preferences: AppPreferences
+  ) async throws -> TranscriptRecognitionResult {
+    switch preferences.transcriptionProvider {
+    case .appleSpeech:
+      return try await transcribe(url: url, language: language, contextualStrings: hotwords.terms)
+    case .remoteWhisper:
+      return try await RemoteWhisperService().transcribe(
+        audioURL: url,
+        preferences: preferences,
+        language: language,
+        prompt: hotwords.whisperPrompt
+      )
+    }
+  }
+
+  /// 把识别结果按自然发言边界固化为转录片段。
+  private func append(_ recognition: TranscriptRecognitionResult, to meeting: MeetingRecord) {
     let paragraphs = NaturalTranscriptParagraphBuilder.paragraphs(from: recognition.fragments)
     for paragraph in paragraphs {
       meeting.transcriptSegments.append(
@@ -202,15 +289,12 @@ final class AudioImportCoordinator {
           endTime: paragraph.endTime,
           speaker: paragraph.speaker,
           text: paragraph.text,
+          confidence: paragraph.confidence,
           meeting: meeting
         )
       )
     }
-    meeting.updatedAt = .now
-    try modelContext.save()
   }
-
-  // MARK: - 私有方法
 
   /// 使用 Apple Speech 对音频文件做一次性整段转录。
   ///
@@ -220,7 +304,11 @@ final class AudioImportCoordinator {
   /// - Returns: 识别全文与带时间片的原子片段。
   /// - 副作用：若授权状态为未决定，会触发系统语音识别授权弹窗
   ///   （SFSpeechRecognizer.requestAuthorization）。
-  private func transcribe(url: URL, language: String) async throws -> TranscriptRecognitionResult {
+  private func transcribe(
+    url: URL,
+    language: String,
+    contextualStrings: [String] = []
+  ) async throws -> TranscriptRecognitionResult {
     let authorization = SFSpeechRecognizer.authorizationStatus()
     let resolvedAuthorization: SFSpeechRecognizerAuthorizationStatus
     if authorization == .notDetermined {
@@ -244,6 +332,7 @@ final class AudioImportCoordinator {
       let request = SFSpeechURLRecognitionRequest(url: url)
       request.shouldReportPartialResults = false
       request.addsPunctuation = true
+      request.contextualStrings = Array(contextualStrings.prefix(100))
       var didResume = false
       recognizer.recognitionTask(with: request) { result, error in
         guard !didResume else { return }
@@ -259,7 +348,8 @@ final class AudioImportCoordinator {
                 startTime: segment.timestamp,
                 endTime: segment.timestamp + max(0.001, segment.duration),
                 speaker: "Speaker 1",
-                text: segment.substring
+                text: segment.substring,
+                confidence: segment.confidence > 0 ? Double(segment.confidence) : nil
               )
             }
             let resolvedFragments = fragments.isEmpty

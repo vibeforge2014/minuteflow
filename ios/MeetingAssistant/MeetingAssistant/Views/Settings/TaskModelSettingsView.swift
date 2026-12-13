@@ -26,7 +26,7 @@ enum ModelServiceTask {
   var outcomeDescription: String {
     switch self {
     case .summary:
-      "录音中和会后把语音整理成结构化纪要：关键点、决策、风险与行动项。选择本机运行可完全离线；选择在线服务可获得更高质量，需配置模型与密钥。"
+      "录音中和会后把语音整理成结构化纪要：关键点、决策、风险与行动项。选择常用服务预设后，通常只需再填 API Key。"
     case .transcription:
       "把语音变成带时间戳的文字。本机运行使用系统语音识别，免费且即时；在线服务支持远程 Whisper，适合导入音频的整段转写。"
     }
@@ -47,6 +47,15 @@ struct TaskModelSettingsView: View {
   @State private var statusMessage: String?
   /// 是否正在测试连接。
   @State private var isTestingConnection = false
+  /// 已拉取的模型列表（Base URL 变化即失效）。
+  @State private var modelList: [String]?
+  /// 是否正在拉取模型列表。
+  @State private var isFetchingModels = false
+  /// 拉取模型列表失败的提示（行内展示）。
+  @State private var modelListError: String?
+  /// 是否展示模型选择 sheet。
+  @State private var isModelListPresented = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   /// 该任务当前是否走在线服务。
   private var isOnline: Bool {
@@ -76,9 +85,9 @@ struct TaskModelSettingsView: View {
     @Bindable var preferences = preferences
 
     Form {
-      // 运行位置：结果导向二选一，不先暴露协议细节。
-      Section {
-        if task == .transcription {
+      // 运行位置：结果导向二选一，不先暴露协议细节（任务说明收进导航栏 info 气泡）。
+      if task == .transcription {
+        Section {
           Picker("运行位置", selection: runLocationBinding) {
             Text("在本机运行").tag(false)
             Text("使用在线服务").tag(true)
@@ -90,20 +99,27 @@ struct TaskModelSettingsView: View {
             Text("日本語").tag("ja-JP")
           }
         }
-        Text(task.outcomeDescription)
-          .font(.footnote)
-          .foregroundStyle(.secondary)
       }
 
       if isOnline {
         // 常用预设：一键预填官方端点与推荐模型。
         Section {
           ModelPresetMenu(presets: presets, baseURL: baseURLBinding, model: modelBinding)
-          TextField("Base URL", text: baseURLBinding)
+          TextField("Base URL", text: baseURLBinding, prompt: Text("https://example.com/v1"))
             .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
             .keyboardType(.URL)
-          TextField("模型名称", text: modelBinding)
-            .textInputAutocapitalization(.never)
+          if let suggestion = urlSuggestion {
+            presetSuggestionRow(suggestion)
+              .transition(ContentMotion.insertion(reduceMotion: reduceMotion))
+          }
+          modelField
+          if let modelListError {
+            Label(modelListError, systemImage: "exclamationmark.circle")
+              .font(.footnote)
+              .foregroundStyle(MeetingTheme.warning)
+              .transition(ContentMotion.insertion(reduceMotion: reduceMotion))
+          }
           SecureField("API Key", text: $apiKey)
             .textContentType(.password)
 
@@ -111,6 +127,7 @@ struct TaskModelSettingsView: View {
             Button("保存密钥") {
               saveKey(apiKey, account: keychainAccount)
             }
+            .buttonStyle(.borderless)
             .disabled(apiKey.isEmpty)
             Spacer()
             Button {
@@ -122,6 +139,7 @@ struct TaskModelSettingsView: View {
                 Text("测试连接")
               }
             }
+            .buttonStyle(.borderless)
             .disabled(isTestingConnection)
           }
         } header: {
@@ -158,8 +176,24 @@ struct TaskModelSettingsView: View {
       }
     }
     .themedList()
+    .animation(reduceMotion ? nil : ContentMotion.content, value: urlSuggestion?.id)
+    .animation(reduceMotion ? nil : ContentMotion.content, value: modelListError)
     .navigationTitle(task.title)
     .navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      ToolbarItem(placement: .topBarTrailing) {
+        InfoPopoverButton("\(task.title)说明", message: task.outcomeDescription)
+      }
+    }
+    // Base URL 变化后已拉取的模型列表不再可信。
+    .onChange(of: baseURLBinding.wrappedValue) { _, _ in
+      modelList = nil
+      modelListError = nil
+    }
+    // 模型选择：sheet 覆盖在表单之上，选完即回到原位。
+    .sheet(isPresented: $isModelListPresented) {
+      ModelListSheet(models: modelList ?? [], selection: modelBinding)
+    }
     // 保存/测试结果提示。
     .alert(
       task.title,
@@ -221,13 +255,83 @@ struct TaskModelSettingsView: View {
     }
   }
 
+  // MARK: - 预设识别与模型列表
+
+  /// 粘贴的 Base URL 命中已知厂商域名、但不是该预设端点时，建议套用预设。
+  private var urlSuggestion: ModelServicePreset? {
+    ModelServicePreset.suggestion(for: baseURLBinding.wrappedValue, in: presets)
+  }
+
+  private func presetSuggestionRow(_ preset: ModelServicePreset) -> some View {
+    HStack {
+      Label("已识别为 \(preset.name)", systemImage: "checkmark.seal")
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+      Spacer()
+      Button("套用预设") {
+        withAnimation(reduceMotion ? nil : ContentMotion.content) {
+          baseURLBinding.wrappedValue = preset.baseURL
+          modelBinding.wrappedValue = preset.model
+        }
+      }
+      .buttonStyle(.borderless)
+      .fontWeight(.semibold)
+    }
+    .accessibilityElement(children: .combine)
+  }
+
+  /// 模型名输入 + 「获取模型列表」按钮（已有缓存时直接打开列表）。
+  private var modelField: some View {
+    HStack(spacing: 10) {
+      TextField("模型名称", text: modelBinding)
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+      Button {
+        Task { await openModelList() }
+      } label: {
+        if isFetchingModels {
+          ProgressView()
+        } else {
+          Image(systemName: "list.bullet")
+        }
+      }
+      .buttonStyle(.borderless)
+      .disabled(isFetchingModels)
+      .accessibilityLabel(modelList == nil ? "获取模型列表" : "选择模型")
+    }
+  }
+
+  /// 拉取（或复用缓存的）模型列表并打开选择 sheet；失败时行内提示，可继续手填。
+  /// - 副作用：可能读取 Keychain 与一次网络 GET。
+  private func openModelList() async {
+    if modelList != nil {
+      isModelListPresented = true
+      return
+    }
+    isFetchingModels = true
+    modelListError = nil
+    defer { isFetchingModels = false }
+    let key = apiKey.isEmpty ? ((try? KeychainService().load(account: keychainAccount)) ?? "") : apiKey
+    let requestedBaseURL = baseURLBinding.wrappedValue
+    do {
+      let models = try await ModelCatalogService().fetchModels(baseURL: requestedBaseURL, apiKey: key)
+      guard requestedBaseURL == baseURLBinding.wrappedValue else { return }
+      modelList = models
+      isModelListPresented = true
+    } catch is CancellationError {
+      return
+    } catch {
+      modelListError = "\(error.localizedDescription)，可直接输入模型名"
+    }
+  }
+
   /// 在线区块的脚注文案。
   private var footerText: String {
     switch task {
     case .summary:
-      "密钥仅保存在系统钥匙串。AI 问答复用这里的在线模型，只发送当前会议的纪要与转录文本。New API 网关预设不预填地址，填入你的网关 Base URL（一般以 /v1 结尾）即可。"
+      "密钥仅保存在系统钥匙串。AI 问答复用此模型，只发送当前会议的纪要与转录文本。"
     case .transcription:
-      "远程 Whisper 用于导入音频的整段转写，使用 OpenAI 兼容 /v1/audio/transcriptions 接口。"
+      "密钥仅保存在系统钥匙串。使用 OpenAI 兼容的 /audio/transcriptions 接口。"
     }
   }
 
@@ -283,5 +387,79 @@ struct TaskModelSettingsView: View {
     } catch {
       statusMessage = error.localizedDescription
     }
+  }
+}
+
+// MARK: - 模型选择
+
+/// 模型列表 sheet：可搜索；搜索词不在列表里时也可直接使用。
+struct ModelListSheet: View {
+  let models: [String]
+  @Binding var selection: String
+  @Environment(\.dismiss) private var dismiss
+  @State private var query = ""
+
+  private var trimmedQuery: String { query.trimmingCharacters(in: .whitespaces) }
+
+  private var filtered: [String] {
+    guard !trimmedQuery.isEmpty else { return models }
+    return models.filter { $0.localizedCaseInsensitiveContains(trimmedQuery) }
+  }
+
+  var body: some View {
+    NavigationStack {
+      List {
+        if !trimmedQuery.isEmpty && !models.contains(trimmedQuery) {
+          Button {
+            choose(trimmedQuery)
+          } label: {
+            Label("使用「\(trimmedQuery)」", systemImage: "plus.circle")
+          }
+        }
+        ForEach(filtered, id: \.self) { model in
+          Button {
+            choose(model)
+          } label: {
+            HStack {
+              Text(model)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+              Spacer()
+              if model == selection {
+                Image(systemName: "checkmark")
+                  .foregroundStyle(MeetingTheme.primary)
+                  .accessibilityHidden(true)
+              }
+            }
+            .contentShape(Rectangle())
+          }
+          .accessibilityAddTraits(model == selection ? .isSelected : [])
+        }
+      }
+      .themedList()
+      .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索模型")
+      .textInputAutocapitalization(.never)
+      .autocorrectionDisabled()
+      .navigationTitle("选择模型")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("取消") { dismiss() }
+        }
+      }
+      .overlay {
+        if filtered.isEmpty && trimmedQuery.isEmpty {
+          ContentUnavailableView("没有可用模型", systemImage: "cpu")
+        }
+      }
+    }
+    .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
+  }
+
+  private func choose(_ model: String) {
+    selection = model
+    dismiss()
   }
 }

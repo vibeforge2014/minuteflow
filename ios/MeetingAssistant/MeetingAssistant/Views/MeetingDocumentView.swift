@@ -25,14 +25,15 @@ struct MeetingDocumentView: View {
   /// 录音协调器（更新纪要时拼接实时转录）。
   @Environment(RecordingCoordinator.self) private var recorder
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(AppState.self) private var appState
   /// 双向绑定的会议模型。
   @Bindable var meeting: MeetingRecord
-  /// 导出成功的文件（非 nil 时弹出系统分享面板）。
-  @State private var shareItem: ShareItem?
-  /// 导出失败文案（alert 展示）。
-  @State private var exportError: String?
   /// 是否正在生成/更新纪要（普通或视觉）。
   @State private var isSummarizing = false
+  /// 流水线阶段文案（如「正在分章提取 2/4…」）。
+  @State private var summaryStage = ""
+  /// 进行中的纪要任务；「取消」时中止。
+  @State private var summaryTask: Task<Void, Never>?
   /// 纪要生成失败文案（alert 展示）。
   @State private var summaryError: String?
   /// 全屏查看视觉纪要海报。
@@ -51,6 +52,7 @@ struct MeetingDocumentView: View {
         LazyVStack(spacing: 16) {
           goalAndAgenda
           personalNotes
+          summaryOverviewCard
           liveMinutes
           visualSummaryEntry
           actionItems
@@ -63,22 +65,6 @@ struct MeetingDocumentView: View {
     }
     .background(MeetingTheme.canvas)
     .navigationSplitViewColumnWidth(min: 420, ideal: 620)
-    // 导出成功后弹出系统分享面板。
-    .sheet(item: $shareItem) { item in
-      ShareSheet(items: [item.url])
-    }
-    // 导出失败提示。
-    .alert(
-      "导出失败",
-      isPresented: Binding(
-        get: { exportError != nil },
-        set: { if !$0 { exportError = nil } }
-      )
-    ) {
-      Button("好") { exportError = nil }
-    } message: {
-      Text(exportError ?? "")
-    }
     // 纪要更新失败提示。
     .alert(
       "纪要更新失败",
@@ -102,7 +88,10 @@ struct MeetingDocumentView: View {
       )
     }
     // 标题、参与者或笔记变化时刷新更新时间并保存。
-    .onChange(of: meeting.title) { _, _ in markUpdated() }
+    .onChange(of: meeting.title) { _, _ in
+      meeting.markSummaryStaleIfNeeded()
+      markUpdated()
+    }
     .onChange(of: meeting.participantsText) { _, _ in markUpdated() }
     .onChange(of: meeting.personalNotes) { _, _ in markUpdated() }
     // 关键结论卡片的就地编辑写回 summaryText 后同样落盘。
@@ -131,20 +120,8 @@ struct MeetingDocumentView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(meeting.isFavorite ? "取消收藏" : "收藏")
 
-        Menu {
-          ForEach(MeetingExportFormat.allCases.filter { $0 != .visualPNG || (meeting.visualSummary?.stale == false) }) { format in
-            Button(format.rawValue) {
-              export(format)
-            }
-          }
-        } label: {
-          Image(systemName: "square.and.arrow.up")
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .frame(width: 34, height: 34)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("分享或导出")
+        // 导出面板（ExportSheetView）：按交付物分组选格式，预览后写盘并打开系统分享。
+        MeetingExportButton(meeting: meeting)
       }
       .padding(.horizontal, 24)
       .frame(minHeight: 58)
@@ -250,33 +227,128 @@ struct MeetingDocumentView: View {
   /// 生成纪要是会后整理的首要动作，不能埋在目标/议程两块编辑器之后。
   private var summaryStrip: some View {
     HStack(spacing: 10) {
-      Text(summaryStripText)
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-        .minimumScaleFactor(0.85)
-      Spacer()
-      if isSummarizing {
-        HStack(spacing: 6) {
-          ProgressView()
-            .controlSize(.small)
-          Text("正在整理…")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+      Group {
+        if isSummarizing {
+          HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            Text(summaryStage.isEmpty ? "正在整理…" : summaryStage)
+              .contentTransition(.opacity)
+          }
+        } else if meeting.summaryIsStale {
+          Label("转写或标题已修改", systemImage: "arrow.triangle.2.circlepath")
+            .foregroundStyle(MeetingTheme.warning)
+        } else {
+          Text(summaryStripText)
         }
+      }
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      .lineLimit(1)
+      .minimumScaleFactor(0.85)
+      .animation(ContentMotion.quick, value: summaryStage)
+      Spacer(minLength: 6)
+      templateMenu
+      if isSummarizing {
+        Button("取消") { cancelSummary() }
+          .controlSize(.small)
+          .buttonStyle(.bordered)
       } else {
-        Button(action: { Task { await summarize() } }) {
+        Button {
+          startSummary { await summarize() }
+        } label: {
           Label(hasSummary ? "更新纪要" : "生成纪要", systemImage: "sparkles")
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.small)
         .accessibilityIdentifier("update-summary-button")
+        if hasSummary && preferences.summaryProvider == .openAICompatible {
+          Menu {
+            Button {
+              startSummary { await refineKeyConclusions() }
+            } label: {
+              Label("AI 深度提炼关键结论", systemImage: "wand.and.stars")
+            }
+          } label: {
+            Image(systemName: "ellipsis.circle")
+              .font(.body)
+              .frame(width: 30, height: 30)
+          }
+          .accessibilityLabel("纪要操作")
+        }
       }
     }
     .padding(.horizontal, 24)
     .padding(.vertical, 9)
     .background(MeetingTheme.surface)
     .overlay(alignment: .bottom) { Divider() }
+    .animation(ContentMotion.quick, value: isSummarizing)
+  }
+
+  /// 纪要模板选择：只改变归纳视角，切换后记住为默认。
+  private var templateMenu: some View {
+    Menu {
+      Picker("纪要模板", selection: templateBinding) {
+        ForEach(SummaryTemplate.allCases) { template in
+          Text(template.label).tag(template)
+        }
+      }
+    } label: {
+      HStack(spacing: 3) {
+        Text(currentTemplate.label)
+        Image(systemName: "chevron.up.chevron.down").font(.caption2)
+      }
+      .font(.caption.weight(.medium))
+      .foregroundStyle(.secondary)
+      .padding(.horizontal, 8)
+      .padding(.vertical, 4)
+      .background(MeetingTheme.surfaceRaised, in: Capsule())
+    }
+    .disabled(isSummarizing)
+    .accessibilityLabel("纪要模板，当前\(currentTemplate.label)")
+  }
+
+  private var currentTemplate: SummaryTemplate {
+    meeting.summaryTemplateID.isEmpty
+      ? preferences.summaryTemplate : SummaryTemplate.byID(meeting.summaryTemplateID)
+  }
+
+  private var templateBinding: Binding<SummaryTemplate> {
+    Binding(
+      get: { currentTemplate },
+      set: { template in
+        meeting.summaryTemplateID = template.rawValue
+        preferences.summaryTemplate = template
+        meeting.markSummaryStaleIfNeeded()
+        markUpdated()
+      }
+    )
+  }
+
+  /// 「会议概览」：一句话概览 + 会议类型 / 质量档位 / 核验状态徽标。
+  @ViewBuilder
+  private var summaryOverviewCard: some View {
+    let overview = meeting.summaryOverview.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !overview.isEmpty || !meeting.detectedMeetingType.isEmpty {
+      DocumentCard("会议概览", systemImage: "text.alignleft") {
+        if !overview.isEmpty {
+          Text(overview)
+            .font(.body)
+            .textSelection(.enabled)
+        }
+        HStack(spacing: 6) {
+          if !meeting.detectedMeetingType.isEmpty {
+            SummaryBadge(text: meeting.detectedMeetingType, systemImage: "tag")
+          }
+          if let quality = ProcessingQuality(rawValue: meeting.summaryQualityRaw) {
+            SummaryBadge(text: quality.label, systemImage: "dial.medium")
+          }
+          if !meeting.summaryVerificationNote.isEmpty {
+            VerificationBadge(note: meeting.summaryVerificationNote)
+          }
+        }
+      }
+      .transition(ContentMotion.insertion(reduceMotion: reduceMotion))
+    }
   }
 
   /// 操作条左侧的状态说明：随录音状态与纪要是否已生成变化。
@@ -284,13 +356,11 @@ struct MeetingDocumentView: View {
     if meeting.status == .recording {
       return "录音中每 \(max(1, preferences.summaryIntervalSeconds / 60)) 分钟自动更新"
     }
-    if !hasSummary {
-      return "还没有生成纪要，转录与笔记就绪后一键归纳"
-    }
+    if !hasSummary { return "还没有生成纪要" }
     if let last = meeting.lastSummaryAt {
       return "纪要更新于 \(last.formatted(date: .omitted, time: .shortened))"
     }
-    return "最终纪要由你手动更新"
+    return "纪要已就绪"
   }
 
   /// 是否已有可更新的纪要内容（关键结论或任一跟进字段非空）。
@@ -421,42 +491,62 @@ struct MeetingDocumentView: View {
     try? modelContext.save()
   }
 
-  /// 生成导出文件并触发分享面板；失败时以 alert 提示。
-  private func export(_ format: MeetingExportFormat) {
-    do {
-      shareItem = ShareItem(
-        url: try ExportService().makeFile(meeting: meeting, format: format)
-      )
-    } catch {
-      exportError = error.localizedDescription
-    }
-  }
-
   /// 拼接定稿转录（含录音中的实时文本）与笔记生成纪要并保存；
   /// 会后已通过视觉结构验证时顺带生成视觉版并打开海报。
   /// - 副作用：写回 meeting 字段、保存 SwiftData；远程模式下发起网络调用。
   private func summarize() async {
-    withAnimation(ContentMotion.quick) { isSummarizing = true }
-    defer { withAnimation(ContentMotion.quick) { isSummarizing = false } }
+    let template = currentTemplate
+    let quality = preferences.processingQuality
+    let liveTail = recorder.activeMeetingID == meeting.id ? recorder.liveTranscript : ""
+    // 录音中的滚动更新走快速档；会后最终纪要按设置的质量档位。
+    let effectiveQuality: ProcessingQuality = meeting.status == .recording ? .fast : quality
+    // 与桌面端一致：标准/高精度档生成会后纪要前，若转写尚未校对，先自动跑一轮 AI 校对
+    // （保留原稿可恢复）；校对失败不阻断纪要生成。
+    if effectiveQuality != .fast,
+      meeting.status != .recording,
+      !meeting.transcriptSegments.isEmpty,
+      !meeting.transcriptSegments.contains(where: \.isCorrected),
+      !TranscriptCorrectionCenter.shared.isRunning(meeting.id)
+    {
+      summaryStage = "正在校对转写…"
+      if let corrected = try? await TranscriptCorrectionService.run(
+        meeting: meeting,
+        preferences: preferences,
+        onProgress: { current, total in
+          Task { @MainActor in
+            summaryStage = total > 0 ? "正在校对转写 \(current)/\(total)…" : "正在校对转写…"
+          }
+        }
+      ), corrected.outcome.corrected > 0 {
+        try? modelContext.save()
+      }
+      if Task.isCancelled { return }
+    }
     do {
-      let transcript =
-        meeting.transcriptText
-        + (recorder.activeMeetingID == meeting.id ? "\n\(recorder.liveTranscript)" : "")
-      let draft = try await SummaryService().summarize(
-        transcript: transcript,
-        notes: meeting.personalNotes,
+      let request = SummaryRequest.from(
+        meeting: meeting,
+        liveTail: liveTail,
+        template: template,
+        quality: effectiveQuality,
         preferences: preferences
       )
-      withAnimation(ContentMotion.content) { meeting.apply(summary: draft) }
+      let outcome = try await SummaryPipeline.run(request, preferences: preferences) { stage in
+        summaryStage = stage
+      }
+      try Task.checkCancellation()
+      withAnimation(ContentMotion.content) {
+        meeting.apply(outcome: outcome, template: template, quality: effectiveQuality)
+      }
       try modelContext.save()
       if meeting.status == .completed && preferences.visualSummaryIsVerified,
         let sourceDate = meeting.lastSummaryAt
       {
+        summaryStage = "正在生成视觉纪要…"
         do {
           let visual = try await SummaryService().generateVisualSummary(
             title: meeting.title,
             participants: meeting.participants,
-            summary: draft,
+            summary: outcome.draft,
             sourceSummaryUpdatedAt: sourceDate,
             preferences: preferences
           )
@@ -467,9 +557,61 @@ struct MeetingDocumentView: View {
           summaryError = "普通纪要已保存，但视觉版生成失败：\(error.localizedDescription)"
         }
       }
+    } catch is CancellationError {
+      return
     } catch {
-      summaryError = error.localizedDescription
+      if !Task.isCancelled { summaryError = error.localizedDescription }
     }
+  }
+
+  /// AI 深度提炼关键结论：只替换「## 关键结论」小节，其余纪要与行动项保持不变。
+  private func refineKeyConclusions() async {
+    summaryStage = "正在深度提炼关键结论…"
+    do {
+      let request = SummaryRequest.from(
+        meeting: meeting,
+        liveTail: "",
+        template: currentTemplate,
+        quality: preferences.processingQuality,
+        preferences: preferences
+      )
+      let points = try await SummaryPipeline.refineKeyPoints(
+        request,
+        currentSummary: meeting.summaryText,
+        preferences: preferences
+      )
+      try Task.checkCancellation()
+      withAnimation(ContentMotion.content) {
+        meeting.summaryText = MeetingRecord.replacingKeyConclusions(in: meeting.summaryText, with: points)
+        meeting.lastSummaryAt = .now
+      }
+      markUpdated()
+      appState.showToast("已更新 \(points.count) 条关键结论")
+    } catch is CancellationError {
+      return
+    } catch {
+      if !Task.isCancelled { summaryError = error.localizedDescription }
+    }
+  }
+
+  /// 启动一个可取消的纪要任务。
+  private func startSummary(_ work: @escaping @MainActor () async -> Void) {
+    summaryTask?.cancel()
+    summaryStage = ""
+    withAnimation(ContentMotion.quick) { isSummarizing = true }
+    summaryTask = Task {
+      await work()
+      withAnimation(ContentMotion.quick) { isSummarizing = false }
+      summaryStage = ""
+      summaryTask = nil
+    }
+  }
+
+  private func cancelSummary() {
+    summaryTask?.cancel()
+    summaryTask = nil
+    summaryStage = ""
+    withAnimation(ContentMotion.quick) { isSummarizing = false }
   }
 
   /// 依据已保存的普通纪要单独重试视觉版；成功后打开海报。
@@ -659,4 +801,49 @@ struct ActionItemRow: View {
 struct ShareItem: Identifiable {
   let id = UUID()
   let url: URL
+}
+
+/// 纪要徽标（会议类型、质量档位）。
+private struct SummaryBadge: View {
+  let text: String
+  let systemImage: String
+
+  var body: some View {
+    Label(text, systemImage: systemImage)
+      .font(.caption.weight(.medium))
+      .foregroundStyle(.secondary)
+      .padding(.horizontal, 8)
+      .padding(.vertical, 3)
+      .background(MeetingTheme.surfaceRaised, in: Capsule())
+  }
+}
+
+/// 核验徽标：点按弹出核验说明（不常驻长文案）。
+private struct VerificationBadge: View {
+  let note: String
+  @State private var showsNote = false
+
+  private var verified: Bool { note.hasPrefix("已核验") }
+
+  var body: some View {
+    Button {
+      showsNote.toggle()
+    } label: {
+      Label(verified ? "已核验" : "未核验", systemImage: verified ? "checkmark.seal.fill" : "exclamationmark.triangle")
+        .font(.caption.weight(.medium))
+        .foregroundStyle(verified ? MeetingTheme.success : MeetingTheme.warning)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background((verified ? MeetingTheme.success : MeetingTheme.warning).opacity(0.1), in: Capsule())
+    }
+    .buttonStyle(.plain)
+    .popover(isPresented: $showsNote) {
+      Text(note)
+        .font(.callout)
+        .padding()
+        .frame(maxWidth: 320)
+        .presentationCompactAdaptation(.popover)
+    }
+    .accessibilityHint(note)
+  }
 }

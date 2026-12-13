@@ -3,7 +3,7 @@
 //  MeetingAssistant
 //
 //  回放条视图：置于会议文档上方——收起时是一枚紧凑「回放」操作，点按展开
-//  完整时间轴（播放/暂停、进度滑杆、倍速循环与收起）。只有存在已验证的
+//  完整时间轴（进度滑杆、±15 秒、播放/暂停、倍速与收起）。只有存在已验证的
 //  本机音频资产才渲染；文件缺失不留空播放器，播放失败给出明确错误。
 //  所属层：视图层（MeetingDocumentView 头部下方挂载）。
 //
@@ -24,40 +24,45 @@ struct PlaybackBar: View {
   @State private var isExpanded = false
 
   var body: some View {
-    // 前置条件：挂载了本会议音频，且该会议不在录音中。
-    let recordingThisMeeting =
-      recorder.isRecording && recorder.activeMeetingID == meeting.id
-    if player.attachedMeetingID == meeting.id, player.hasAudio,
-      !recordingThisMeeting
-    {
-      VStack(spacing: 0) {
-        if isExpanded {
-          expandedTimeline
-            .transition(
-              reduceMotion ? .opacity : .modifier(
-                active: PlaybackExpandModifier(progress: 0),
-                identity: PlaybackExpandModifier(progress: 1)
+    // 前置条件：挂载了本会议音频，且当前没有任何录音（回放会切走录音的音频会话）。
+    VStack(spacing: 0) {
+      if player.attachedMeetingID == meeting.id, player.hasAudio, !recorder.isRecording {
+        VStack(spacing: 0) {
+          if isExpanded {
+            expandedTimeline
+              .transition(
+                reduceMotion ? .opacity : .modifier(
+                  active: PlaybackExpandModifier(progress: 0),
+                  identity: PlaybackExpandModifier(progress: 1)
+                )
               )
-            )
-        } else {
-          compactAction
+          } else {
+            compactAction
+          }
+        }
+        .frame(maxWidth: .infinity)
+        .alert(
+          "无法回放",
+          isPresented: Binding(
+            get: { player.errorMessage != nil },
+            set: { if !$0 { player.errorMessage = nil } }
+          )
+        ) {
+          Button("好") { player.errorMessage = nil }
+        } message: {
+          Text(player.errorMessage ?? "")
         }
       }
-      .frame(maxWidth: .infinity)
-      .animation(
-        reduceMotion ? ContentMotion.quick : ContentMotion.view,
-        value: isExpanded
-      )
-      .alert(
-        "无法回放",
-        isPresented: Binding(
-          get: { player.errorMessage != nil },
-          set: { if !$0 { player.errorMessage = nil } }
-        )
-      ) {
-        Button("好") { player.errorMessage = nil }
-      } message: {
-        Text(player.errorMessage ?? "")
+    }
+    .animation(
+      reduceMotion ? ContentMotion.quick : ContentMotion.view,
+      value: isExpanded
+    )
+    // 外部回链（AI 回答里的时间戳）跳转时展开时间轴，让用户看到“跳到了哪里”。
+    .onChange(of: player.revealRequest) { _, _ in
+      guard player.attachedMeetingID == meeting.id, !isExpanded else { return }
+      withAnimation(reduceMotion ? ContentMotion.quick : ContentMotion.view) {
+        isExpanded = true
       }
     }
   }
@@ -104,54 +109,63 @@ struct PlaybackBar: View {
 
   // MARK: - 展开态
 
-  /// 完整时间轴：播放/暂停、当前/总时长、进度滑杆、倍速与收起。
+  /// 完整时间轴：进度滑杆（可拖动）在上，倍速 / ±15 秒 / 播放暂停 / 收起在下。
   private var expandedTimeline: some View {
-    VStack(spacing: 8) {
-      HStack(spacing: 14) {
-        Button {
-          player.togglePlayPause()
-        } label: {
-          Image(
-            systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill"
-          )
-          .font(.system(size: 34))
-          .foregroundStyle(MeetingTheme.primary)
-          .contentTransition(.symbolEffect(.replace))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
-
-        VStack(spacing: 2) {
-          Slider(
-            value: Binding(
-              get: { player.duration > 0 ? player.currentTime : 0 },
-              set: { player.seek(to: $0) }
-            ),
-            in: 0...max(player.duration, 0.1)
-          )
-          .disabled(player.duration <= 0)
-          HStack {
-            Text(MeetingFormatters.timestamp(player.currentTime))
-            Spacer()
-            Text(MeetingFormatters.timestamp(max(player.duration, 0)))
+    VStack(spacing: 6) {
+      VStack(spacing: 2) {
+        Slider(
+          value: Binding(
+            get: { player.duration > 0 ? min(player.currentTime, player.duration) : 0 },
+            set: { player.scrub(to: $0) }
+          ),
+          in: 0...max(player.duration, 0.1)
+        ) { editing in
+          if editing {
+            player.beginScrubbing()
+          } else {
+            player.endScrubbing()
           }
-          .font(.caption2.monospacedDigit())
-          .foregroundStyle(.tertiary)
         }
+        .disabled(player.duration <= 0)
+        .accessibilityLabel("播放进度")
+        .accessibilityValue(MeetingFormatters.timestamp(player.currentTime))
+        HStack {
+          Text(MeetingFormatters.timestamp(player.currentTime))
+          Spacer()
+          Text(MeetingFormatters.timestamp(max(player.duration, 0)))
+        }
+        .font(.caption2.monospacedDigit())
+        .foregroundStyle(.tertiary)
+      }
 
-        Button {
-          player.cycleRate()
-        } label: {
-          Text(String(format: "%.2g×", player.rate))
-            .font(.caption.weight(.semibold).monospacedDigit())
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(MeetingTheme.primarySoft, in: Capsule())
+      HStack(spacing: 0) {
+        rateControl
+          .frame(maxWidth: .infinity, alignment: .leading)
+
+        HStack(spacing: 22) {
+          skipButton(
+            systemImage: "gobackward.15",
+            label: "后退 15 秒",
+            seconds: -MeetingPlayer.skipInterval
+          )
+          Button {
+            player.togglePlayPause()
+          } label: {
+            Image(
+              systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill"
+            )
+            .font(.system(size: 36))
             .foregroundStyle(MeetingTheme.primary)
-            .contentTransition(.numericText())
+            .contentTransition(.symbolEffect(.replace))
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
+          skipButton(
+            systemImage: "goforward.15",
+            label: "前进 15 秒",
+            seconds: MeetingPlayer.skipInterval
+          )
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("播放倍速，当前 \(String(format: "%.2g", player.rate)) 倍")
 
         Button {
           player.pause()
@@ -164,9 +178,12 @@ struct PlaybackBar: View {
           Image(systemName: "chevron.up")
             .font(.caption.weight(.semibold))
             .foregroundStyle(.tertiary)
+            .frame(width: 32, height: 32)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("收起回放")
+        .frame(maxWidth: .infinity, alignment: .trailing)
       }
     }
     .padding(.horizontal, 14)
@@ -176,6 +193,50 @@ struct PlaybackBar: View {
     .shadow(color: .black.opacity(0.04), radius: 10, x: 0, y: 2)
     .padding(.horizontal, 20)
     .padding(.top, 10)
+  }
+
+  /// 倍速：轻点按档位循环，长按列出全部档位（0.75× … 3×）。
+  private var rateControl: some View {
+    Menu {
+      Picker(
+        "播放倍速",
+        selection: Binding(
+          get: { player.rate },
+          set: { player.setRate($0) }
+        )
+      ) {
+        ForEach(MeetingPlayer.rateLadder, id: \.self) { value in
+          Text(MeetingPlayer.rateLabel(value)).tag(value)
+        }
+      }
+    } label: {
+      Text(player.rateLabel)
+        .font(.caption.weight(.semibold).monospacedDigit())
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(MeetingTheme.primarySoft, in: Capsule())
+        .foregroundStyle(MeetingTheme.primary)
+        .contentTransition(.numericText())
+    } primaryAction: {
+      withAnimation(ContentMotion.quick) { player.cycleRate() }
+    }
+    .accessibilityLabel("播放倍速，当前 \(player.rateLabel)")
+  }
+
+  /// ±15 秒跳转按钮。
+  private func skipButton(systemImage: String, label: String, seconds: TimeInterval) -> some View {
+    Button {
+      player.skip(by: seconds)
+    } label: {
+      Image(systemName: systemImage)
+        .font(.title3.weight(.medium))
+        .foregroundStyle(.primary)
+        .frame(width: 36, height: 36)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .disabled(player.duration <= 0)
+    .accessibilityLabel(label)
   }
 }
 

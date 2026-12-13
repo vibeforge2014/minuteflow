@@ -52,6 +52,13 @@ final class AppPreferences {
     static let language = "model.transcription.language"
     static let summaryInterval = "meeting.summary.interval"
     static let hasCompletedOnboarding = "app.hasCompletedOnboarding"
+    static let appearance = "app.appearance"
+    static let summaryTemplate = "meeting.summary.template"
+    static let processingQuality = "meeting.summary.quality"
+    static let glossary = "transcription.glossary"
+    static let hotwordDomains = "transcription.hotwordDomains"
+    static let retentionDays = "storage.retentionDays"
+    static let lastSeenVersion = "app.lastSeenVersion"
   }
 
   // MARK: - 偏好属性（每次变更即持久化）
@@ -114,6 +121,41 @@ final class AppPreferences {
     didSet { persist() }
   }
 
+  /// 外观模式（跟随系统 / 浅色 / 深色）。
+  var appearance: AppearanceMode {
+    didSet { persist() }
+  }
+
+  /// 默认纪要模板（文档页可切换，切换后记住）。
+  var summaryTemplate: SummaryTemplate {
+    didSet { persist() }
+  }
+
+  /// 纪要与纠错质量档位。
+  var processingQuality: ProcessingQuality {
+    didSet { persist() }
+  }
+
+  /// 用户术语表：每条为「术语」或「术语 = 误听A、误听B」或「误听 -> 术语」。
+  var glossary: [String] {
+    didSet { persist() }
+  }
+
+  /// 常驻启用的内置热词领域 id。
+  var hotwordDomains: [String] {
+    didSet { persist() }
+  }
+
+  /// 原始录音保留期限。
+  var retention: RecordingRetention {
+    didSet { persist() }
+  }
+
+  /// 最近一次看过更新日志的版本号；与当前版本不同时提示「查看更新内容」。
+  var lastSeenVersion: String {
+    didSet { persist() }
+  }
+
   // MARK: - 初始化
 
   /// 从 UserDefaults 读取偏好并填充默认值。
@@ -129,7 +171,7 @@ final class AppPreferences {
     summaryBaseURL =
       defaults.string(forKey: Key.summaryBaseURL)
       ?? "https://api.openai.com/v1"
-    summaryModel = defaults.string(forKey: Key.summaryModel) ?? "gpt-4.1-mini"
+    summaryModel = defaults.string(forKey: Key.summaryModel) ?? "gpt-5-mini"
     visualSummaryEnabled = defaults.bool(forKey: Key.visualSummaryEnabled)
     visualSummaryVerifiedFingerprint = defaults.string(forKey: Key.visualSummaryVerifiedFingerprint) ?? ""
     transcriptionProvider =
@@ -146,6 +188,17 @@ final class AppPreferences {
     let storedInterval = defaults.integer(forKey: Key.summaryInterval)
     summaryIntervalSeconds = storedInterval > 0 ? storedInterval : 120
     hasCompletedOnboarding = defaults.bool(forKey: Key.hasCompletedOnboarding)
+    appearance = AppearanceMode(rawValue: defaults.string(forKey: Key.appearance) ?? "") ?? .system
+    summaryTemplate = SummaryTemplate.byID(defaults.string(forKey: Key.summaryTemplate))
+    processingQuality =
+      ProcessingQuality(rawValue: defaults.string(forKey: Key.processingQuality) ?? "") ?? .standard
+    glossary = defaults.stringArray(forKey: Key.glossary) ?? []
+    hotwordDomains = defaults.stringArray(forKey: Key.hotwordDomains) ?? []
+    retention =
+      defaults.object(forKey: Key.retentionDays) == nil
+      ? .forever
+      : RecordingRetention(rawValue: defaults.integer(forKey: Key.retentionDays)) ?? .forever
+    lastSeenVersion = defaults.string(forKey: Key.lastSeenVersion) ?? ""
     if ProcessInfo.processInfo.arguments.contains("UI_TESTING_ONBOARDING") {
       hasCompletedOnboarding = false
     } else if ProcessInfo.processInfo.arguments.contains("UI_TESTING") {
@@ -169,6 +222,13 @@ final class AppPreferences {
     defaults.set(language, forKey: Key.language)
     defaults.set(summaryIntervalSeconds, forKey: Key.summaryInterval)
     defaults.set(hasCompletedOnboarding, forKey: Key.hasCompletedOnboarding)
+    defaults.set(appearance.rawValue, forKey: Key.appearance)
+    defaults.set(summaryTemplate.rawValue, forKey: Key.summaryTemplate)
+    defaults.set(processingQuality.rawValue, forKey: Key.processingQuality)
+    defaults.set(glossary, forKey: Key.glossary)
+    defaults.set(hotwordDomains, forKey: Key.hotwordDomains)
+    defaults.set(retention.rawValue, forKey: Key.retentionDays)
+    defaults.set(lastSeenVersion, forKey: Key.lastSeenVersion)
   }
 
   /// 当前 Provider / Base URL / 模型三元组的稳定指纹（不含 API Key）。

@@ -46,6 +46,7 @@ struct MeetingAssistantApp: App {
         MeetingRecord.self,
         TranscriptSegmentRecord.self,
         ActionItemRecord.self,
+        MeetingTopic.self,
       ])
       let configuration = ModelConfiguration(
         "MeetingAssistant",
@@ -74,6 +75,7 @@ struct MeetingAssistantApp: App {
         .environment(importCoordinator)
         .environment(player)
         .environment(chatStore)
+        .preferredColorScheme(preferences.appearance.colorScheme)
     }
     .modelContainer(modelContainer)
     .onChange(of: scenePhase) { _, phase in

@@ -2,88 +2,84 @@
 //  NewMeetingView.swift
 //  MeetingAssistant
 //
-//  新建会议表单：标题、模板与模式，可一键开始录音。
+//  新建会议表单（对齐桌面端 NewMeetingDialog）：会议模板预填标题与目标、
+//  会议类型、可折叠的补充信息；「创建」或「创建并开始录音」。
+//  在主题内新建的会议自动归入当前主题。
 //
 
 import SwiftData
 import SwiftUI
 import UIKit
 
-/// 新建会议表单：标题、开始时间、类型、参与者、会议目标与议程。
-/// 导航位置：全局 sheet（AppState.presentedSheet = .newMeeting）。
 struct NewMeetingView: View {
-  /// 关闭弹层。
   @Environment(\.dismiss) private var dismiss
-  /// SwiftData 上下文（插入新会议）。
   @Environment(\.modelContext) private var modelContext
-  /// 全局 UI 状态（创建后选中并关闭）。
   @Environment(AppState.self) private var appState
+  @Environment(RecordingCoordinator.self) private var recorder
+  @Environment(AppPreferences.self) private var preferences
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Query(sort: \MeetingTopic.createdAt) private var topics: [MeetingTopic]
 
-  /// 会议标题输入。
+  @State private var template: MeetingTemplate = .blank
   @State private var title = ""
-  /// 开始时间选择。
   @State private var startedAt = Date()
-  /// 会议类型（线上/线下/访谈）。
-  @State private var mode = "线上会议"
-  /// 参与者输入（逗号分隔）。
-  @State private var participants = ""
-  /// 议程输入。
+  @State private var mode = "线下会议"
+  @State private var participants = "我"
   @State private var agenda = ""
-  /// 会议目标输入。
   @State private var goal = ""
+  @State private var topicID: UUID?
+  @State private var showsDetails = false
+  @State private var isStarting = false
+  @State private var startError: String?
+  @Namespace private var templatePlate
 
   var body: some View {
     NavigationStack {
       Form {
-        Section("基本信息") {
-          // 标题可留空：创建时回退为自动命名（快速会议 M月d日 HH:mm），与桌面端一致。
-          TextField("会议标题", text: $title)
+        Section {
+          templatePicker
+            .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+            .listRowBackground(Color.clear)
+        }
+
+        Section {
+          TextField(template == .blank ? "会议标题" : template.title, text: $title)
+            .accessibilityLabel("会议标题")
             .accessibilityIdentifier("new-meeting-title")
-          DatePicker(
-            "开始时间",
-            selection: $startedAt,
-            displayedComponents: [.date, .hourAndMinute]
-          )
           Picker("会议类型", selection: $mode) {
-            Text("线上会议").tag("线上会议")
             Text("线下会议").tag("线下会议")
+            Text("线上会议").tag("线上会议")
             Text("访谈").tag("访谈")
+          }
+          if !topics.isEmpty {
+            Picker("主题", selection: $topicID) {
+              Text("未归类").tag(UUID?.none)
+              ForEach(topics) { topic in
+                Label {
+                  Text(topic.name)
+                } icon: {
+                  Image(systemName: "circle.fill").foregroundStyle(topic.color.color)
+                }
+                .tag(UUID?.some(topic.id))
+              }
+            }
           }
         }
 
-        Section("参与者") {
-          TextField("姓名之间用逗号分隔", text: $participants)
-        }
-
-        Section("会议目标") {
-          TextField(
-            "这次会议希望解决什么？",
-            text: $goal,
-            axis: .vertical
-          )
-          .lineLimit(3...6)
-        }
-
-        Section("议程") {
-          TextField(
-            "列出需要讨论的主题",
-            text: $agenda,
-            axis: .vertical
-          )
-          .lineLimit(3...8)
-        }
-
-        // 本地优先提示：内容默认仅保存在本机。
         Section {
-          Label(
-            "录音和会议内容默认只保存在本机",
-            systemImage: "lock.shield"
-          )
-          .font(.footnote)
-          .foregroundStyle(.secondary)
+          DisclosureGroup("补充会议信息", isExpanded: $showsDetails.animation(motion)) {
+            DatePicker("开始时间", selection: $startedAt, displayedComponents: [.date, .hourAndMinute])
+            TextField("参与者", text: $participants)
+              .accessibilityLabel("参与者，用顿号或逗号分隔")
+            TextField("会议目标", text: $goal, axis: .vertical)
+              .lineLimit(2...5)
+            TextField("议程", text: $agenda, axis: .vertical)
+              .lineLimit(2...6)
+          }
         }
       }
       .themedList()
+      .safeAreaInset(edge: .bottom) { actionBar }
       .navigationTitle("新建会议")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
@@ -91,34 +87,134 @@ struct NewMeetingView: View {
           Button("取消") { dismiss() }
         }
         ToolbarItem(placement: .confirmationAction) {
-          // 空表单也可直接创建：全部字段都有默认值，不再强制填写。
-          Button("创建") { createMeeting() }
+          Button("创建") { create(startRecording: false) }
             .accessibilityIdentifier("create-meeting-confirm")
         }
       }
+      .alert(
+        "无法开始录音",
+        isPresented: Binding(get: { startError != nil }, set: { if !$0 { startError = nil } })
+      ) {
+        Button("好", role: .cancel) { startError = nil }
+      } message: {
+        Text(startError ?? "")
+      }
     }
     .presentationDetents([.large])
+    .onAppear { topicID = appState.selectedTopicID }
   }
 
-  // MARK: - 私有方法
+  private var motion: Animation {
+    reduceMotion ? ContentMotion.quick : ContentMotion.content
+  }
 
-  /// 创建并保存会议，选中后关闭表单。
-  /// - 副作用：插入 SwiftData 并保存；更新 appState.selectedMeetingID。
-  private func createMeeting() {
-    let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+  /// 模板横排：选中底板在模板之间滑动；选择后预填目标，标题留空时用模板名。
+  private var templatePicker: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) {
+        ForEach(MeetingTemplate.allCases) { option in
+          let selected = option == template
+          Button {
+            select(option)
+          } label: {
+            VStack(spacing: 6) {
+              Image(systemName: option.systemImage)
+                .font(.title3)
+                .frame(height: 24)
+              Text(option.title)
+                .font(.caption.weight(selected ? .semibold : .regular))
+            }
+            .frame(width: 84, height: 72)
+            .background {
+              if selected {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                  .fill(MeetingTheme.primarySoft)
+                  .matchedGeometryEffect(id: "template-plate", in: templatePlate)
+              } else {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                  .fill(MeetingTheme.surface)
+              }
+            }
+            .foregroundStyle(selected ? MeetingTheme.primaryStrong : .secondary)
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(option.title)
+          .accessibilityAddTraits(selected ? .isSelected : [])
+        }
+      }
+      .padding(.horizontal, 16)
+    }
+  }
+
+  /// 主操作：创建并立即开始录音（大按钮，固定在底部）。
+  private var actionBar: some View {
+    Button {
+      create(startRecording: true)
+    } label: {
+      HStack {
+        if isStarting {
+          ProgressView().tint(.white)
+        } else {
+          Image(systemName: "record.circle")
+        }
+        Text("创建并开始录音")
+      }
+      .font(.headline)
+      .frame(maxWidth: .infinity)
+      .frame(height: 50)
+    }
+    .buttonStyle(.borderedProminent)
+    .buttonBorderShape(.roundedRectangle(radius: 14))
+    .disabled(isStarting || recorder.isRecording)
+    .padding(.horizontal, 16)
+    .padding(.bottom, 8)
+    .accessibilityIdentifier("create-and-record-button")
+  }
+
+  private func select(_ option: MeetingTemplate) {
+    withAnimation(motion) {
+      // 目标仍是上一个模板的预填值时才替换，避免覆盖用户手写内容。
+      if goal.isEmpty || goal == template.goal { goal = option.goal }
+      template = option
+      if !option.goal.isEmpty { showsDetails = true }
+    }
+  }
+
+  private func create(startRecording: Bool) {
+    let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    let fallback = template == .blank ? MeetingQuickStart.title(at: startedAt) : template.title
     let meeting = MeetingRecord(
-      title: trimmedTitle.isEmpty ? MeetingQuickStart.title(at: startedAt) : trimmedTitle,
+      title: trimmed.isEmpty ? fallback : trimmed,
       startedAt: startedAt,
       meetingMode: mode,
       participantsText: participants,
       agenda: agenda,
       goal: goal
     )
+    meeting.topicID = topicID
+    meeting.summaryTemplateID = template.summaryTemplate.rawValue
     modelContext.insert(meeting)
     try? modelContext.save()
     appState.selectedMeetingID = meeting.id
-    dismiss()
+    guard startRecording else {
+      dismiss()
+      return
+    }
+    isStarting = true
+    Task {
+      defer { isStarting = false }
+      do {
+        try await MeetingQuickStart.startRecording(
+          meeting,
+          in: modelContext,
+          appState: appState,
+          recorder: recorder,
+          preferences: preferences
+        )
+        dismiss()
+      } catch {
+        startError = error.localizedDescription
+      }
+    }
   }
 }
-
-// MARK: - 设置

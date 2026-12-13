@@ -8,6 +8,7 @@
 //  horizontalSizeClass 选择装配。
 //
 
+import SwiftData
 import SwiftUI
 
 /// iPad 三栏工作区：侧栏会议库 + 中栏纪要文档（AI 纪要/转录两段）+ 详情栏 AI 问答，
@@ -46,6 +47,11 @@ struct TabletWorkspaceView: View {
       if let meeting = selectedMeeting {
         RecorderBar(meeting: meeting)
           .frame(maxWidth: 760)
+          .padding(.horizontal, 20)
+          .padding(.vertical, 10)
+      } else {
+        // 未选中会议但仍在录音：录音浮条，点按回到录音会议。
+        RecordingDock()
           .padding(.horizontal, 20)
           .padding(.vertical, 10)
       }
@@ -124,27 +130,42 @@ private struct PhoneMeetingsView: View {
   @State private var quickStartError: String?
   /// 快速开会创建的会议：非 nil 时推入其详情页（录音中）。
   @State private var quickStartedMeeting: MeetingRecord?
+  /// 全部主题。
+  @Query(sort: \MeetingTopic.createdAt) private var topics: [MeetingTopic]
 
   var body: some View {
     NavigationStack {
+      let snapshot = LibrarySnapshot(
+        meetings: meetings,
+        topicID: appState.selectedTopicID,
+        query: searchText
+      )
       List {
-        if filteredMeetings.isEmpty {
-          ContentUnavailableView.search(text: searchText)
-        } else {
-          if !favorites.isEmpty {
-            Section("收藏") {
-              rows(favorites)
-            }
-          }
-          if !nonFavoriteMeetings.isEmpty {
-            Section("最近会议") {
-              rows(nonFavoriteMeetings)
-            }
+        Section {
+          TopicShelfView(topics: topics, meetings: meetings)
+            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+            .listRowBackground(Color.clear)
+        }
+        ForEach(snapshot.groups) { group in
+          Section(group.label) {
+            rows(group.hits)
           }
         }
       }
+      .overlay {
+        if snapshot.isEmpty {
+          LibraryEmptyState(
+            isSearching: snapshot.isSearching,
+            query: searchText,
+            topicName: topics.first { $0.id == appState.selectedTopicID }?.name,
+            onClearSearch: { searchText = "" }
+          )
+          .padding(.top, 80)
+        }
+      }
+      .animation(ContentMotion.content, value: snapshot.groups.flatMap { $0.hits.map(\.id) })
       .themedList()
-      .searchable(text: $searchText, prompt: "搜索标题、笔记或转录")
+      .searchable(text: $searchText, prompt: "搜索标题、纪要、笔记或转录")
       .navigationTitle("MinuteFlow")
       .toolbar {
         ToolbarItem(placement: .topBarLeading) {
@@ -181,6 +202,8 @@ private struct PhoneMeetingsView: View {
       .navigationDestination(item: $quickStartedMeeting) { meeting in
         PhoneMeetingDetailView(meeting: meeting)
       }
+      // 录音进行中：列表底部挂录音浮条；任何页面点按「回到录音」都推入录音会议。
+      .recordingDockHost { quickStartedMeeting = $0 }
       // 截图驱动：UI_TESTING_INITIAL=minutes/transcript/chat 时等待演示数据后推入详情页
       //（Release 下 initialRoute 恒为 nil，本 task 为空操作）。
       .task {
@@ -223,12 +246,16 @@ private struct PhoneMeetingsView: View {
   private func startQuickMeeting() {
     Task {
       do {
-        quickStartedMeeting = try await MeetingQuickStart.createAndStartRecording(
+        let meeting = try await MeetingQuickStart.createAndStartRecording(
           in: modelContext,
           appState: appState,
           recorder: recorder,
           preferences: preferences
         )
+        // 在主题内新建的会议自动归入当前主题。
+        meeting.topicID = appState.selectedTopicID
+        try? modelContext.save()
+        quickStartedMeeting = meeting
       } catch {
         quickStartError = error.localizedDescription
       }
@@ -236,49 +263,20 @@ private struct PhoneMeetingsView: View {
   }
 
   @ViewBuilder
-  private func rows(_ values: [MeetingRecord]) -> some View {
-    ForEach(values) { meeting in
+  private func rows(_ hits: [MeetingSearch.Hit]) -> some View {
+    ForEach(hits) { hit in
       NavigationLink {
-        PhoneMeetingDetailView(meeting: meeting)
-          .onAppear { appState.selectedMeetingID = meeting.id }
+        PhoneMeetingDetailView(meeting: hit.meeting)
+          .onAppear { appState.selectedMeetingID = hit.meeting.id }
       } label: {
-        MeetingLibraryRow(meeting: meeting)
+        MeetingLibraryRow(
+          meeting: hit.meeting,
+          query: searchText,
+          snippet: hit.snippet,
+          topic: appState.selectedTopicID == nil ? topics.first { $0.id == hit.meeting.topicID } : nil
+        )
       }
-      .swipeActions(edge: .leading) {
-        Button {
-          meeting.isFavorite.toggle()
-        } label: {
-          Label(
-            meeting.isFavorite ? "取消收藏" : "收藏",
-            systemImage: meeting.isFavorite ? "star.slash" : "star"
-          )
-        }
-        .tint(.yellow)
-      }
-      .swipeActions(edge: .trailing) {
-        Button(role: .destructive) {
-          meeting.isDeleted = true
-        } label: {
-          Label("删除", systemImage: "trash")
-        }
-      }
-    }
-  }
-
-  private var favorites: [MeetingRecord] {
-    filteredMeetings.filter(\.isFavorite)
-  }
-
-  private var nonFavoriteMeetings: [MeetingRecord] {
-    filteredMeetings.filter { !$0.isFavorite }
-  }
-
-  /// 按标题、个人笔记、纪要与转录全文做大小写不敏感搜索。
-  private var filteredMeetings: [MeetingRecord] {
-    guard !searchText.isEmpty else { return meetings }
-    return meetings.filter {
-      [$0.title, $0.personalNotes, $0.summaryText, $0.transcriptText]
-        .contains { $0.localizedCaseInsensitiveContains(searchText) }
+      .meetingRowActions(hit.meeting, topics: topics)
     }
   }
 }

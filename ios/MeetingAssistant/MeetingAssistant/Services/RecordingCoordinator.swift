@@ -111,6 +111,12 @@ final class RecordingCoordinator {
   private var timerTask: Task<Void, Never>?
   /// 上次触发自动纪要所在的间隔序号。
   private var lastSummaryBoundary = 0
+  /// 识别热词（contextualStrings）；识别任务重建时沿用。
+  private var contextualStrings: [String] = []
+  /// 上一次计时节拍以来的峰值电平（音频线程经主线程写入），供静音检测。
+  private var peakLevelSinceTick: Float = 0
+  /// 麦克风持续无声检测。
+  private var silenceDetector = SilentMicrophoneDetector()
 
   // MARK: - 状态属性（供视图观察）
 
@@ -132,6 +138,15 @@ final class RecordingCoordinator {
   private(set) var audioURL: URL?
   /// 正在录音的会议 ID。
   private(set) var activeMeetingID: UUID?
+  /// 本段录音在会议时间轴上的起点（继续录音时等于已有录音时长；新会议为 0）。
+  private(set) var timelineOffset: TimeInterval = 0
+  /// 麦克风持续约 6 秒没有任何电平（录音中且未暂停）；有声音即恢复 false。
+  private(set) var isMicrophoneSilent = false
+
+  /// 会议时间轴上的当前秒数（已有录音时长 + 本段累计）；界面计时与标记都用它。
+  var timelineSeconds: TimeInterval {
+    timelineOffset + TimeInterval(elapsedSeconds)
+  }
   /// 面向用户的错误文案（权限、转录中断等）。
   var errorMessage: String?
   /// Apple Speech 部分结果会反复修订；按毫秒起点复用 UUID，保持段落滚动位置稳定。
@@ -174,6 +189,9 @@ final class RecordingCoordinator {
   ///   - meetingID: 关联的会议 ID。
   ///   - language: 识别语言（BCP 47 标记）。
   ///   - summaryInterval: 自动纪要间隔秒数（内部下限 30 秒）。
+  ///   - contextualStrings: 识别热词（会议领域词、参会人名等），重建识别任务时沿用。
+  ///   - timelineOffset: 本段录音在会议时间轴上的起点；继续录音时为已有录音时长，
+  ///     实时段落、标记与缺口补转都按它平移。
   ///   - onGapBackfill: 识别不可用窗口的补转回调；stop 后把回填段落并入会议转录。
   /// - 副作用：配置并激活 AVAudioSession（playAndRecord/measurement，支持扬声器和
   ///   蓝牙 HFP）；可能触发系统权限弹窗；在 Application Support/Recordings 创建
@@ -182,6 +200,8 @@ final class RecordingCoordinator {
     meetingID: UUID,
     language: String,
     summaryInterval: Int,
+    contextualStrings: [String] = [],
+    timelineOffset: TimeInterval = 0,
     onGapBackfill: (([NaturalTranscriptParagraph]) -> Void)? = nil
   ) async throws {
     guard !isRecording else { return }
@@ -225,15 +245,18 @@ final class RecordingCoordinator {
     pendingGapStartSeconds = nil
     speechGapRanges = []
     activeMeetingID = meetingID
+    self.timelineOffset = max(0, timelineOffset)
+    self.contextualStrings = Array(contextualStrings.prefix(100))
+    peakLevelSinceTick = 0
+    silenceDetector = SilentMicrophoneDetector()
+    isMicrophoneSilent = false
     audioURL = url
     audioFile = file
     errorMessage = nil
     self.onGapBackfill = onGapBackfill
 
-    // 流式识别请求：汇报中间结果并自动加标点。
-    let request = SFSpeechAudioBufferRecognitionRequest()
-    request.shouldReportPartialResults = true
-    request.addsPunctuation = true
+    // 流式识别请求：汇报中间结果、自动加标点并带上会议热词。
+    let request = makeRecognitionRequest()
     recognitionRequest = request
     recognitionRequestSlot.store(request)
 
@@ -273,7 +296,9 @@ final class RecordingCoordinator {
       slot.append(buffer)
       let level = Self.level(for: buffer)
       Task { @MainActor in
-        self?.inputLevel = level
+        guard let self else { return }
+        self.inputLevel = level
+        self.peakLevelSinceTick = max(self.peakLevelSinceTick, level)
       }
     }
 
@@ -300,6 +325,7 @@ final class RecordingCoordinator {
     audioEngine.pause()
     isPaused = true
     inputLevel = 0
+    resetSilenceDetection()
   }
 
   /// 恢复已暂停的录音：重激活会话（中断恢复失败转入暂停后，会话可能已失效）
@@ -312,6 +338,7 @@ final class RecordingCoordinator {
     )
     try audioEngine.start()
     isPaused = false
+    resetSilenceDetection()
     ensureRecognitionTranscription()
   }
 
@@ -345,6 +372,7 @@ final class RecordingCoordinator {
     isRecording = false
     isPaused = false
     inputLevel = 0
+    resetSilenceDetection()
     // 未闭合的缺口以停止时刻收口；随后用归档音频对全部缺口做文件级补转。
     closeSpeechGap(end: TimeInterval(elapsedSeconds))
     try? AVAudioSession.sharedInstance().setActive(
@@ -357,7 +385,17 @@ final class RecordingCoordinator {
 
   /// 返回当前秒数作为标记点；由 RecorderBar 转成文字写入笔记。
   func addMarker() -> TimeInterval {
-    TimeInterval(elapsedSeconds)
+    timelineSeconds
+  }
+
+  /// 继续录音合并完成后清理本段临时 CAF：等缺口补转（它读这份文件）结束再删，
+  /// 避免补转半途丢源文件。
+  func discardSegmentFileAfterBackfill(_ url: URL) {
+    let pending = gapBackfillTask
+    Task {
+      await pending?.value
+      try? FileManager.default.removeItem(at: url)
+    }
   }
 
   /// 清理已完成会话的临时状态（转录文本、时长等），准备下一段录音。
@@ -372,6 +410,8 @@ final class RecordingCoordinator {
     activeRecognizer = nil
     activeMeetingID = nil
     audioURL = nil
+    timelineOffset = 0
+    contextualStrings = []
     elapsedSeconds = 0
     summaryTick = 0
     recordingLocaleIdentifier = nil
@@ -508,9 +548,7 @@ final class RecordingCoordinator {
     recognitionStreamStartSeconds = elapsedSeconds
     closeSpeechGap()
 
-    let request = SFSpeechAudioBufferRecognitionRequest()
-    request.shouldReportPartialResults = true
-    request.addsPunctuation = true
+    let request = makeRecognitionRequest()
     recognitionRequest = request
     recognitionRequestSlot.store(request)
     recognitionTask = recognizer.recognitionTask(
@@ -560,6 +598,24 @@ final class RecordingCoordinator {
 
   // MARK: - 私有方法
 
+  /// 构造流式识别请求：中间结果 + 自动标点 + 会议热词（首次启动与重建共用）。
+  private func makeRecognitionRequest() -> SFSpeechAudioBufferRecognitionRequest {
+    let request = SFSpeechAudioBufferRecognitionRequest()
+    request.shouldReportPartialResults = true
+    request.addsPunctuation = true
+    if !contextualStrings.isEmpty {
+      request.contextualStrings = contextualStrings
+    }
+    return request
+  }
+
+  /// 清空静音检测状态（暂停/恢复/停止时调用，避免暂停期间的“无声”误报）。
+  private func resetSilenceDetection() {
+    silenceDetector = SilentMicrophoneDetector()
+    peakLevelSinceTick = 0
+    isMicrophoneSilent = false
+  }
+
   /// 启动每秒计时 Task：累计时长并按间隔递增 summaryTick（自动纪要节拍）。
   private func startTimer(summaryInterval: Int) {
     timerTask?.cancel()
@@ -580,6 +636,12 @@ final class RecordingCoordinator {
           if self.elapsedSeconds % 3 == 0 {
             self.ensureRecognitionTranscription()
           }
+          // 静音检测：每秒取上一秒的峰值电平，连续约 6 秒无声即提示检查麦克风。
+          let silent = self.silenceDetector.record(peakLevel: self.peakLevelSinceTick)
+          self.peakLevelSinceTick = 0
+          if silent != self.isMicrophoneSilent {
+            self.isMicrophoneSilent = silent
+          }
         }
       }
     }
@@ -591,13 +653,14 @@ final class RecordingCoordinator {
   private func updateLiveTranscription(_ transcription: SFTranscription, isFinal: Bool) {
     // 当前请求开始产出文本：此前记录的不可用窗口就此闭合（若尚未闭合）。
     closeSpeechGap()
-    let streamOffset = Double(recognitionStreamStartSeconds)
+    // 会议时间轴 = 本段起点（继续录音时的已有时长）+ 当前识别流起点 + 片段时间戳。
+    let streamOffset = timelineOffset + Double(recognitionStreamStartSeconds)
     let fragments: [TranscriptFragment]
     if transcription.segments.isEmpty {
       fragments = NaturalTranscriptParagraphBuilder.timedFragments(
         text: transcription.formattedString,
         startTime: streamOffset,
-        endTime: max(streamOffset + 0.001, TimeInterval(elapsedSeconds)),
+        endTime: max(streamOffset + 0.001, timelineSeconds),
         speaker: "我",
         isFinal: isFinal
       )
@@ -613,7 +676,8 @@ final class RecordingCoordinator {
           endTime: startTime + max(0.001, segment.duration),
           speaker: "我",
           text: segment.substring,
-          isFinal: isFinal
+          isFinal: isFinal,
+          confidence: Self.confidence(of: segment)
         )
       }
     }
@@ -662,6 +726,7 @@ final class RecordingCoordinator {
       return
     }
     let ranges = speechGapRanges
+    let offset = timelineOffset
     speechGapRanges = []
     gapBackfillTask = Task { [weak self] in
       let recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier))
@@ -676,7 +741,8 @@ final class RecordingCoordinator {
           ),
           !Task.isCancelled
         else { continue }
-        self?.onGapBackfill?(paragraphs)
+        // 缺口区间是本段 CAF 的时间；并入会议前平移到会议时间轴。
+        self?.onGapBackfill?(paragraphs.map { $0.shifted(by: offset) })
       }
     }
   }
@@ -737,7 +803,8 @@ final class RecordingCoordinator {
           startTime: startTime,
           endTime: startTime + max(0.001, segment.duration),
           speaker: "我",
-          text: segment.substring
+          text: segment.substring,
+          confidence: confidence(of: segment)
         )
       }
     }
@@ -786,6 +853,11 @@ final class RecordingCoordinator {
     return directory
   }
 
+  /// Speech 片段置信度：部分结果恒为 0（尚未评估），按“未知”处理而不是“极低”。
+  nonisolated private static func confidence(of segment: SFTranscriptionSegment) -> Double? {
+    segment.confidence > 0 ? Double(segment.confidence) : nil
+  }
+
   /// 计算一个缓冲区的输入电平（RMS ×12 后夹在 0~1）；nonisolated 供音频回调线程调用。
   nonisolated private static func level(for buffer: AVAudioPCMBuffer) -> Float {
     guard
@@ -802,6 +874,28 @@ final class RecordingCoordinator {
     }
     let rootMeanSquare = sqrt(sum / Float(count))
     return min(1, max(0, rootMeanSquare * 12))
+  }
+}
+
+// MARK: - 静音检测
+
+/// 麦克风持续无声检测（纯值类型，便于单测）：每秒喂入上一秒的峰值电平，
+/// 连续 `threshold` 秒低于 `floor` 判定为无声；任何一秒有声立即复位。
+struct SilentMicrophoneDetector: Equatable {
+  /// 判定“无声”的电平下限（RMS×12 后的刻度；真实环境底噪通常远高于此）。
+  var floor: Float = 0.004
+  /// 连续无声多少秒后提示。
+  var threshold = 6
+  private(set) var silentSeconds = 0
+
+  /// 记录一秒的峰值电平，返回当前是否应提示“未检测到麦克风声音”。
+  mutating func record(peakLevel: Float) -> Bool {
+    if peakLevel < floor {
+      silentSeconds += 1
+    } else {
+      silentSeconds = 0
+    }
+    return silentSeconds >= threshold
   }
 }
 

@@ -27,6 +27,8 @@ struct SummaryDraft: Equatable, Codable {
   var risks: [String]
   /// 下一步句列表。
   var nextSteps: [String]
+  /// 一句话会议概览（在线模型生成；本地引擎为 nil）。
+  var overview: String? = nil
 
   /// 渲染为 Markdown 文本（空小节自动省略）。
   var markdown: String {
@@ -47,6 +49,41 @@ struct SummaryDraft: Equatable, Codable {
   private func section(_ title: String, values: [String]) -> String {
     guard !values.isEmpty else { return "" }
     return "## \(title)\n" + values.map { "- \($0)" }.joined(separator: "\n")
+  }
+}
+
+extension SummaryDraft {
+  /// 宽松解码：模型偶尔漏掉某个空字段时按空数组处理，不让整份纪要作废。
+  init(from decoder: Decoder) throws {
+    enum Keys: String, CodingKey {
+      case topics, keyPoints, decisions, actionItems, openQuestions, risks, nextSteps, overview
+    }
+    let container = try decoder.container(keyedBy: Keys.self)
+    func list(_ key: Keys) -> [String] {
+      if let values = try? container.decodeIfPresent([String].self, forKey: key) {
+        return values.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+      }
+      if let single = try? container.decodeIfPresent(String.self, forKey: key), !single.isEmpty {
+        return [single]
+      }
+      return []
+    }
+    let lists: [Keys] = [.topics, .keyPoints, .decisions, .actionItems, .openQuestions, .risks, .nextSteps]
+    // 七个字段全缺失说明不是纪要 JSON。
+    guard lists.contains(where: { container.contains($0) }) else {
+      throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "不是纪要 JSON"))
+    }
+    self.init(
+      topics: list(.topics),
+      keyPoints: list(.keyPoints),
+      decisions: list(.decisions),
+      actionItems: list(.actionItems),
+      openQuestions: list(.openQuestions),
+      risks: list(.risks),
+      nextSteps: list(.nextSteps),
+      overview: (try? container.decodeIfPresent(String.self, forKey: .overview))?
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    )
   }
 }
 
