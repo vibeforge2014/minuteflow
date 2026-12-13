@@ -15,6 +15,7 @@ import { PermissionDragHelper } from "./components/PermissionDragHelper";
 import "./styles/tokens.css";
 import "./styles/app.css";
 import "./site/site.css";
+import "./site/landing-fx.css";
 
 // 桌面工作台体量较大，用 React.lazy 拆成独立 chunk，首屏（官网）不加载它。
 const DesktopApp = lazy(() => import("./App").then((module) => ({ default: module.App })));

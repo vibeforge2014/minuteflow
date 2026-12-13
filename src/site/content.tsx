@@ -1,12 +1,4 @@
-/** 官网文案与数据：产品展示、能力卡片、规格表与政策页元信息。 */
-import {
-  BracketsCurly,
-  Cpu,
-  MagicWand,
-  PlayCircle,
-  Stack,
-  UsersThree
-} from "@phosphor-icons/react";
+/** 官网文案与数据：产品展示、规格表与政策页元信息（能力演示见 fx/Bento）。 */
 import productWorkspace from "../assets/product-workspace.webp";
 import productMinutes from "../assets/product-minutes.webp";
 import productTranscript from "../assets/product-transcript.webp";
@@ -81,40 +73,6 @@ export const showcaseViews: {
     image: productVisualSummary,
     imageDark: productVisualSummaryDark,
     alt: "MinuteFlow 原生视觉纪要海报视图：顶部摘要横幅、方案与风险对比表、系统对接卡片"
-  }
-];
-
-/** 首页 6 格能力矩阵（精炼呈现 v0.1.49 核心能力）。 */
-export const capabilityCards = [
-  {
-    icon: <Cpu size={21} weight="duotone" />,
-    title: "多引擎本地转写",
-    body: "统一内置 Whisper（whisper.cpp / MLX / Python）、Apple Speech、SenseVoice、Parakeet 与 Qwen3-ASR，模型自动发现与托管下载。"
-  },
-  {
-    icon: <MagicWand size={21} weight="duotone" />,
-    title: "领域热词与安全校对",
-    body: "一键勾选 5 大行业热词并添加同音别名；受控 AI 语义校对绝不篡改金额、比例与否定词，随时一键还原原稿。"
-  },
-  {
-    icon: <UsersThree size={21} weight="duotone" />,
-    title: "并行声纹分离",
-    body: "转写与说话人分离并行推进，分段即时回填；支持本地声纹注册，后续会议自动识别同事声音。"
-  },
-  {
-    icon: <BracketsCurly size={21} weight="duotone" />,
-    title: "自由自带任意模型",
-    body: "本地直连 Ollama，在线原生预设 DeepSeek、Claude、Gemini、OpenAI、通义千问、豆包、智谱、Kimi、MiniMax 与 New API。"
-  },
-  {
-    icon: <PlayCircle size={21} weight="duotone" />,
-    title: "歌词级回放与导入队列",
-    body: "拖入 MP3、M4A、WAV、MP4 等音视频即可后台队列处理；回放归档录音时，转写段落随进度自动高亮定位。"
-  },
-  {
-    icon: <Stack size={21} weight="duotone" />,
-    title: "全文搜索与 Markdown 笔记",
-    body: "SQLite FTS5 毫秒级检索会议库，支持收藏置顶、软删除恢复与独立 Markdown 笔记导入编辑。"
   }
 ];
 

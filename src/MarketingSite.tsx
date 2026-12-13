@@ -3,8 +3,8 @@
  * 路由：#hash + pathname 混合——首页（#/)、规格页（#/specs/<section>）、
  * 定价/条款/隐私/退款为独立路径页（/pricing/ 等，由托管层直接服务 HTML）。
  * 使用原生文档滚动（与 Electron 固定视口工作台隔离），不提供浏览器版会议演示。
- * 关键区块：Hero、特性信号条、工作区解剖（三栏）、三阶段演示、隐私图解、
- * 平台对比、结尾 CTA、规格页（七节）、政策页四件套、页脚。
+ * 首页区块：Hero（声波带 + 随滚动放平的产品窗）、置顶滚动叙事、四视图实机截图、
+ * 能力 Bento、可拨动的隐私数据流、平台对比、结尾 CTA；另有规格页、政策页四件套与页脚。
  */
 import { useEffect, useLayoutEffect, useState } from "react";
 import { ArrowUp } from "@phosphor-icons/react";
@@ -34,11 +34,22 @@ export function MarketingSite() {
     };
   }, []);
 
+  // 同一个滚动监听顺带写入阅读进度 --page-p（页头底边的细进度线）。
   useEffect(() => {
-    const handleScroll = () => setIsScrolled(window.scrollY > 24);
+    const root = document.documentElement;
+    const handleScroll = () => {
+      setIsScrolled(window.scrollY > 24);
+      const scrollable = root.scrollHeight - window.innerHeight;
+      root.style.setProperty("--page-p", scrollable > 0 ? (window.scrollY / scrollable).toFixed(4) : "0");
+    };
     handleScroll();
     window.addEventListener("scroll", handleScroll, { passive: true });
-    return () => window.removeEventListener("scroll", handleScroll);
+    window.addEventListener("resize", handleScroll);
+    return () => {
+      window.removeEventListener("scroll", handleScroll);
+      window.removeEventListener("resize", handleScroll);
+      root.style.removeProperty("--page-p");
+    };
   }, []);
 
   // 移动菜单打开时锁定文档滚动，Esc 与页面遮罩都走同一关闭路径。
