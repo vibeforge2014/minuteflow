@@ -4,7 +4,6 @@
 //
 //  会议库共用部件（iPad 侧栏与 iPhone 会议列表共用）：
 //  - LibraryDate：今天 HH:mm / 昨天 HH:mm / M月d日 / yyyy年M月d日；
-//  - MeetingLibraryRow：标题（搜索高亮）、命中摘要、日期时长、主题色标；
 //  - meetingRowActions：左滑收藏、右滑移到最近删除（可撤销）、长按菜单移到主题；
 //  - LibrarySnapshot：按主题筛选 + 搜索排序 + 时间分组的一次性计算结果。
 //
@@ -45,73 +44,6 @@ struct LibrarySnapshot {
     let hits = MeetingSearch.search(scoped, query: trimmed)
     groups = LibraryGroup.group(hits, searching: isSearching)
     isEmpty = hits.isEmpty
-  }
-}
-
-/// 会议库行：标题（录音中红点 / 星标）、命中摘要、日期与时长、主题色标。
-struct MeetingLibraryRow: View {
-  let meeting: MeetingRecord
-  var query: String = ""
-  var snippet: String? = nil
-  /// 在「全部会议」视图里显示所属主题。
-  var topic: MeetingTopic? = nil
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      HStack(alignment: .firstTextBaseline, spacing: 7) {
-        if meeting.status == .recording {
-          Circle()
-            .fill(.red)
-            .frame(width: 7, height: 7)
-            .accessibilityHidden(true)
-        }
-        Text(MeetingSearch.highlighted(meeting.title, query: query))
-          .font(.subheadline.weight(.medium))
-          .lineLimit(2)
-        Spacer(minLength: 4)
-        if meeting.isFavorite {
-          Image(systemName: "star.fill")
-            .font(.caption2)
-            .foregroundStyle(.yellow)
-            .accessibilityHidden(true)
-        }
-      }
-      if let snippet {
-        Text(MeetingSearch.highlighted(snippet, query: query))
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-      }
-      HStack(spacing: 8) {
-        Text(LibraryDate.relative(meeting.startedAt))
-        switch meeting.status {
-        case .recording:
-          Text("进行中").foregroundStyle(MeetingTheme.success)
-        case .interrupted:
-          Text("已中断").foregroundStyle(MeetingTheme.warning)
-        default:
-          Text(MeetingFormatters.compactDuration(meeting.duration))
-        }
-        if let topic {
-          HStack(spacing: 4) {
-            Circle().fill(topic.color.color).frame(width: 6, height: 6)
-            Text(topic.name).lineLimit(1)
-          }
-        }
-      }
-      .font(.caption)
-      .foregroundStyle(.secondary)
-    }
-    .padding(.vertical, 3)
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel(accessibilityText)
-  }
-
-  private var accessibilityText: String {
-    var parts = [meeting.title, meeting.status.title, "时长 \(MeetingFormatters.compactDuration(meeting.duration))"]
-    if let topic { parts.append("主题 \(topic.name)") }
-    if let snippet { parts.append(snippet) }
-    return parts.joined(separator: "，")
   }
 }
 

@@ -109,6 +109,10 @@ final class RecordingCoordinator {
   private var audioFile: AVAudioFile?
   /// 每秒走动的计时 Task（累计时长并触发自动纪要节拍）。
   private var timerTask: Task<Void, Never>?
+  #if DEBUG
+  /// UI 测试的模拟麦克风会话（无麦克风的模拟器/CI 上驱动录音界面）。
+  @ObservationIgnored private var simulationTask: Task<Void, Never>?
+  #endif
   /// 上次触发自动纪要所在的间隔序号。
   private var lastSummaryBoundary = 0
   /// 识别热词（contextualStrings）；识别任务重建时沿用。
@@ -205,6 +209,12 @@ final class RecordingCoordinator {
     onGapBackfill: (([NaturalTranscriptParagraph]) -> Void)? = nil
   ) async throws {
     guard !isRecording else { return }
+    #if DEBUG
+    if UITestingLauncher.simulatesMicrophone {
+      startSimulation(meetingID: meetingID, timelineOffset: timelineOffset)
+      return
+    }
+    #endif
     guard await requestPermissions() else {
       throw RecordingError.microphoneDenied
     }
@@ -225,6 +235,12 @@ final class RecordingCoordinator {
     )
     let inputNode = audioEngine.inputNode
     let format = inputNode.outputFormat(forBus: 0)
+    // 没有可用的输入设备（模拟器无麦克风、外接设备刚拔出）时输入格式为 0 Hz：
+    // 此时 installTap 会抛出 Objective-C 异常直接让 App 崩溃，必须先拦下。
+    guard format.sampleRate > 0, format.channelCount > 0 else {
+      try? audioSession.setActive(false, options: .notifyOthersOnDeactivation)
+      throw RecordingError.failedToStart
+    }
     let file = try AVAudioFile(forWriting: url, settings: format.settings)
 
     // 重置上一段会话的临时状态。
@@ -332,6 +348,12 @@ final class RecordingCoordinator {
   /// 并按需重建识别任务。
   func resume() throws {
     guard isRecording, isPaused else { return }
+    #if DEBUG
+    if simulationTask != nil {
+      isPaused = false
+      return
+    }
+    #endif
     try AVAudioSession.sharedInstance().setActive(
       true,
       options: .notifyOthersOnDeactivation
@@ -348,6 +370,17 @@ final class RecordingCoordinator {
   ///   其他音频恢复）；仅结束本地录音状态，不触发远程 AI 调用。
   func stop() async -> [NaturalTranscriptParagraph] {
     guard isRecording else { return liveParagraphs }
+    #if DEBUG
+    if let simulation = simulationTask {
+      simulation.cancel()
+      simulationTask = nil
+      isRecording = false
+      isPaused = false
+      inputLevel = 0
+      liveParagraphs = liveParagraphs.map { var p = $0; p.isFinal = true; return p }
+      return liveParagraphs
+    }
+    #endif
     timerTask?.cancel()
     timerTask = nil
     if audioEngine.isRunning {
@@ -921,3 +954,66 @@ private final class BackfillTaskHolder: @unchecked Sendable {
   var task: SFSpeechRecognitionTask?
   var timeoutTask: Task<Void, Never>?
 }
+
+#if DEBUG
+// MARK: - UI 测试：模拟麦克风
+
+extension RecordingCoordinator {
+  /// 模拟一段会议：音量按说话节奏起伏，每隔几秒逐字吐出一句转写。不写音频文件。
+  fileprivate func startSimulation(meetingID: UUID, timelineOffset: TimeInterval) {
+    liveTranscript = ""
+    liveParagraphs = []
+    elapsedSeconds = 0
+    summaryTick = 0
+    activeMeetingID = meetingID
+    self.timelineOffset = max(0, timelineOffset)
+    audioURL = nil
+    isMicrophoneSilent = false
+    isPaused = false
+    isRecording = true
+    let script = [
+      "好，我们开始今天的同步，先看一下上周的上线情况。",
+      "登录改版已经全量，转化率比改版前提升了大概百分之八。",
+      "接下来要解决安卓低端机上的首屏卡顿，目标是两周内降到一秒以内。",
+      "这件事由周哲负责，周五前给出排查结论。",
+    ]
+    simulationTask = Task { [weak self] in
+      var tick = 0
+      var line = 0
+      var shown = 0
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .milliseconds(100))
+        guard let self, !Task.isCancelled else { return }
+        guard !self.isPaused else { continue }
+        tick += 1
+        let speaking = line < script.count
+        let wave = (sin(Double(tick) * 0.9) + sin(Double(tick) * 0.37)) * 0.25 + 0.5
+        self.inputLevel = Float(speaking ? 0.15 + wave * 0.6 : 0.03)
+        if tick % 10 == 0 { self.elapsedSeconds += 1 }
+        guard speaking, tick % 2 == 0 else { continue }
+        let sentence = Array(script[line])
+        shown = min(sentence.count, shown + 2)
+        let start = self.timelineOffset + TimeInterval(line * 6)
+        let paragraph = NaturalTranscriptParagraph(
+          id: self.liveParagraphs.indices.contains(line) ? self.liveParagraphs[line].id : UUID(),
+          startTime: start,
+          endTime: start + 5,
+          speaker: "我",
+          text: String(sentence.prefix(shown)),
+          isFinal: shown == sentence.count
+        )
+        if self.liveParagraphs.indices.contains(line) {
+          self.liveParagraphs[line] = paragraph
+        } else {
+          self.liveParagraphs.append(paragraph)
+        }
+        self.liveTranscript = self.liveParagraphs.map(\.text).joined(separator: "\n")
+        if shown == sentence.count {
+          line += 1
+          shown = 0
+        }
+      }
+    }
+  }
+}
+#endif

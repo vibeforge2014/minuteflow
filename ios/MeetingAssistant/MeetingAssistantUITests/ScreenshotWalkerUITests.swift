@@ -25,36 +25,26 @@ final class ScreenshotWalkerUITests: XCTestCase {
     app.launchArguments = ["UI_TESTING"]
     app.launch()
 
-    // 1. 会议库（两标签 + 行动项工具栏入口）
-    XCTAssertTrue(app.navigationBars["MinuteFlow"].waitForExistence(timeout: 8))
+    // 1. 会议流（声纹卡片 + 底部录音球）
+    XCTAssertTrue(app.buttons["record-orb"].waitForExistence(timeout: 8))
     snap(app, "ios-library")
 
-    // 2. 进行中会议 → 录音中默认落在「转录」
-    let live = app.staticTexts["产品团队周会"].firstMatch
+    // 2. 会议空间：纪要 → 转写 → 问答三个镜头
+    let live = card("产品团队周会", in: app)
     if live.waitForExistence(timeout: 5) { live.tap() }
-    snap(app, "ios-transcript")
-
-    // 3. AI 纪要（合并后的纪要文档：操作行/关键结论/视觉入口卡/行动项）
-    let minutes = app.segmentedControls.buttons["AI 纪要"].firstMatch
-    if minutes.waitForExistence(timeout: 3) { minutes.tap() }
     snap(app, "ios-minutes")
-
-    // 4. AI 问答（导航栏气泡按钮 → 弹层）
-    let chat = app.buttons["chat-button"].firstMatch
-    if chat.waitForExistence(timeout: 3) {
-      chat.tap()
-      snap(app, "ios-chat")
-      // 从顶部下拉关闭弹层（有分档 detent，普通下拉可能只收半屏）。
-      let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.02))
-      let bottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92))
-      top.press(forDuration: 0.05, thenDragTo: bottom)
-      Thread.sleep(forTimeInterval: 0.8)
+    for (lens, name) in [("lens-transcript", "ios-transcript"), ("lens-chat", "ios-chat")] {
+      let button = app.buttons[lens].firstMatch
+      if button.waitForExistence(timeout: 3) {
+        button.tap()
+        snap(app, name)
+      }
     }
 
-    // 5. 回会议库 → 打开已完成会议（项目复盘），默认即「AI 纪要」
+    // 3. 回会议流 → 打开已完成会议（项目复盘）与视觉纪要
     app.navigationBars.buttons.firstMatch.tap()
     Thread.sleep(forTimeInterval: 0.8)
-    let done = app.staticTexts["项目复盘：移动端体验优化"].firstMatch
+    let done = card("项目复盘：移动端体验优化", in: app)
     if done.waitForExistence(timeout: 5) { done.tap() }
     snap(app, "ios-minutes-completed")
     let visual = app.buttons["show-visual-summary-button"].firstMatch
@@ -65,7 +55,7 @@ final class ScreenshotWalkerUITests: XCTestCase {
       Thread.sleep(forTimeInterval: 0.8)
     }
 
-    // 6. 行动项总览（会议页右上角入口）
+    // 4. 行动项总览（会议流右上角入口）
     app.navigationBars.buttons.firstMatch.tap()
     Thread.sleep(forTimeInterval: 0.8)
     let allActions = app.buttons["all-actions-button"].firstMatch
@@ -76,9 +66,10 @@ final class ScreenshotWalkerUITests: XCTestCase {
       Thread.sleep(forTimeInterval: 0.6)
     }
 
-    // 8. 设置 + AI 总结 + 语音转录子页
-    if app.tabBars.buttons["设置"].exists {
-      app.tabBars.buttons["设置"].tap()
+    // 5. 设置 + AI 总结 + 语音转录子页
+    let settings = app.buttons["settings-button"].firstMatch
+    if settings.waitForExistence(timeout: 3) {
+      settings.tap()
       Thread.sleep(forTimeInterval: 0.8)
       snap(app, "ios-settings")
       for (label, name) in [("AI 总结", "ios-settings-summary"), ("转录设置", "ios-settings-transcription")] {
@@ -89,6 +80,21 @@ final class ScreenshotWalkerUITests: XCTestCase {
           app.navigationBars.buttons.firstMatch.tap()
           Thread.sleep(forTimeInterval: 0.6)
         }
+      }
+    }
+
+    // 6. 录音舞台与顶部胶囊（模拟麦克风，独立启动）
+    let recording = XCUIApplication()
+    recording.launchArguments = ["UI_TESTING", "UI_TESTING_SIMULATED_MIC"]
+    recording.launch()
+    if recording.buttons["record-orb"].waitForExistence(timeout: 8) {
+      recording.buttons["record-orb"].tap()
+      Thread.sleep(forTimeInterval: 4)
+      snap(recording, "ios-recording-stage")
+      let collapse = recording.buttons["collapse-stage"].firstMatch
+      if collapse.waitForExistence(timeout: 3) {
+        collapse.tap()
+        snap(recording, "ios-recording-pill")
       }
     }
 
@@ -144,7 +150,12 @@ final class ScreenshotWalkerUITests: XCTestCase {
     }
   }
 
-  /// iPad 三栏工作区：横屏展示会议库 + 纪要/转录 + AI 问答常驻栏。
+  /// 会议卡片是一个按钮，读屏标签以标题开头。
+  private func card(_ title: String, in app: XCUIApplication) -> XCUIElement {
+    app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+  }
+
+  /// iPad 分栏工作区：横屏展示会议流 + 纪要/转写并排 + 问答检查器。
   /// 与 iPhone 流程分开，避免窄屏断言误伤。
   func testWalkScreensIPad() throws {
     guard ProcessInfo.processInfo.environment["SCREENSHOT_WALK"] == "ipad" else {
@@ -156,18 +167,21 @@ final class ScreenshotWalkerUITests: XCTestCase {
     app.launchArguments = ["UI_TESTING"]
     app.launch()
 
-    let live = app.staticTexts["产品团队周会"].firstMatch
+    let live = card("产品团队周会", in: app)
     XCTAssertTrue(live.waitForExistence(timeout: 10))
     snap(app, "ios-library")
 
+    // 宽屏：纪要与转写并排；问答从工具栏打开检查器。
     live.tap()
-    snap(app, "ios-transcript")
-
-    let minutes = app.segmentedControls.buttons["AI 纪要"].firstMatch
-    if minutes.waitForExistence(timeout: 5) { minutes.tap() }
     snap(app, "ios-minutes")
+    let chat = app.buttons["chat-button"].firstMatch
+    if chat.waitForExistence(timeout: 3) {
+      chat.tap()
+      snap(app, "ios-chat")
+      chat.tap()
+    }
 
-    let done = app.staticTexts["项目复盘：移动端体验优化"].firstMatch
+    let done = card("项目复盘：移动端体验优化", in: app)
     if done.waitForExistence(timeout: 5) { done.tap() }
     snap(app, "ios-minutes-completed")
 

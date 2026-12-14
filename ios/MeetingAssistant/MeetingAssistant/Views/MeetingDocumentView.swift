@@ -42,29 +42,32 @@ struct MeetingDocumentView: View {
   // MARK: - 视图内容
 
   var body: some View {
-    // 文档纵向结构：页眉 + 纪要操作条 + 回放条 + 各内容卡片。
+    // 纪要操作条 + 内容卡片；标题、参与者与回放时间轴在会议空间的页眉里。
     VStack(spacing: 0) {
-      documentHeader
       summaryStrip
-      // 回放条：仅有可回放本机音频时出现；紧凑「回放」操作，展开时间轴。
-      PlaybackBar(meeting: meeting)
       ScrollView {
         LazyVStack(spacing: 16) {
-          goalAndAgenda
-          personalNotes
-          summaryOverviewCard
-          liveMinutes
-          visualSummaryEntry
-          actionItems
-          decisionsAndFollowUp
+          // 会前（还没录过）先写目标与议程；会后先看结论，个人笔记和议程沉到后面。
+          if isPreparing {
+            goalAndAgenda
+            personalNotes
+          } else {
+            summaryOverviewCard
+            liveMinutes
+            visualSummaryEntry
+            actionItems
+            decisionsAndFollowUp
+            personalNotes
+            goalAndAgenda
+          }
         }
-        .padding(24)
-        .padding(.bottom, 86)
+        .padding(.horizontal, 20)
+        .padding(.top, 16)
+        .padding(.bottom, 96)
       }
       .scrollDismissesKeyboard(.interactively)
     }
     .background(MeetingTheme.canvas)
-    .navigationSplitViewColumnWidth(min: 420, ideal: 620)
     // 纪要更新失败提示。
     .alert(
       "纪要更新失败",
@@ -102,71 +105,9 @@ struct MeetingDocumentView: View {
 
   // MARK: - 分区视图
 
-  /// 页眉：标题输入、状态胶囊、收藏切换、导出分享菜单与会议元信息。
-  private var documentHeader: some View {
-    VStack(spacing: 0) {
-      HStack(spacing: 12) {
-        TextField("会议标题", text: $meeting.title)
-          .font(.title3.weight(.semibold))
-          .textFieldStyle(.plain)
-          .accessibilityIdentifier("meeting-title-field")
-        StatusPill(status: meeting.status)
-        Button {
-          meeting.isFavorite.toggle()
-        } label: {
-          Image(systemName: meeting.isFavorite ? "star.fill" : "star")
-            .foregroundStyle(meeting.isFavorite ? .yellow : .secondary)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(meeting.isFavorite ? "取消收藏" : "收藏")
-
-        // 导出面板（ExportSheetView）：按交付物分组选格式，预览后写盘并打开系统分享。
-        MeetingExportButton(meeting: meeting)
-      }
-      .padding(.horizontal, 24)
-      .frame(minHeight: 58)
-
-      HStack(spacing: 14) {
-        // 窄屏（iPhone）放不下时换行成两行，避免参与者输入框被压到「添加…」。
-        ViewThatFits(in: .horizontal) {
-          HStack(spacing: 16) {
-            metaFields
-            Spacer()
-            Text("已保存到本机")
-              .foregroundStyle(.tertiary)
-          }
-          VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 16) { metaFields }
-            Text("已保存到本机")
-              .foregroundStyle(.tertiary)
-          }
-        }
-      }
-      .font(.caption)
-      .foregroundStyle(.secondary)
-      .padding(.horizontal, 24)
-      .padding(.bottom, 16)
-    }
-    .background(MeetingTheme.surface)
-  }
-
-  /// 元信息字段：日期、会议形式与可编辑参与者。
-  private var metaFields: some View {
-    HStack(spacing: 16) {
-      Label(
-        MeetingFormatters.dateTime(meeting.startedAt),
-        systemImage: "calendar"
-      )
-      Label(meeting.meetingMode, systemImage: "person.2")
-      // 参与者就地可编辑（顿号/逗号分隔），与桌面端 meta 行一致。
-      Label {
-        TextField("添加参与者", text: $meeting.participantsText)
-          .frame(maxWidth: 170)
-          .accessibilityLabel("参与者")
-      } icon: {
-        Image(systemName: "person.3")
-      }
-    }
+  /// 会前准备阶段：草稿且还没有任何录音或转写。
+  private var isPreparing: Bool {
+    meeting.status == .draft && meeting.duration == 0 && meeting.transcriptSegments.isEmpty
   }
 
   /// “会议目标与议程”卡片：两个多行编辑器。
@@ -277,7 +218,7 @@ struct MeetingDocumentView: View {
         }
       }
     }
-    .padding(.horizontal, 24)
+    .padding(.horizontal, 20)
     .padding(.vertical, 9)
     .background(MeetingTheme.surface)
     .overlay(alignment: .bottom) { Divider() }

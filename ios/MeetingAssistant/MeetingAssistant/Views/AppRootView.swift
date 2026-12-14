@@ -2,8 +2,8 @@
 //  AppRootView.swift
 //  MeetingAssistant
 //
-//  应用根视图：按 horizontalSizeClass 在 iPad 三栏工作区与 iPhone Tab 工作区
-//  之间切换，并集中挂载全局 sheet、文件导入、导入进度遮罩、错误 alert、
+//  应用根视图：按 horizontalSizeClass 在 iPad 分栏与 iPhone 会议流之间切换，
+//  并集中挂载录音舞台、全局 sheet、文件导入、导入进度、错误 alert、
 //  首次引导 fullScreenCover、演示数据播种与自动纪要刷新。
 //  所属层：视图层（导航根）。
 //
@@ -17,7 +17,7 @@ import UniformTypeIdentifiers
 struct AppRootView: View {
   // MARK: - 环境与数据
 
-  /// 水平尺寸类别：regular 走 iPad 三栏，compact 走 iPhone Tab。
+  /// 水平尺寸类别：regular 走 iPad 分栏，compact 走 iPhone 会议流。
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
   /// SwiftData 上下文（播种、导入、纪要保存）。
   @Environment(\.modelContext) private var modelContext
@@ -50,7 +50,7 @@ struct AppRootView: View {
     @Bindable var appState = appState
 
     Group {
-      // 尺寸类别分流：iPad 三栏工作区 / iPhone Tab 工作区。
+      // 尺寸类别分流：iPad 分栏 / iPhone 会议流。
       if horizontalSizeClass == .regular {
         TabletWorkspaceView(
           meetings: activeMeetings,
@@ -121,6 +121,8 @@ struct AppRootView: View {
       }
     }
     .animation(reduceMotion ? ContentMotion.quick : ContentMotion.content, value: importCoordinator.isImporting)
+    // 录音舞台：从录音球展开、收成顶部胶囊，跨越所有导航层级。
+    .overlay { RecordingStageHost() }
     // 全局 Toast（底部浮出，可下滑收起）。
     .overlay { ToastHost() }
     // 导入失败提示。
@@ -261,13 +263,13 @@ struct AppRootView: View {
     return meetings.first { $0.id == id }
   }
 
-  /// 截图驱动：UI_TESTING_INITIAL=settings* 时直接落在设置标签；
+  /// 截图驱动：UI_TESTING_INITIAL=settings* 时直接打开设置；
   /// =chat 时预置一个在线总结模型，让 AI 问答以「已配置」形态呈现（模型胶囊可见）。
   /// Release 下 initialRoute 恒为 nil，本函数为空操作。
   private func applyUITestingInitialRoute() {
     guard let route = UITestingLauncher.initialRoute else { return }
     if route.rawValue.hasPrefix("settings") {
-      appState.selectedPhoneTab = .settings
+      appState.presentedSheet = .settings
     }
     if route == .chat {
       preferences.summaryProvider = .openAICompatible

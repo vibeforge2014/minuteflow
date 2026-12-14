@@ -36,6 +36,16 @@ enum UITestingLauncher {
   }
 
   /// 从启动参数里取值，兼容 `KEY=VALUE` 与 `KEY VALUE` 两种传参形式。
+  /// 模拟麦克风：无麦克风的模拟器 / CI 上也能驱动录音舞台（UI_TESTING_SIMULATED_MIC）。
+  static var simulatesMicrophone: Bool {
+    #if DEBUG
+    let arguments = ProcessInfo.processInfo.arguments
+    return arguments.contains("UI_TESTING") && arguments.contains("UI_TESTING_SIMULATED_MIC")
+    #else
+    false
+    #endif
+  }
+
   private static func launchValue(forKey key: String) -> String? {
     let arguments = ProcessInfo.processInfo.arguments
     if let index = arguments.firstIndex(where: { $0 == key }), index + 1 < arguments.count {

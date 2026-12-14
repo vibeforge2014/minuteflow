@@ -24,10 +24,6 @@ struct MeetingChatPanelView: View {
   @Environment(AppState.self) private var appState
   /// 回放播放器（时间戳回链跳转）。
   @Environment(MeetingPlayer.self) private var player
-  /// iPhone 上「去设置」直接切底部设置 tab，避免 sheet 叠 sheet 还要多退一层。
-  @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-  /// 关闭包着本面板的弹层（iPhone 问答 sheet）。
-  @Environment(\.dismiss) private var dismiss
   /// 目标会议。
   let meeting: MeetingRecord
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -125,13 +121,8 @@ struct MeetingChatPanelView: View {
         Text("问答与「AI 总结」共用同一个在线模型；配置后只发送当前会议的纪要与转录文本，绝不上传音频。")
       } actions: {
         Button("去设置") {
-          if horizontalSizeClass == .compact {
-            // iPhone：关掉问答 sheet 并切到底部设置 tab，不再 sheet 叠 sheet。
-            dismiss()
-            appState.selectedPhoneTab = .settings
-          } else {
-            appState.presentedSheet = .settings
-          }
+          // 问答是会议空间里的一页：设置以 sheet 覆盖其上，返回后仍停在问答。
+          appState.presentedSheet = .settings
         }
         .buttonStyle(.borderedProminent)
       }
@@ -279,14 +270,9 @@ struct MeetingChatPanelView: View {
     return name.isEmpty ? "在线模型" : name
   }
 
-  /// 直达设置的路径与「去设置」引导一致：iPhone 切底部设置标签，iPad 弹设置 sheet。
+  /// 直达设置：与「去设置」引导一致，以 sheet 覆盖在问答之上。
   private func openSettings() {
-    if horizontalSizeClass == .compact {
-      dismiss()
-      appState.selectedPhoneTab = .settings
-    } else {
-      appState.presentedSheet = .settings
-    }
+    appState.presentedSheet = .settings
   }
 
   // MARK: - 输入栏

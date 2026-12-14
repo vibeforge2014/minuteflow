@@ -7,6 +7,7 @@
 //  所属层：App 装配层（@Observable 对象，经 environment 注入整个视图树）。
 //
 
+import CoreGraphics
 import Foundation
 import Observation
 
@@ -15,14 +16,6 @@ import Observation
 @MainActor
 @Observable
 final class AppState {
-  // MARK: - iPhone 底部标签
-
-  /// iPhone compact 布局下 TabView 的两个主标签。
-  enum PhoneTab: Hashable {
-    case meetings
-    case settings
-  }
-
   // MARK: - 全局弹层
 
   /// 全局 sheet 种类；实现 Identifiable 以配合 SwiftUI 的 sheet(item:)。
@@ -47,7 +40,12 @@ final class AppState {
   /// 当前选中的会议 ID；iPad 三栏据此决定中栏/右栏内容。
   var selectedMeetingID: UUID?
   /// iPhone 底部 TabView 当前选中的标签。
-  var selectedPhoneTab: PhoneTab = .meetings
+  /// iPhone 导航栈（会议 id）：快速开会、点按录音胶囊等都通过它推入会议空间。
+  var phonePath: [UUID] = []
+  /// 录音舞台是否全屏展开；收起时录音以顶部胶囊继续。
+  var stageExpanded = false
+  /// 录音请求：录音球把自己的位置交给舞台，舞台从这里展开、失败时缩回这里。
+  var recordingRequest: RecordingRequest?
   /// 当前展示的全局 sheet；为 nil 时无弹层。
   var presentedSheet: AppSheet?
   /// 会议库搜索关键字（iPad 侧栏使用）。
@@ -90,4 +88,22 @@ struct AppToast: Identifiable, Equatable {
   }
 
   static func == (lhs: AppToast, rhs: AppToast) -> Bool { lhs.id == rhs.id }
+}
+
+extension AppState {
+  /// 打开某场会议：iPhone 推入会议空间（已在栈顶时不重复推入），iPad 切换选中。
+  func open(meetingID: UUID) {
+    selectedMeetingID = meetingID
+    if phonePath.last != meetingID {
+      phonePath = [meetingID]
+    }
+  }
+}
+
+/// 一次「开始 / 回到录音」请求。meeting 为 nil 表示快速开会（新建一场零填写会议）。
+struct RecordingRequest: Identifiable {
+  let id = UUID()
+  let meeting: MeetingRecord?
+  /// 发起者（录音球）在窗口坐标中的位置。
+  let origin: CGRect
 }
