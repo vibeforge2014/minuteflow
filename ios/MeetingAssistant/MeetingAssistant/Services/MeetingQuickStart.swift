@@ -240,6 +240,12 @@ enum MeetingRecordingSession {
     try? context.save()
     recorder.clearCompletedSession()
     refreshPlayer(player, for: meeting, appState: appState)
+    // 转写一停，纪要接力：配置了 AI 总结时自动整理最终纪要（与桌面端、导入流程一致）。
+    if FinalSummaryCenter.shouldStart(for: meeting, preferences: preferences) {
+      FinalSummaryCenter.shared.start(
+        meeting: meeting, context: context, preferences: preferences, appState: appState
+      )
+    }
 
     // 停止是单步操作：给出一键「继续录音」，内容已保存，继续录音无缝追加（与桌面端一致）。
     appState.showToast("录音已结束，内容已保存。", actionTitle: "继续录音") {

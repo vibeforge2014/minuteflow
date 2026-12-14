@@ -121,3 +121,71 @@ export function morphFromOrigin(element: HTMLElement, origin: MorphOrigin) {
     );
   }
 }
+
+/**
+ * 跟随到底部的弹簧滚动：新内容撑高列表时，视口像被轻轻带上去，而不是一帧跳到底。
+ * 临界阻尼弹簧，每帧重新读取目标（滚动途中又来新字也能连续追上）；用户一旦滚轮/触摸/按键，
+ * 立刻把控制权还给手指。onProgrammaticScroll 在每次程序滚动前调用，供调用方屏蔽「用户脱离跟随」判定。
+ */
+export function createBottomFollower(element: HTMLElement, onProgrammaticScroll: () => void, onUserTakeover?: () => void) {
+  let frame: number | null = null;
+  let position = 0;
+  let velocity = 0;
+  let last = 0;
+  const omega = 13;
+
+  const cancel = () => {
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+  };
+  const step = (now: number) => {
+    const dt = Math.min(0.034, Math.max(0.001, (now - last) / 1000));
+    last = now;
+    const target = Math.max(0, element.scrollHeight - element.clientHeight);
+    const distance = target - position;
+    velocity += (omega * omega * distance - 2 * omega * velocity) * dt;
+    position += velocity * dt;
+    onProgrammaticScroll();
+    if (Math.abs(distance) < 0.5 && Math.abs(velocity) < 8) {
+      element.scrollTop = target;
+      frame = null;
+      return;
+    }
+    element.scrollTop = position;
+    frame = requestAnimationFrame(step);
+  };
+  const userTakesOver = () => {
+    cancel();
+    onUserTakeover?.();
+  };
+  element.addEventListener("wheel", userTakesOver, { passive: true });
+  element.addEventListener("pointerdown", userTakesOver);
+  element.addEventListener("touchstart", userTakesOver, { passive: true });
+  element.addEventListener("keydown", userTakesOver);
+
+  return {
+    get running() {
+      return frame !== null;
+    },
+    follow() {
+      if (prefersReducedMotion()) {
+        onProgrammaticScroll();
+        element.scrollTop = element.scrollHeight;
+        return;
+      }
+      if (frame !== null) return;
+      position = element.scrollTop;
+      velocity = 0;
+      last = performance.now();
+      frame = requestAnimationFrame(step);
+    },
+    cancel,
+    dispose() {
+      cancel();
+      element.removeEventListener("wheel", userTakesOver);
+      element.removeEventListener("pointerdown", userTakesOver);
+      element.removeEventListener("touchstart", userTakesOver);
+      element.removeEventListener("keydown", userTakesOver);
+    }
+  };
+}

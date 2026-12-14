@@ -6,7 +6,8 @@
 //  · 从录音球的位置长成全屏暗场（球的珊瑚色溶进舞台的光里）；
 //  · 手指下拉，舞台跟着手缩小，松手按位置与速度决定收进顶部胶囊还是弹回；
 //  · 胶囊就是缩小后的舞台，点按或下拉又从原处展开；
-//  · 启动失败时缩回发起它的录音球；结束录音时溶解，露出刚录完的会议。
+//  · 启动失败时缩回发起它的录音球；结束录音时收进会议空间的正文区，
+//    纪要在那里接力整理——录音「变成」纪要，而不是凭空切走。
 //  所属层：视图层（挂在根视图之上，跨越导航层级）。
 //
 
@@ -98,6 +99,9 @@ struct RecordingStageHost: View {
     case .dissolve:
       anchorRect = full.insetBy(dx: full.width * 0.18, dy: full.height * 0.18)
       anchorRadius = 40
+    case .handoff(let rect):
+      anchorRect = rect.offsetBy(dx: -windowOrigin.x, dy: -windowOrigin.y)
+      anchorRadius = 28
     }
     let value = min(1, max(0, expansion + dragDelta))
 
@@ -108,7 +112,7 @@ struct RecordingStageHost: View {
       fullRect: full,
       fullRadius: sizeClass == .regular ? 0 : 48,
       showsOrbGlyph: anchor.isOrigin,
-      fadesOut: anchor == .dissolve,
+      fadesOut: anchor.fadesOut,
       reduceMotion: reduceMotion
     ) {
       LiveAuroraLayer(trace: trace, isLive: isLive, reduceMotion: reduceMotion)
@@ -121,6 +125,11 @@ struct RecordingStageHost: View {
         isPreparing: isPreparing,
         isFinishing: isFinishing,
         onCollapse: { anchor = .pill; collapse() },
+        onShowTranscript: {
+          // 舞台只放得下最近几句；轻点转写收成胶囊，下面的会议空间正停在完整转写上。
+          anchor = .pill
+          collapse()
+        },
         onMarker: addMarker,
         onTogglePause: togglePause,
         onFinish: { Task { await finish() } }
@@ -244,7 +253,12 @@ struct RecordingStageHost: View {
       preferences: preferences, player: player
     )
     appState.open(meetingID: meeting.id)
-    anchor = .dissolve
+    // 收进会议空间的正文区（纪要正在那里接力整理）；还没有落点时原地溶解。
+    if let handoff = appState.stageHandoff, handoff.meetingID == meeting.id, !handoff.rect.isEmpty {
+      anchor = .handoff(handoff.rect)
+    } else {
+      anchor = .dissolve
+    }
     collapse()
     isFinishing = false
   }
@@ -305,12 +319,22 @@ enum StageAnchor: Equatable {
   case origin(CGRect)
   /// 顶部录音胶囊。
   case pill
-  /// 原地溶解（录音结束）。
+  /// 原地溶解（录音被打断，或还不知道会议空间在哪里）。
   case dissolve
+  /// 收进会议空间的正文区（窗口坐标）：正常结束录音，纪要在那里接力。
+  case handoff(CGRect)
 
   var isOrigin: Bool {
     if case .origin = self { return true }
     return false
+  }
+
+  /// 收拢途中淡出：舞台不会变成那个位置上的控件，而是融进下面的页面。
+  var fadesOut: Bool {
+    switch self {
+    case .dissolve, .handoff: true
+    case .origin, .pill: false
+    }
   }
 }
 
@@ -505,6 +529,7 @@ private struct StageContent: View {
   let isPreparing: Bool
   let isFinishing: Bool
   let onCollapse: () -> Void
+  let onShowTranscript: () -> Void
   let onMarker: () -> Void
   let onTogglePause: () -> Void
   let onFinish: () -> Void
@@ -519,9 +544,15 @@ private struct StageContent: View {
         .frame(height: 96)
         .padding(.horizontal, 24)
       Spacer(minLength: 18)
-      LiveLyrics(paragraphs: recorder.liveParagraphs, isPreparing: isPreparing)
+      LiveLyrics(
+        paragraphs: recorder.liveParagraphs,
+        isPreparing: isPreparing,
+        isLive: isLive,
+        isFinishing: isFinishing,
+        onShowTranscript: onShowTranscript
+      )
         .frame(maxWidth: 640)
-        .frame(height: 210)
+        .frame(height: 220)
         .padding(.horizontal, 28)
       Spacer(minLength: 12)
       controls
@@ -578,6 +609,10 @@ private struct StageContent: View {
       if isPreparing {
         Label("正在准备麦克风", systemImage: "ellipsis")
           .symbolEffect(.variableColor.iterative, options: .repeating)
+      } else if isFinishing {
+        Label("正在收尾，最后几句马上整理好", systemImage: "ellipsis")
+          .symbolEffect(.variableColor.iterative, options: .repeating)
+          .foregroundStyle(.white.opacity(0.75))
       } else if recorder.isPaused {
         Label("已暂停", systemImage: "pause.fill")
           .foregroundStyle(.white.opacity(0.6))
@@ -599,6 +634,7 @@ private struct StageContent: View {
     .contentTransition(.opacity)
     .animation(.snappy, value: recorder.isPaused)
     .animation(.snappy, value: recorder.isMicrophoneSilent)
+    .animation(.snappy, value: isFinishing)
   }
 
   private var controls: some View {
@@ -667,15 +703,18 @@ private struct StageButton: View {
 }
 
 /// 实时转写像歌词一样上浮：最新一句最亮，往上逐渐淡出。
+/// 内容贴底排布、整段不截断——长段落向上溢出到渐隐里，正在说的那几个字永远在视线里。
 private struct LiveLyrics: View {
   let paragraphs: [NaturalTranscriptParagraph]
   let isPreparing: Bool
+  let isLive: Bool
+  let isFinishing: Bool
+  let onShowTranscript: () -> Void
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    let recent = Array(paragraphs.suffix(4))
-    VStack(alignment: .leading, spacing: 14) {
-      Spacer(minLength: 0)
+    let recent = Array(paragraphs.suffix(5))
+    VStack(alignment: .leading, spacing: 16) {
       if recent.isEmpty {
         Text(isPreparing ? " " : "说话即可，文字会出现在这里")
           .font(.title3)
@@ -685,30 +724,68 @@ private struct LiveLyrics: View {
       }
       ForEach(Array(recent.enumerated()), id: \.element.id) { index, paragraph in
         let fromEnd = recent.count - 1 - index
-        Text(paragraph.text)
-          .font(fromEnd == 0 ? .title3.weight(.semibold) : .body)
-          .foregroundStyle(.white.opacity(fromEnd == 0 ? 1 : max(0.22, 0.62 - Double(fromEnd) * 0.18)))
-          .lineLimit(fromEnd == 0 ? 4 : 2)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .contentTransition(.interpolate)
-          .transition(
-            reduceMotion ? .opacity : .asymmetric(
-              insertion: .move(edge: .bottom).combined(with: .opacity),
-              removal: .move(edge: .top).combined(with: .opacity)
-            )
+        LyricLine(
+          text: paragraph.text,
+          isCurrent: fromEnd == 0,
+          // 收尾时所有句子都已定稿：光标消失，读作「说完了」。
+          showsCaret: fromEnd == 0 && isLive && !isFinishing && !paragraph.isFinal,
+          opacity: fromEnd == 0 ? 1 : max(0.2, 0.6 - Double(fromEnd) * 0.14)
+        )
+        .transition(
+          reduceMotion ? .opacity : .asymmetric(
+            insertion: .move(edge: .bottom).combined(with: .opacity),
+            removal: .opacity
           )
+        )
       }
     }
+    // 取理想高度、贴底对齐：超出的部分向上溢出，由顶部渐隐吃掉。
+    .fixedSize(horizontal: false, vertical: true)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
     .mask(
       LinearGradient(
-        stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.35)],
+        stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.42)],
         startPoint: .top, endPoint: .bottom
       )
     )
-    .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.9), value: recent.map(\.id))
-    .animation(.easeOut(duration: 0.18), value: recent.last?.text)
+    .clipped()
+    .contentShape(Rectangle())
+    .onTapGesture(perform: onShowTranscript)
+    .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.88), value: recent.map(\.id))
+    .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: recent.last?.text)
     .accessibilityElement(children: .combine)
     .accessibilityLabel(recent.last?.text ?? "实时转写")
+    .accessibilityHint("轻点查看完整转写")
+    .accessibilityAddTraits(.isButton)
+  }
+}
+
+/// 一句歌词：当前句大而亮，旧句缩小变淡；当前句还在识别时末尾有一个呼吸的光标。
+private struct LyricLine: View {
+  let text: String
+  let isCurrent: Bool
+  let showsCaret: Bool
+  let opacity: Double
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    Group {
+      if showsCaret {
+        TimelineView(.periodic(from: .now, by: 0.55)) { timeline in
+          let on = reduceMotion
+            || Int(timeline.date.timeIntervalSinceReferenceDate / 0.55) % 2 == 0
+          Text(text)
+            + Text(" \u{258D}").foregroundColor(Stage.ember.opacity(on ? 0.95 : 0.2))
+        }
+      } else {
+        Text(text)
+      }
+    }
+    .font(isCurrent ? .title3.weight(.semibold) : .body)
+    .foregroundStyle(.white.opacity(opacity))
+    .lineSpacing(isCurrent ? 3 : 1)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .fixedSize(horizontal: false, vertical: true)
   }
 }
 

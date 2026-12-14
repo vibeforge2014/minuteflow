@@ -70,3 +70,45 @@ extension View {
     modifier(ContentUpdateFeedbackModifier(revision: revision, cornerRadius: cornerRadius))
   }
 }
+
+/// 「正在改写」流光：内容保持可读，一道柔光从左向右扫过，表达这块内容正被 AI 重新整理。
+/// 减少动态效果时改为轻微降低不透明度。
+private struct RefiningSheenModifier: ViewModifier {
+  let active: Bool
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  func body(content: Content) -> some View {
+    content
+      .opacity(active ? (reduceMotion ? 0.6 : 0.78) : 1)
+      .overlay {
+        if active && !reduceMotion {
+          TimelineView(.animation) { timeline in
+            let period = 1.8
+            let phase = timeline.date.timeIntervalSinceReferenceDate
+              .truncatingRemainder(dividingBy: period) / period
+            GeometryReader { proxy in
+              let width = proxy.size.width
+              LinearGradient(
+                colors: [.clear, MeetingTheme.primary.opacity(0.14), .clear],
+                startPoint: .leading,
+                endPoint: .trailing
+              )
+              .frame(width: width * 0.45)
+              .offset(x: -width * 0.45 + (width * 1.45) * phase)
+            }
+          }
+          .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+          .allowsHitTesting(false)
+          .transition(.opacity)
+        }
+      }
+      .animation(ContentMotion.content, value: active)
+      .accessibilityHint(active ? "正在整理最终纪要" : "")
+  }
+}
+
+extension View {
+  func refiningSheen(active: Bool) -> some View {
+    modifier(RefiningSheenModifier(active: active))
+  }
+}

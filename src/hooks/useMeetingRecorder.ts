@@ -100,6 +100,8 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
   const preferencesSummaryIntervalRef = useRef(preferences.summaryIntervalSeconds);
   // 忙碌锁用 ref 而非 state：定时器回调与快速连点在 state 尚未提交时也能正确互斥。
   const summaryBusyRef = useRef(false);
+  /** 结束录音时滚动纪要仍在途：记下要接着整理终稿的会议，在途请求收尾后立即发起。 */
+  const pendingFinalSummaryRef = useRef<string | null>(null);
   // starting 阶段用户按了停止（最后一次取消检查之后的兜底路径）。
   const stopRequestedDuringStartRef = useRef(false);
 
@@ -185,15 +187,21 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
    * 手动按钮因此能在录音结束后产出终稿总结（终稿路径不再不可达）。
    * 请求返回后合入最新会议，主题、笔记或转写在生成期间变化时将纪要标记为 stale。
    */
-  const generateSummary = useCallback(async (final?: boolean, automatic = false) => {
+  const generateSummary = useCallback(async (final?: boolean, automatic = false, targetMeetingId?: string) => {
     // 定时滚动纪要：录音会话总结正在录的那场（即使界面已切走）；导入转写总结当前
-    // 正在看的那场（没有 recording meeting 时回退）。手动点击总结当前查看的会议。
+    // 正在看的那场（没有 recording meeting 时回退）。手动点击总结当前查看的会议；
+    // 结束录音后的终稿显式指定刚录完的那场（停止时可能正在看别的会议）。
     const selected = meetingRef.current;
     const recording = automatic ? resolveRecordingMeeting() : undefined;
     const rollingImport = automatic && !recording && importTranscribingRef.current ? importJobRef.current : undefined;
-    const meetingId = automatic ? rollingImport?.meetingId : selected?.id;
+    const meetingId = targetMeetingId ?? (automatic ? rollingImport?.meetingId : selected?.id);
     const current = recording ?? useMeetingStore.getState().meetings.find((item) => item.id === meetingId);
-    if (!current || summaryBusyRef.current) return;
+    if (!current) return;
+    if (summaryBusyRef.current) {
+      // 停止录音时一轮滚动纪要可能还在途：终稿排在它之后，而不是被静默丢掉。
+      if (targetMeetingId && final) pendingFinalSummaryRef.current = targetMeetingId;
+      return;
+    }
     // 导入转写的自动滚动没配总结模型时静默跳过：定时器每间隔触发，否则会反复弹
     // 「请先配置」toast。转写完成后主进程会进入 waiting_for_summary_model 给出明确提示；
     // 录音滚动与手动生成保持既有行为不变。
@@ -272,6 +280,11 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
     } finally {
       summaryBusyRef.current = false;
       setSummaryProgress(null);
+      const pendingFinal = pendingFinalSummaryRef.current;
+      if (pendingFinal) {
+        pendingFinalSummaryRef.current = null;
+        void generateSummaryRef.current(true, false, pendingFinal);
+      }
     }
   }, [llmProfile?.id, preferences.summaryTemplate, resolveRecordingMeeting, updateSummary]);
 
@@ -541,7 +554,12 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
     }
   }, [elapsed, meeting, phase, resolveRecordingMeeting, restartSummaryTimer, updateMeeting]);
 
-  const stop = useCallback(async () => {
+  /**
+   * 结束录音。settle 包裹「回到会后」那一次提交：调用方可以把它放进视图转场里，
+   * 让双栏实时布局形变成会后文档，而不是一帧之内整页替换。
+   * 转写收尾后，配置了 AI 总结就直接接力整理最终纪要（与导入流程一致）。
+   */
+  const stop = useCallback(async (options?: { settle?: (commit: () => void) => void }) => {
     const target = resolveRecordingMeeting() ?? meeting;
     if (!target || !["starting", "recording", "paused"].includes(phase)) return;
     if (phase === "starting") {
@@ -553,6 +571,7 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
       return;
     }
     const recorder = recorderRef.current;
+    let finalized = false;
     setPhase("stopping");
     if (timerRef.current) window.clearInterval(timerRef.current);
     timerRef.current = null;
@@ -570,17 +589,26 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
         durationSeconds: elapsed
       }));
       if (recorder) await flushMeeting(target.id);
+      finalized = Boolean(recorder);
     } catch (error) {
       setWarning(error instanceof Error ? error.message : "停止录音时发生错误");
     } finally {
-      recorderRef.current = null;
-      recordingMeetingRef.current = null;
-      setRecordingMeetingId(null);
-      setPhase("idle");
-      setSystemAudioActive(false);
+      const commit = () => {
+        recorderRef.current = null;
+        recordingMeetingRef.current = null;
+        setRecordingMeetingId(null);
+        setPhase("idle");
+        setSystemAudioActive(false);
+      };
+      if (options?.settle) options.settle(commit);
+      else commit();
       publishLevels({ microphone: 0, system: 0 });
     }
-  }, [dropProvisionalTranscript, elapsed, flushMeeting, meeting, phase, publishLevels, resolveRecordingMeeting, updateMeeting]);
+    const latest = useMeetingStore.getState().meetings.find((item) => item.id === target.id);
+    if (finalized && llmProfile && latest?.transcript.some((segment) => segment.status === "final" && segment.text.trim())) {
+      void generateSummary(true, false, target.id);
+    }
+  }, [dropProvisionalTranscript, elapsed, flushMeeting, generateSummary, llmProfile, meeting, phase, publishLevels, resolveRecordingMeeting, updateMeeting]);
 
   /** 录音中实时开关系统/应用音频采集（无需停止重录）；成功切换后同步更新会议 mode。 */
   const toggleSystemAudio = useCallback(async () => {

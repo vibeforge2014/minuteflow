@@ -46,6 +46,9 @@ final class AppState {
   var stageExpanded = false
   /// 录音请求：录音球把自己的位置交给舞台，舞台从这里展开、失败时缩回这里。
   var recordingRequest: RecordingRequest?
+  /// 会议空间正文区（页眉以下）在窗口中的位置：结束录音时舞台收进这里，
+  /// 读作「刚才的录音变成了这份纪要」。
+  var stageHandoff: StageHandoff?
   /// 当前展示的全局 sheet；为 nil 时无弹层。
   var presentedSheet: AppSheet?
   /// 会议库搜索关键字（iPad 侧栏使用）。
@@ -98,6 +101,12 @@ extension AppState {
       phonePath = [meetingID]
     }
   }
+}
+
+/// 舞台结束录音时的落点：哪场会议的正文区，在窗口中的哪里。
+struct StageHandoff: Equatable {
+  let meetingID: UUID
+  let rect: CGRect
 }
 
 /// 一次「开始 / 回到录音」请求。meeting 为 nil 表示快速开会（新建一场零填写会议）。

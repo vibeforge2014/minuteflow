@@ -441,7 +441,7 @@ export function DocumentWorkspace({
         id="summary-panel"
         role={showViewSwitch ? "tabpanel" : undefined}
         aria-labelledby={showViewSwitch ? "summary-view-tab" : undefined}
-        className={`meeting-document meeting-document--${stage} ${summaryView === "visual" ? "meeting-document--visual" : ""}`}
+        className={`meeting-document meeting-document--${stage} ${summaryView === "visual" ? "meeting-document--visual" : ""} ${stage === "review" && summaryBusy && hasOrdinarySummary ? "is-refining" : ""}`}
       >
         {stage !== "prepare" && <h1 className="sr-only">{meeting.title}</h1>}
         <div className="document-date document-date--workspace-meta">

@@ -52,8 +52,13 @@ struct MeetingDocumentView: View {
             goalAndAgenda
             personalNotes
           } else {
-            summaryOverviewCard
-            liveMinutes
+            // 结束录音后终稿整理期间：已有的滚动纪要留在原位、蒙一层流光，
+            // 读作「同一份纪要正在被改写」，结果到达后原地替换。
+            Group {
+              summaryOverviewCard
+              liveMinutes
+            }
+            .refiningSheen(active: finalStage != nil)
             visualSummaryEntry
             actionItems
             decisionsAndFollowUp
@@ -84,7 +89,7 @@ struct MeetingDocumentView: View {
     .fullScreenCover(isPresented: $showsVisualPoster) {
       VisualSummaryCover(
         meeting: meeting,
-        isSummarizing: isSummarizing,
+        isSummarizing: isBusy,
         canRegenerate: preferences.visualSummaryIsVerified,
         onRegenerate: { Task { await retryVisualSummary() } },
         onDismiss: { showsVisualPoster = false }
@@ -169,12 +174,14 @@ struct MeetingDocumentView: View {
   private var summaryStrip: some View {
     HStack(spacing: 10) {
       Group {
-        if isSummarizing {
+        if isBusy {
           HStack(spacing: 6) {
             ProgressView().controlSize(.small)
-            Text(summaryStage.isEmpty ? "正在整理…" : summaryStage)
+            Text(busyStageText)
               .contentTransition(.opacity)
           }
+          .accessibilityElement(children: .combine)
+          .accessibilityIdentifier("summary-busy-status")
         } else if meeting.summaryIsStale {
           Label("转写或标题已修改", systemImage: "arrow.triangle.2.circlepath")
             .foregroundStyle(MeetingTheme.warning)
@@ -186,11 +193,17 @@ struct MeetingDocumentView: View {
       .foregroundStyle(.secondary)
       .lineLimit(1)
       .minimumScaleFactor(0.85)
-      .animation(ContentMotion.quick, value: summaryStage)
+      .animation(ContentMotion.quick, value: busyStageText)
       Spacer(minLength: 6)
       templateMenu
-      if isSummarizing {
-        Button("取消") { cancelSummary() }
+      if isBusy {
+        Button("取消") {
+          if isSummarizing {
+            cancelSummary()
+          } else {
+            FinalSummaryCenter.shared.cancel(meeting.id)
+          }
+        }
           .controlSize(.small)
           .buttonStyle(.bordered)
       } else {
@@ -222,7 +235,18 @@ struct MeetingDocumentView: View {
     .padding(.vertical, 9)
     .background(MeetingTheme.surface)
     .overlay(alignment: .bottom) { Divider() }
-    .animation(ContentMotion.quick, value: isSummarizing)
+    .animation(ContentMotion.quick, value: isBusy)
+  }
+
+  /// 结束录音后自动发起的终稿（FinalSummaryCenter）与手动生成共用同一条状态带。
+  private var finalStage: String? { FinalSummaryCenter.shared.stage(for: meeting.id) }
+
+  private var isBusy: Bool { isSummarizing || finalStage != nil }
+
+  private var busyStageText: String {
+    if isSummarizing { return summaryStage.isEmpty ? "正在整理…" : summaryStage }
+    guard let finalStage, !finalStage.isEmpty else { return "正在整理最终纪要…" }
+    return finalStage
   }
 
   /// 纪要模板选择：只改变归纳视角，切换后记住为默认。
@@ -244,7 +268,7 @@ struct MeetingDocumentView: View {
       .padding(.vertical, 4)
       .background(MeetingTheme.surfaceRaised, in: Capsule())
     }
-    .disabled(isSummarizing)
+    .disabled(isBusy)
     .accessibilityLabel("纪要模板，当前\(currentTemplate.label)")
   }
 
@@ -341,7 +365,7 @@ struct MeetingDocumentView: View {
           Button {
             Task { await retryVisualSummary() }
           } label: {
-            if isSummarizing {
+            if isBusy {
               ProgressView()
                 .controlSize(.small)
             } else {
@@ -350,7 +374,7 @@ struct MeetingDocumentView: View {
           }
           .buttonStyle(.bordered)
           .controlSize(.small)
-          .disabled(isSummarizing)
+          .disabled(isBusy)
           .accessibilityIdentifier("generate-visual-summary-button")
         }
       }
@@ -436,49 +460,17 @@ struct MeetingDocumentView: View {
   /// 会后已通过视觉结构验证时顺带生成视觉版并打开海报。
   /// - 副作用：写回 meeting 字段、保存 SwiftData；远程模式下发起网络调用。
   private func summarize() async {
-    let template = currentTemplate
-    let quality = preferences.processingQuality
     let liveTail = recorder.activeMeetingID == meeting.id ? recorder.liveTranscript : ""
-    // 录音中的滚动更新走快速档；会后最终纪要按设置的质量档位。
-    let effectiveQuality: ProcessingQuality = meeting.status == .recording ? .fast : quality
-    // 与桌面端一致：标准/高精度档生成会后纪要前，若转写尚未校对，先自动跑一轮 AI 校对
-    // （保留原稿可恢复）；校对失败不阻断纪要生成。
-    if effectiveQuality != .fast,
-      meeting.status != .recording,
-      !meeting.transcriptSegments.isEmpty,
-      !meeting.transcriptSegments.contains(where: \.isCorrected),
-      !TranscriptCorrectionCenter.shared.isRunning(meeting.id)
-    {
-      summaryStage = "正在校对转写…"
-      if let corrected = try? await TranscriptCorrectionService.run(
-        meeting: meeting,
-        preferences: preferences,
-        onProgress: { current, total in
-          Task { @MainActor in
-            summaryStage = total > 0 ? "正在校对转写 \(current)/\(total)…" : "正在校对转写…"
-          }
-        }
-      ), corrected.outcome.corrected > 0 {
-        try? modelContext.save()
-      }
-      if Task.isCancelled { return }
-    }
     do {
-      let request = SummaryRequest.from(
+      let outcome = try await MeetingSummaryRunner.run(
         meeting: meeting,
+        template: currentTemplate,
         liveTail: liveTail,
-        template: template,
-        quality: effectiveQuality,
+        context: modelContext,
         preferences: preferences
-      )
-      let outcome = try await SummaryPipeline.run(request, preferences: preferences) { stage in
+      ) { stage in
         summaryStage = stage
       }
-      try Task.checkCancellation()
-      withAnimation(ContentMotion.content) {
-        meeting.apply(outcome: outcome, template: template, quality: effectiveQuality)
-      }
-      try modelContext.save()
       if meeting.status == .completed && preferences.visualSummaryIsVerified,
         let sourceDate = meeting.lastSummaryAt
       {

@@ -1,0 +1,225 @@
+/* ==========================================================================
+   实时转写与「录音 → 纪要」接力
+   1. 录音中的转写像在读一份正在被写出来的稿子：发言人轻量标注，最新一段最亮，
+      跟随时视口由弹簧带着走（见 createBottomFollower），末尾三点表示还在听。
+   2. 结束录音：双栏实时布局在一次 View Transition（类型 finalize）里形变成会后文档——
+      右栏的实时总结长成中间的纪要，转写收进「转写」标签，录音条沉下去，侧栏回到原位。
+   3. 终稿生成期间已有纪要原地保留并扫过一道柔光，结果到达后原地替换。
+   ========================================================================== */
+
+/* —— 1. 实时转写 —— */
+
+/* 标题行：录音中不再需要波形图标块，状态收成一颗随录音呼吸的红点。 */
+.transcript-header--live .transcript-header__symbol { display: none; }
+.transcript-header--live .transcript-header__status.is-live {
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+}
+.transcript-header--live .transcript-header__status.is-live i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--red);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--red) 45%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .transcript-header--live .transcript-header__status.is-live i { animation: live-dot-breathe 1.8s ease-in-out infinite; }
+}
+@keyframes live-dot-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--red) 40%, transparent); }
+  50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--red) 0%, transparent); }
+}
+
+/* 发言人：从带底色的胶囊改成「彩色名字 + 小头像」，时间退到同一行的次要位置。 */
+.app-shell--live .main-pane--live .workspace-transcript .speaker-name {
+  padding: 2px 4px 2px 0;
+  border: 0;
+  background: transparent;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 620;
+}
+.app-shell--live .main-pane--live .workspace-transcript .speaker-name:hover { background: transparent; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); }
+.app-shell--live .main-pane--live .transcript-speaker-avatar { width: 18px; height: 18px; border-radius: 50%; font-size: 9.5px; }
+.app-shell--live .main-pane--live .workspace-transcript .transcript-time {
+  padding: 2px 4px;
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  opacity: .8;
+}
+.app-shell--live .main-pane--live .transcript-item__meta { gap: 6px; min-height: 22px; margin-bottom: 2px; }
+.app-shell--live .main-pane--live .workspace-transcript .transcript-item { margin-bottom: 20px; }
+.app-shell--live .main-pane--live .workspace-transcript .transcript-item.is-continuation { margin-top: -12px; }
+/* 同一人连续说：不重复名字和时间，时间在悬停时出现在行尾。 */
+.app-shell--live .main-pane--live .workspace-transcript .is-continuation .transcript-item__meta {
+  position: absolute;
+  inset: 0 0 auto auto;
+  min-height: 0;
+  margin: 0;
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-out-ui);
+}
+.app-shell--live .main-pane--live .workspace-transcript .is-continuation:hover .transcript-item__meta { opacity: 1; }
+
+/* 「现在」的焦点：跟随中时，较早的段落退成次要墨色，最新一段保持满墨；
+   一旦往回翻（脱离跟随），全部恢复正文色，便于回读。 */
+.app-shell--live .main-pane--live .transcript-list .transcript-copy {
+  transition: color 520ms var(--ease-out-ui);
+}
+.app-shell--live .main-pane--live .transcript-list.is-following .transcript-item:not(.is-latest):not(:hover) .transcript-copy {
+  color: color-mix(in srgb, var(--ink) 58%, transparent);
+}
+.app-shell--live .main-pane--live .transcript-list.is-following .transcript-item.is-latest .transcript-copy {
+  color: var(--ink);
+}
+
+/* 下一句会出现的位置：三个小点依次呼吸；正在逐字出现或有临时转写时让位。 */
+.transcript-listening {
+  display: flex;
+  gap: 5px;
+  height: 22px;
+  align-items: center;
+  margin: -6px 0 18px 2px;
+}
+.transcript-listening i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ink-muted);
+  opacity: .35;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .transcript-list:not(.is-paused) .transcript-listening i { animation: listening-dot 1.4s ease-in-out infinite; }
+  .transcript-list:not(.is-paused) .transcript-listening i:nth-child(2) { animation-delay: .18s; }
+  .transcript-list:not(.is-paused) .transcript-listening i:nth-child(3) { animation-delay: .36s; }
+}
+@keyframes listening-dot {
+  0%, 100% { opacity: .25; transform: translateY(0); }
+  40% { opacity: .85; transform: translateY(-2px); }
+}
+.transcript-item.is-streaming + .transcript-listening,
+.transcript-item--provisional + .transcript-listening { visibility: hidden; }
+
+/* 文字从录音条下方滑入视野，而不是被录音条硬切：列表底部留一段渐隐。 */
+.app-shell--live .main-pane--live .transcript-list {
+  mask-image: linear-gradient(to bottom, transparent 0, #000 18px, #000 calc(100% - 72px), transparent 100%);
+}
+
+/* —— 2. 结束录音：双栏 → 会后文档 —— */
+
+/* 根层只做很短的交叉淡化：不参与形变的标题栏等直接换成新状态。 */
+:root:active-view-transition-type(finalize)::view-transition-old(root) {
+  animation: vt-finalize-fade-out 180ms var(--ease-out-ui) both;
+}
+:root:active-view-transition-type(finalize)::view-transition-new(root) {
+  animation: vt-finalize-fade-in 260ms var(--ease-out-ui) 60ms both;
+}
+
+/* 实时总结 → 纪要：同一块内容从右栏长到中间。快照不缩放（object-fit: none），
+   只有外形在弹簧里伸展，文字始终清晰；旧内容在前半程淡出，新文档随后接替。 */
+:root:active-view-transition-type(finalize) .chat-panel--live .live-summary,
+:root:active-view-transition-type(finalize) .main-pane--review .document-scroll {
+  view-transition-name: finalize-minutes;
+}
+::view-transition-group(finalize-minutes) {
+  animation-duration: var(--spring-morph-duration);
+  animation-timing-function: var(--spring-morph);
+  z-index: 3;
+}
+::view-transition-image-pair(finalize-minutes) { overflow: clip; border-radius: 16px; }
+::view-transition-old(finalize-minutes),
+::view-transition-new(finalize-minutes) {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: none;
+  object-position: left top;
+  mix-blend-mode: normal;
+}
+::view-transition-old(finalize-minutes) {
+  animation: vt-finalize-fade-out calc(var(--spring-morph-duration) * .42) var(--ease-out-ui) both;
+}
+::view-transition-new(finalize-minutes) {
+  animation: vt-finalize-fade-in calc(var(--spring-morph-duration) * .5) var(--ease-out-ui) calc(var(--spring-morph-duration) * .2) both;
+}
+
+/* 转写 → 「转写」标签：整列收拢到标签按钮里，告诉读者原文还在、去哪里找。 */
+:root:active-view-transition-type(finalize) .main-pane--live .workspace-transcript,
+:root:active-view-transition-type(finalize) .main-pane--review #transcript-tab {
+  view-transition-name: finalize-transcript;
+}
+::view-transition-group(finalize-transcript) {
+  animation-duration: var(--spring-morph-duration);
+  animation-timing-function: var(--spring-morph);
+  z-index: 2;
+}
+::view-transition-image-pair(finalize-transcript) { overflow: clip; border-radius: 12px; }
+::view-transition-old(finalize-transcript),
+::view-transition-new(finalize-transcript) {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: none;
+  object-position: left top;
+}
+::view-transition-old(finalize-transcript) {
+  animation: vt-finalize-fade-out calc(var(--spring-morph-duration) * .55) var(--ease-out-ui) both;
+}
+::view-transition-new(finalize-transcript) {
+  animation: vt-finalize-fade-in 200ms var(--ease-out-ui) calc(var(--spring-morph-duration) * .55) both;
+}
+
+/* 录音条：任务完成，向下沉出画面。 */
+:root:active-view-transition-type(finalize) .main-pane--live .recorder-area {
+  view-transition-name: finalize-recorder;
+}
+::view-transition-old(finalize-recorder) {
+  animation: vt-finalize-sink 260ms var(--ease-out-ui) both;
+}
+
+/* 会议库侧栏与 AI 问答栏从各自的边缘回来。 */
+:root:active-view-transition-type(finalize) .app-shell:not(.app-shell--live) > .sidebar {
+  view-transition-name: finalize-sidebar;
+}
+::view-transition-new(finalize-sidebar) {
+  animation: vt-finalize-from-left var(--spring-smooth-duration) var(--spring-smooth) 80ms both;
+}
+:root:active-view-transition-type(finalize) .app-shell:not(.app-shell--live) > .chat-panel {
+  view-transition-name: finalize-chat;
+}
+::view-transition-new(finalize-chat) {
+  animation: vt-finalize-from-right var(--spring-smooth-duration) var(--spring-smooth) 140ms both;
+}
+
+@keyframes vt-finalize-fade-out { to { opacity: 0; } }
+@keyframes vt-finalize-fade-in { from { opacity: 0; } }
+@keyframes vt-finalize-sink { to { opacity: 0; transform: translateY(28px) scale(.96); } }
+@keyframes vt-finalize-from-left { from { opacity: 0; transform: translateX(-28px); } }
+@keyframes vt-finalize-from-right { from { opacity: 0; transform: translateX(28px); } }
+
+/* —— 3. 终稿整理中：已有纪要原地保留，扫过一道柔光 —— */
+.meeting-document.is-refining :is(.minutes-overview, .document-section--summary, .document-section--actions, .document-section--details, .minutes-discussion) {
+  position: relative;
+  transition: opacity 320ms var(--ease-out-ui);
+  opacity: .72;
+}
+.meeting-document.is-refining :is(.minutes-overview, .document-section--summary, .document-section--actions, .document-section--details, .minutes-discussion)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 14px;
+  pointer-events: none;
+  background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--accent) 12%, transparent) 50%, transparent 70%) no-repeat;
+  background-size: 220% 100%;
+  background-position: 120% 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .meeting-document.is-refining :is(.minutes-overview, .document-section--summary, .document-section--actions, .document-section--details, .minutes-discussion)::after {
+    animation: minutes-refining-sheen 1.9s ease-in-out infinite;
+  }
+}
+@keyframes minutes-refining-sheen {
+  from { background-position: 120% 0; }
+  to { background-position: -20% 0; }
+}

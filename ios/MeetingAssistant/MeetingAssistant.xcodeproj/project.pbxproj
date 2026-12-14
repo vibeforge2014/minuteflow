@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		0652098E93111CE7B2DD644B /* AppPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5A3858A5B328E2E1CDA609F /* AppPreferences.swift */; };
+		07EC6C5096F5CD024DE388BD /* MeetingSummaryRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58A3A06C738378DC1AB321E2 /* MeetingSummaryRunner.swift */; };
 		0B7CBEC702F7137616DEB5E0 /* ImportOptionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48055DB9B8126B9CE812AAC2 /* ImportOptionsView.swift */; };
 		0CAAB498C9807F7139DE6159 /* MeetingTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7FC33EED32766B19E7038BD /* MeetingTheme.swift */; };
 		13895059F24AA99A4D193B24 /* SummaryEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FDFA9AFB1072984CB3BA1CB /* SummaryEngineTests.swift */; };
@@ -132,6 +133,7 @@
 		5172F6D0760CE732B558BAE3 /* ShareSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareSheet.swift; sourceTree = "<group>"; };
 		554279494806C5EEE769520B /* ZipArchiveWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZipArchiveWriter.swift; sourceTree = "<group>"; };
 		57FA45695B40FFFF8914498B /* SpeakerManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeakerManagerView.swift; sourceTree = "<group>"; };
+		58A3A06C738378DC1AB321E2 /* MeetingSummaryRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetingSummaryRunner.swift; sourceTree = "<group>"; };
 		5C2961720777A73D891E19F3 /* DemoDataSeeder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoDataSeeder.swift; sourceTree = "<group>"; };
 		5E3567280A0F84EA9A83EB63 /* TaskModelSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskModelSettingsView.swift; sourceTree = "<group>"; };
 		5E55A318162A4FFD88EF56BA /* TranscriptSegmentRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptSegmentRecord.swift; sourceTree = "<group>"; };
@@ -410,6 +412,7 @@
 				74F09FE8257191585C8D1310 /* MeetingPlayer.swift */,
 				4DC39DE4E16A4A540D3ED89C /* MeetingQuickStart.swift */,
 				855928762C7A584EC5F811C7 /* MeetingSearch.swift */,
+				58A3A06C738378DC1AB321E2 /* MeetingSummaryRunner.swift */,
 				A4BB1C6D606DD85167EB325E /* ModelCatalogService.swift */,
 				0B003790E69F688B1B1E936F /* NaturalTranscriptParagraphBuilder.swift */,
 				AB1203D3014E7CAF34ABEC53 /* RecordingCoordinator.swift */,
@@ -591,6 +594,7 @@
 				887B18F3EBF1251F49BB7EB3 /* MeetingSearch.swift in Sources */,
 				977458BFFF3CA24E0472AF72 /* MeetingSpaceView.swift in Sources */,
 				CED53880538EA73C351D4A84 /* MeetingStream.swift in Sources */,
+				07EC6C5096F5CD024DE388BD /* MeetingSummaryRunner.swift in Sources */,
 				43CFAB8B0A85402F9C2A95CF /* MeetingTemplates.swift in Sources */,
 				0CAAB498C9807F7139DE6159 /* MeetingTheme.swift in Sources */,
 				7217A6D839615124FC4C3389 /* MeetingTopic.swift in Sources */,

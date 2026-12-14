@@ -767,7 +767,9 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
                   await recorder.start();
                 }}
                 onPause={recorder.pause}
-                onStop={recorder.stop}
+                // 结束录音：双栏实时布局在一次视图转场里形变成会后文档——实时总结长成纪要，
+                // 转写收进「转写」标签，录音条沉下去；终稿随后在同一位置接力生成。
+                onStop={() => recorder.stop({ settle: (commit) => withViewTransition(commit, ["finalize"]) })}
                 onOpenNotes={() => setLiveDocument("notes")}
                 onMark={() => {
                   const time = formatDuration(recorder.elapsed);

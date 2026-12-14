@@ -39,6 +39,7 @@ struct MeetingSpaceView: View {
   @Bindable var meeting: MeetingRecord
   @Environment(MeetingPlayer.self) private var player
   @Environment(RecordingCoordinator.self) private var recorder
+  @Environment(AppState.self) private var appState
   @Environment(\.horizontalSizeClass) private var sizeClass
   @State private var lens: MeetingLens?
   /// 连续的页位置（0...2）：指示器据此跟随手指，而不是等翻页结束才跳。
@@ -64,19 +65,25 @@ struct MeetingSpaceView: View {
       MeetingTheme.canvas.ignoresSafeArea()
       VStack(spacing: 0) {
         MeetingHero(meeting: meeting)
-        if sideBySide {
-          HStack(spacing: 0) {
-            MeetingDocumentView(meeting: meeting)
-            Divider()
-            TranscriptPanelView(meeting: meeting)
+        VStack(spacing: 0) {
+          if sideBySide {
+            HStack(spacing: 0) {
+              MeetingDocumentView(meeting: meeting)
+              Divider()
+              TranscriptPanelView(meeting: meeting)
+            }
+          } else {
+            LensBar(selection: $lens, lenses: lenses(wide: wide), position: isPaging ? lensPosition : lensIndex)
+              // 跟手时不加动画（拖多少走多少）；程序切换镜头时底板以弹簧滑过去。
+              .animation(isPaging ? nil : ContentMotion.view, value: lensIndex)
+              .padding(.horizontal, 20)
+              .padding(.bottom, 8)
+            pager(lenses: lenses(wide: wide))
           }
-        } else {
-          LensBar(selection: $lens, lenses: lenses(wide: wide), position: isPaging ? lensPosition : lensIndex)
-            // 跟手时不加动画（拖多少走多少）；程序切换镜头时底板以弹簧滑过去。
-            .animation(isPaging ? nil : ContentMotion.view, value: lensIndex)
-            .padding(.horizontal, 20)
-            .padding(.bottom, 8)
-          pager(lenses: lenses(wide: wide))
+        }
+        // 正文区（页眉以下）的位置交给录音舞台：结束录音时舞台收进这里。
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rect in
+          appState.stageHandoff = StageHandoff(meetingID: meeting.id, rect: rect)
         }
       }
       }
@@ -122,9 +129,12 @@ struct MeetingSpaceView: View {
     .toolbarRole(.editor)
     .onAppear { player.attach(meeting: meeting) }
     // 录音开始时切到转写，让刚说的话出现在眼前。
-    .onChange(of: meeting.status) { _, status in
+    .onChange(of: meeting.status) { old, status in
       if status == .recording {
         withAnimation(ContentMotion.view) { lens = .transcript }
+      } else if old == .recording, status == .completed {
+        // 录音结束，纪要接力整理：镜头回到纪要，看它在原处被改写成终稿。
+        withAnimation(ContentMotion.view) { lens = .summary }
       }
     }
   }

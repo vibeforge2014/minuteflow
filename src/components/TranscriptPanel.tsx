@@ -57,6 +57,7 @@ import {
 import type { GlossarySuggestion } from "../lib/glossary-suggestions";
 import type { WorkspaceStage } from "../lib/workspace";
 import { mergeTranscriptResult } from "../lib/meeting-merge";
+import { createBottomFollower } from "../lib/motion";
 
 export interface TranscriptJump {
   ms: number;
@@ -367,18 +368,30 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
 
   /** 跟随滚动自身触发的 scroll 事件在该时间戳之前不参与“是否脱离跟随”判定。 */
   const followGuardUntil = useRef(0);
+  /** 跟随弹簧自己产生的 scroll 事件同样不算「用户往回翻」。 */
+  const springScrollUntil = useRef(0);
 
   // 出字换行或新段落改变内容高度时才跟随，避免每次出字都触发平滑滚动。
   useEffect(() => {
     const list = listRef.current;
     const feed = feedRef.current;
     if (!list || !feed || !autoScroll || playingSegment || (stage !== "live" && !importActive)) return;
+    // 新字撑高列表时由弹簧把视口带上去：位移连续，读者的视线不会被整屏跳动打断。
+    const follower = createBottomFollower(
+      list,
+      () => { springScrollUntil.current = performance.now() + 120; },
+      () => { springScrollUntil.current = 0; }
+    );
     const observer = new ResizeObserver(() => {
-      if (performance.now() < followGuardUntil.current) return;
-      list.scrollTop = list.scrollHeight;
+      // 「恢复跟随」等一次性平滑滚动进行中时不抢；弹簧自己在跑时它会持续追新目标。
+      if (!follower.running && performance.now() < followGuardUntil.current) return;
+      follower.follow();
     });
     observer.observe(feed);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      follower.dispose();
+    };
   }, [autoScroll, playingSegment?.id, stage, importActive]);
 
   // 回放跟随（歌词式）：播放进入新段落时把该段滚到列表上部约 1/3 处；
@@ -445,7 +458,7 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
   const handleTranscriptScroll = () => {
     const list = listRef.current;
     if (!list) return;
-    if (performance.now() < followGuardUntil.current) return;
+    if (performance.now() < followGuardUntil.current || performance.now() < springScrollUntil.current) return;
     if (playingSegment) {
       const el = list.querySelector<HTMLElement>(`[data-segment-id="${playingSegment.id}"]`);
       if (el) {
@@ -1023,7 +1036,7 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
         </section>
       )}
       <div
-        className="transcript-list"
+        className={`transcript-list${stage === "live" && autoScroll ? " is-following" : ""}${meeting.status === "paused" ? " is-paused" : ""}`}
         id="transcript-content"
         role={splitWorkspace ? "region" : undefined}
         aria-labelledby={splitWorkspace ? "live-transcript-title" : undefined}
@@ -1055,7 +1068,7 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
             <StreamingTranscriptRow key={`${meeting.id}:${segment.id}`} reveal={reveal} segment={segment} editing={editing}>
               {({ text, streaming: isStreamingSegment, hasTime }) => (
             <article
-              className={`transcript-item transcript-item--${segment.status} transcript-item--speaker-${segmentSpeakerColor} ${continuation ? "is-continuation" : ""} ${playingSegment?.id === segment.id ? "is-playing" : ""} ${isStreamingSegment ? "is-streaming" : ""} ${jumpHighlightId === segment.id ? "is-jump-highlight" : ""} ${searchFocusId === segment.id ? "is-search-hit" : ""} ${enteringIndex >= 0 ? "content-motion-enter" : ""}`}
+              className={`transcript-item transcript-item--${segment.status} transcript-item--speaker-${segmentSpeakerColor} ${continuation ? "is-continuation" : ""} ${playingSegment?.id === segment.id ? "is-playing" : ""} ${isStreamingSegment ? "is-streaming" : ""} ${jumpHighlightId === segment.id ? "is-jump-highlight" : ""} ${searchFocusId === segment.id ? "is-search-hit" : ""} ${enteringIndex >= 0 ? "content-motion-enter" : ""} ${index === visibleSegments.length - 1 ? "is-latest" : ""}`}
               data-segment-id={segment.id}
               style={enteringIndex >= 0 ? { animationDelay: `${Math.min(enteringIndex, 2) * 40}ms` } : undefined}
             >
@@ -1206,7 +1219,10 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
               )}
             </StreamingTranscriptRow>
           );
-        }) : (
+        }).concat(stage === "live" ? [
+          // 下一句会出现的位置：轻轻呼吸的三点，告诉读者「还在听」。
+          <div className="transcript-listening" key="listening" aria-hidden="true"><i /><i /><i /></div>
+        ] : []) : (
           <div className="panel-empty transcript-empty">
             <div className="transcript-empty__visual" aria-hidden="true">
               <Waveform size={28} weight="duotone" />
