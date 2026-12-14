@@ -1675,3 +1675,14 @@
     border: 2px solid Highlight;
   }
 }
+
+/* 平台卡上的版本标记：iOS 刚完成一次大版本更新。 */
+.platform-card__new {
+  margin-left: auto;
+  padding: 3px 9px;
+  color: var(--site-accent-strong);
+  background: var(--site-accent-soft);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 680;
+}

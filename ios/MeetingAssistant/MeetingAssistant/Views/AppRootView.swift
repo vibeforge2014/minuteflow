@@ -267,6 +267,7 @@ struct AppRootView: View {
   /// =chat 时预置一个在线总结模型，让 AI 问答以「已配置」形态呈现（模型胶囊可见）。
   /// Release 下 initialRoute 恒为 nil，本函数为空操作。
   private func applyUITestingInitialRoute() {
+    UITestingLauncher.seedScreenshotTopics(in: modelContext)
     guard let route = UITestingLauncher.initialRoute else { return }
     if route.rawValue.hasPrefix("settings") {
       appState.presentedSheet = .settings

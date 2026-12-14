@@ -306,16 +306,17 @@ export function LandingPage() {
             <div className="platform-card__top">
               <span className="platform-icon platform-icon--orange"><DeviceMobile size={24} weight="duotone" /></span>
               <span>iPhone · iPad</span>
+              <span className="platform-card__new">1.2 全新设计</span>
             </div>
-            <h3>原生 SwiftUI 体验</h3>
-            <p>iPhone 极简记录、iPad 三栏工作区；支持后台连续录音、中断自动恢复与停录后 Apple Speech 断档补转。</p>
+            <h3>原生 SwiftUI，纪要能力看齐桌面</h3>
+            <p>全新会议流与录音球舞台，iPad 横屏纪要与转写并排；主题书架、分章核验纪要、AI 校对与转写编辑、带出处的问答，导出 PDF、Word 与字幕。</p>
             <ProductShot
               className="platform-card__media"
               light={platformIPad}
               dark={platformIPadDark}
               width={1440}
               height={1080}
-              alt="MinuteFlow 原生 iPad 版，横屏显示会议库、AI 纪要和 AI 问答三栏"
+              alt="MinuteFlow 原生 iPad 版横屏：带主题书架与发言声纹的会议流，旁边并排显示 AI 纪要（关键结论与行动项）和按发言人区分的转写"
             />
           </article>
         </div>

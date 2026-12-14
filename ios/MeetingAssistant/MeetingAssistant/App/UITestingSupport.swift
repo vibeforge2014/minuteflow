@@ -10,6 +10,7 @@
 //
 
 import Foundation
+import SwiftData
 
 /// 解析 UI 测试启动参数并给出初始导航状态。
 /// 类型常驻（消费方无需条件编译）；仅 DEBUG 下真正读取启动参数。
@@ -44,6 +45,35 @@ enum UITestingLauncher {
     #else
     false
     #endif
+  }
+
+  /// 截图用主题书架：UI_TESTING_TOPICS 时为演示会议预置几个主题（演示数据本身不含主题）。
+  static var seedsTopics: Bool {
+    #if DEBUG
+    let arguments = ProcessInfo.processInfo.arguments
+    return arguments.contains("UI_TESTING") && arguments.contains("UI_TESTING_TOPICS")
+    #else
+    false
+    #endif
+  }
+
+  /// 按标题前缀把演示会议归入主题，供官网与跨端对齐截图展示主题书架。
+  /// - 副作用：插入 MeetingTopic 并改写演示会议的 topicID（仅内存库，DEBUG 截图启动时）。
+  static func seedScreenshotTopics(in context: ModelContext) {
+    guard seedsTopics, let meetings = try? context.fetch(FetchDescriptor<MeetingRecord>()) else { return }
+    let plan: [(String, TopicColor, [String])] = [
+      ("产品迭代", .coral, ["产品团队周会", "设计评审", "需求澄清会"]),
+      ("项目复盘", .violet, ["项目复盘"]),
+      ("对外协作", .sky, ["与市场团队", "Q3 规划"])
+    ]
+    for (name, color, prefixes) in plan {
+      let topic = MeetingTopic(name: name, color: color)
+      context.insert(topic)
+      for meeting in meetings where prefixes.contains(where: { meeting.title.hasPrefix($0) }) {
+        meeting.topicID = topic.id
+      }
+    }
+    try? context.save()
   }
 
   private static func launchValue(forKey key: String) -> String? {

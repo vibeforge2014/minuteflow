@@ -132,7 +132,7 @@ export function SpecsPage() {
             index="03"
             kicker="iPhone 与 iPad"
             title="原生、随身，并尊重系统边界"
-            intro="iOS 版采用 SwiftUI 与 SwiftData，iPhone 极简双栏导航，iPad 自适应三栏工作区，并针对移动场景做了后台稳录与断档补转。"
+            intro="iOS 1.2 换上全新的会议流与录音球舞台，并带来与桌面端同源的会议库、纪要流水线、转写校对与多格式导出；针对移动场景做了后台稳录与断档补转。"
           >
             <div className="ios-callout">
               <ShieldCheck size={25} weight="duotone" />
@@ -143,12 +143,19 @@ export function SpecsPage() {
             </div>
             <SpecTable rows={[
               ["最低系统", "iOS / iPadOS 18+"],
-              ["界面", "iPhone 双标签导航与手势弹层问答；iPad 三栏工作区"],
-              ["后台与恢复", "支持后台连续录音、通话/Siri 中断自动恢复及停录后断档补转"],
-              ["本地数据", "SwiftData"],
-              ["内置转写", "Apple Speech"],
+              ["界面", "无标签栏的会议流，每场会议带一条发言声纹，点开放大成会议空间；纪要、转写、问答左右滑动切换。iPad 横屏纪要与转写并排，问答在侧边检查器中"],
+              ["录音", "录音球原地展开为全屏录音舞台（实时声纹、逐句转写、一键标记时刻），下拉收成顶部胶囊，边录边看其他会议"],
+              ["会议库", "主题书架（改名、换色、批量移入）；按收藏 / 今天 / 本周 / 更早分组；多关键词搜索与命中高亮"],
+              ["新建会议", "团队周会、项目复盘、用户访谈、一对一沟通模板，可直接创建并开始录音"],
+              ["AI 纪要", "四种纪要模板与快速 / 标准 / 高精度三档；自动识别会议类型，长会议分章提炼，高精度档独立事实核验"],
+              ["转写编辑", "AI 校对（保留原稿，一键恢复）、查找替换、拆分与合并段落、发言人改名与合并、存疑片段筛选"],
+              ["术语与热词", "术语表与内置行业热词库，与桌面端同源，用于实时录音、导入与远程 Whisper"],
+              ["回放与问答", "拖动声纹时间轴定位，前后 15 秒跳转、0.75–3× 倍速；AI 问答附原文时间戳，点按即回放"],
+              ["后台与恢复", "支持后台连续录音、通话/Siri 中断自动恢复、停录后断档补转；同一场会议可继续录音，麦克风长时间无声时提醒"],
+              ["本地数据", "SwiftData；可设置录音保留期限，意外中断的会议下次启动时标记"],
+              ["内置转写", "Apple Speech；可选远程 Whisper 兼容接口"],
               ["模型密钥", "Keychain"],
-              ["移动端导出", "Markdown、TXT、SRT、JSON"],
+              ["移动端导出", "Markdown、TXT、PDF、Word、SRT、VTT、JSON、原始音频、视觉纪要图与完整备份包"],
               ["音频采集", "仅麦克风"]
             ]} />
           </SpecSection>
@@ -221,6 +228,10 @@ export function SpecsPage() {
               <div>
                 <span>桌面端可导出</span>
                 <div>{["Markdown", "PDF", "DOCX", "SRT", "VTT", "JSON", "ZIP"].map((item) => <b key={item}>{item}</b>)}</div>
+              </div>
+              <div>
+                <span>iPhone / iPad 可导出</span>
+                <div>{["Markdown", "TXT", "PDF", "Word", "SRT", "VTT", "JSON", "原始音频", "视觉纪要图", "备份包"].map((item) => <b key={item}>{item}</b>)}</div>
               </div>
             </div>
           </SpecSection>
