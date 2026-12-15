@@ -1,14 +1,33 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.63",
+  "version": "0.1.64",
   "platform": "darwin",
   "architectures": [
     "arm64"
   ],
-  "publishedAt": "2026-12-15T07:47:53Z",
+  "publishedAt": "2026-12-15T11:23:06Z",
   "minimumSystemVersion": "14.2",
-  "notes": "【新增】会后精修：录音结束后，用本机 Whisper 模型把整场录音重新转写一遍，替换实时转写，准确率明显提升。精修期间原文保持可见，完成后原位更新；你手动改过的文字不会被覆盖，发言人沿用原来的标注。最终纪要会在精修完成后基于更准确的逐字稿生成。在「设置 → 通用设置 → 转写准确率」下载精修模型（574 MB）即可开启。",
+  "notes": "【优化】术语表现在对所有转写引擎生效。FunASR（Paraformer）、SenseVoice 等本机引擎此前用不上术语表；现在识别结果里读音或拼写与术语一致的写法（同音的人名、被拆开的英文缩写等）会自动改成术语表里的标准写法，现场录音、导入和单段重新识别都适用。\n【优化】会后精修会参考术语表、参会人姓名和会议标题里的专有名词。\n【修复】使用本机 Whisper 并配置了术语表时，转写偶尔会照抄术语并漏掉整句。现在不再漏句，专有名词也认得更准。",
   "changelog": [
+    {
+      "version": "0.1.64",
+      "date": "2026-12-15",
+      "sections": [
+        {
+          "title": "优化",
+          "items": [
+            "术语表现在对所有转写引擎生效。FunASR（Paraformer）、SenseVoice 等本机引擎此前用不上术语表；现在识别结果里读音或拼写与术语一致的写法（同音的人名、被拆开的英文缩写等）会自动改成术语表里的标准写法，现场录音、导入和单段重新识别都适用。",
+            "会后精修会参考术语表、参会人姓名和会议标题里的专有名词。"
+          ]
+        },
+        {
+          "title": "修复",
+          "items": [
+            "使用本机 Whisper 并配置了术语表时，转写偶尔会照抄术语并漏掉整句。现在不再漏句，专有名词也认得更准。"
+          ]
+        }
+      ]
+    },
     {
       "version": "0.1.63",
       "date": "2026-12-15",
@@ -185,29 +204,10 @@
           ]
         }
       ]
-    },
-    {
-      "version": "0.1.52",
-      "date": "2026-12-03",
-      "sections": [
-        {
-          "title": "新增",
-          "items": [
-            "一键「新建会议」默认支持线上会议模式（同时收录麦克风与电脑应用/系统声音，自动双轨实时转写腾讯会议、飞书、Zoom 等远端发言）。",
-            "录音条新增「应用声音」实时开关，会前准备卡新增「仅录麦克风 / 同时收录应用声音」一键切换，录音中途无需停录即可随时开关。"
-          ]
-        },
-        {
-          "title": "优化",
-          "items": [
-            "macOS 系统音频权限未开启时，开始录音自动降级为先录麦克风并给出「去授权」引导，不阻断开会也不突兀弹出系统授权框。"
-          ]
-        }
-      ]
     }
   ],
   "downloadUrl": "../downloads/macos/latest/",
-  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.63",
-  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.63/MinuteFlow-0.1.63-macOS-arm64.dmg",
-  "sha256": "5e8c32059d4daf3e9fa370a253283f54db71cacaaeb2ef7ca635d5aabadd2a8f"
+  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.64",
+  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.64/MinuteFlow-0.1.64-macOS-arm64.dmg",
+  "sha256": "aa0edcc743615feaa4282eb88a5831eb8efa87d47024e19cd8f404f6b0f6db8a"
 }
