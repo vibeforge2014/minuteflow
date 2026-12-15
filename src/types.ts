@@ -217,6 +217,25 @@ export interface MeetingTopic {
   updatedAt: string;
 }
 
+/** 词汇记忆里的一条词：同主题的后续会议会按它统一写法。 */
+export interface VocabularyEntry {
+  id: string;
+  /** 所属主题；null 表示未归类的会议共用。 */
+  topicId: string | null;
+  /** 标准写法。 */
+  term: string;
+  /** 听错时的写法；空表示只记这个词本身（如发言人姓名）。 */
+  wrong: string;
+  count: number;
+  updatedAt: string;
+}
+
+/** 一次修改交给词汇记忆的原始材料；值不值得记由主进程按统一规则判断。 */
+export type VocabularyLearnPayload =
+  | { meetingId: string; source: "edit"; before: string; after: string }
+  | { meetingId: string; source: "replace" | "replace-all"; wrong: string; right: string }
+  | { meetingId: string; source: "speaker"; right: string };
+
 /**
  * 会议：核心数据实体，包含元信息、笔记、纪要与完整转写。
  * status/mode 驱动录音行为；deletedAt 非空表示已进入“最近删除”（软删除，可恢复）。
@@ -471,6 +490,8 @@ export interface MeetingPreferences {
   silenceSkip?: boolean;
   /** 录音结束后用本机 Whisper turbo 重新转写整条录音；缺省开启，未装模型时不运行。 */
   postMeetingRefine?: boolean;
+  /** 词汇记忆：从手动修改、全部替换和发言人改名里学专有名词，只存本机；缺省开启。 */
+  vocabularyLearning?: boolean;
   /** 会议保留天数；null 表示永久保留。 */
   retentionDays: number | null;
   /** 新手引导是否已完成。 */
@@ -849,6 +870,14 @@ export interface MeetingAPI {
     create(input: { name: string; color?: TopicColor }): Promise<MeetingTopic>;
     update(id: string, input: { name?: string; color?: TopicColor }): Promise<MeetingTopic>;
     delete(id: string): Promise<boolean>;
+  };
+  /** 词汇记忆：按主题记住修改过的专有名词；learn 返回这次刚生效的词。 */
+  vocabulary: {
+    learn(payload: VocabularyLearnPayload): Promise<{ learned: VocabularyEntry[] }>;
+    list(topicId: string | null): Promise<VocabularyEntry[]>;
+    counts(): Promise<Array<{ topicId: string | null; count: number }>>;
+    /** 忘掉这些词条所属的词（连同还没生效的累计次数）；返回忘掉的词数。 */
+    forget(ids: string[]): Promise<number>;
   };
   /** 本地声纹簿：列摘要、从一场已分离会议学习姓名、簿内改名，以及主动忘记某人。 */
   voiceprints: {

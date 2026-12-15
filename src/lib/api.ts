@@ -10,7 +10,7 @@
 import { DIARIZATION_SETUP_MODELS } from "./diarization-setup";
 import { LOCAL_ASR_SETUP_MODELS } from "./local-asr-setup";
 import { demoMeetings } from "../data/demo";
-import type { CreateMeetingInput, DownloadableModel, ImportCandidate, ImportJob, Meeting, MeetingAPI, MeetingPreferences, MeetingSummary, MeetingTopic, ModelProfile } from "../types";
+import type { CreateMeetingInput, DownloadableModel, ImportCandidate, ImportJob, Meeting, MeetingAPI, MeetingPreferences, MeetingSummary, MeetingTopic, ModelProfile, VocabularyEntry } from "../types";
 import { simplifyChinese, simplifySummary } from "./chinese";
 import { markdown } from "../../shared/export-formatters.mjs";
 import { filterAndRankMeetings } from "../../shared/meeting-search.mjs";
@@ -21,6 +21,9 @@ const profileKey = "meeting-assistant-demo-profiles-v1";
 const preferencesKey = "meeting-assistant-demo-preferences-v1";
 const importJobsKey = "meeting-assistant-demo-import-jobs-v1";
 const voiceprintsKey = "meeting-assistant-demo-voiceprints-v1";
+const vocabularyKey = "minuteflow:vocabulary:v1";
+type StoredVocabularyEntry = VocabularyEntry & { active: boolean };
+const loadBrowserVocabulary = (): StoredVocabularyEntry[] => JSON.parse(localStorage.getItem(vocabularyKey) || "[]");
 // 浏览器端没有主进程推送，用内存监听器集合模拟 imports.onJobUpdated 事件流。
 const importListeners = new Set<(job: ImportJob) => void>();
 const defaultPreferences: MeetingPreferences = {
@@ -33,6 +36,7 @@ const defaultPreferences: MeetingPreferences = {
   audioEnhancement: true,
   silenceSkip: true,
   postMeetingRefine: true,
+  vocabularyLearning: true,
   retentionDays: null,
   onboardingCompleted: false,
   systemPermissionsCompleted: false,
@@ -273,6 +277,52 @@ const browserApi: MeetingAPI = {
       const meetings = loadBrowserMeetings().map((item) => (item.topicId === id ? { ...item, topicId: undefined } : item));
       saveBrowserMeetings(meetings);
       return true;
+    }
+  },
+  vocabulary: {
+    // 浏览器预览没有主进程：规则模块按需加载，与桌面端走同一套判断。
+    async learn(payload) {
+      const preferences: MeetingPreferences = { ...defaultPreferences, ...JSON.parse(localStorage.getItem(preferencesKey) || "{}") };
+      const meeting = loadBrowserMeetings().find((item) => item.id === payload.meetingId);
+      if (!meeting || preferences.vocabularyLearning === false) return { learned: [] };
+      const rules = await import("../../electron/services/vocabulary-learning.mjs");
+      const topicId = meeting.topicId ?? null;
+      const pairs = payload.source === "edit"
+        ? rules.extractCorrectionPairs(payload.before, payload.after, {
+            knownTerms: [...meeting.participants, ...meeting.transcript.map((segment) => segment.speakerName)]
+          })
+        : [{ wrong: payload.source === "speaker" ? "" : payload.wrong, right: payload.right }];
+      const observations = pairs.map(rules.qualifyCorrection).filter((item) => item !== null);
+      const all = loadBrowserVocabulary();
+      const inScope = all.filter((entry) => entry.topicId === topicId);
+      const result = rules.applyObservations(inScope, observations, {
+        explicit: payload.source === "replace-all" || payload.source === "speaker"
+      });
+      const updatedAt = new Date().toISOString();
+      const stamp = (entry: (typeof result.entries)[number]): StoredVocabularyEntry => ({
+        id: "id" in entry ? entry.id : crypto.randomUUID(), topicId, term: entry.term, wrong: entry.wrong,
+        count: entry.count, active: entry.active, updatedAt
+      });
+      const next = result.entries.map(stamp);
+      localStorage.setItem(vocabularyKey, JSON.stringify([...all.filter((entry) => entry.topicId !== topicId), ...next]));
+      return { learned: next.filter((entry) => result.learned.some((item) => item.term === entry.term && item.wrong === entry.wrong)) };
+    },
+    async list(topicId) {
+      return loadBrowserVocabulary().filter((entry) => entry.active && entry.topicId === (topicId ?? null))
+        .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+    },
+    async counts() {
+      const totals = new Map<string | null, number>();
+      for (const entry of loadBrowserVocabulary()) if (entry.active) totals.set(entry.topicId, (totals.get(entry.topicId) ?? 0) + 1);
+      return [...totals].map(([topicId, count]) => ({ topicId, count }));
+    },
+    async forget(ids) {
+      // 与桌面端一致：同一个词在该主题下的全部记录一起忘掉。
+      const all = loadBrowserVocabulary();
+      const targets = all.filter((entry) => ids.includes(entry.id));
+      const next = all.filter((entry) => !targets.some((target) => target.topicId === entry.topicId && target.term === entry.term));
+      localStorage.setItem(vocabularyKey, JSON.stringify(next));
+      return new Set(targets.map((target) => `${target.topicId}\u0000${target.term}`)).size;
     }
   },
   voiceprints: {

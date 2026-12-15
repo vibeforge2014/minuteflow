@@ -10,6 +10,7 @@ import {
   ArrowDown,
   ArrowClockwise,
   ArrowUUpLeft,
+  BookmarkSimple,
   CaretDown,
   CaretUp,
   CheckCircle,
@@ -27,7 +28,7 @@ import {
   Waveform,
   X
 } from "@phosphor-icons/react";
-import type { ImportJob, Meeting, ModelProfile, TranscriptSegment, VoiceprintPerson } from "../types";
+import type { ImportJob, Meeting, ModelProfile, TranscriptSegment, VocabularyEntry, VocabularyLearnPayload, VoiceprintPerson } from "../types";
 import { api } from "../lib/api";
 import { ConfirmDialog, useConfirmDialog } from "./ConfirmDialog";
 import { findPlayingSegment } from "../lib/workspace";
@@ -151,6 +152,10 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
   const [voiceprints, setVoiceprints] = useState<VoiceprintPerson[]>([]);
   const [learningSpeakerId, setLearningSpeakerId] = useState<string | null>(null);
   const [voiceprintMessage, setVoiceprintMessage] = useState("");
+  /** 词汇记忆刚记住的词：亮出来几秒，期间可以撤销。 */
+  const [learnedWords, setLearnedWords] = useState<VocabularyEntry[]>([]);
+  /** 最近一次「全部替换」学到的词，撤销替换时一起忘掉。 */
+  const replaceLearnedRef = useRef<Promise<VocabularyEntry[]> | null>(null);
   /** AI 语义校对与局部单段重识别状态。 */
   const [correctingTranscript, setCorrectingTranscript] = useState(false);
   const [retranscribingSegmentId, setRetranscribingSegmentId] = useState<string | null>(null);
@@ -163,6 +168,46 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
   /** 自定义术语：识别时进 prompt，识别后生成可确认的纠错建议。 */
   const globalGlossary = useMeetingStore((state) => state.preferences.glossary);
   const glossary = useMemo(() => [...new Set([...(importJob?.transcriptionTerms ?? []), ...globalGlossary])], [globalGlossary, importJob?.transcriptionTerms]);
+  /**
+   * 把一次修改交给词汇记忆。值不值得记由主进程判断；失败不打扰用户——学不到只是少一次积累。
+   * 返回这次刚生效的词（多数时候为空：手动修改要第二次才生效）。
+   */
+  const learnVocabulary = useCallback((payload: VocabularyLearnPayload) => {
+    const pending = api.vocabulary.learn(payload).then((result) => result.learned).catch(() => [] as VocabularyEntry[]);
+    void pending.then((learned) => { if (learned.length) setLearnedWords(learned); });
+    return pending;
+  }, []);
+  const forgetLearned = useCallback((entries: VocabularyEntry[]) => {
+    if (!entries.length) return;
+    const ids = new Set(entries.map((entry) => entry.id));
+    void api.vocabulary.forget([...ids]).catch(() => {});
+    setLearnedWords((current) => current.filter((entry) => !ids.has(entry.id)));
+  }, []);
+  useEffect(() => {
+    if (!learnedWords.length) return;
+    const timer = window.setTimeout(() => setLearnedWords([]), 8000);
+    return () => window.clearTimeout(timer);
+  }, [learnedWords]);
+  // 换会议时收起提示，撤销也不再指向上一场的替换。
+  useEffect(() => {
+    setLearnedWords([]);
+    replaceLearnedRef.current = null;
+  }, [meeting.id]);
+  /**
+   * 一次手动编辑 = 从进入编辑到离开编辑。输入框每敲一个字都会回写，所以只在离开时
+   * 拿「进入时的文字」和「离开时的文字」比一次，而不是逐字上报。
+   */
+  const transcriptRef = useRef(meeting.transcript);
+  transcriptRef.current = meeting.transcript;
+  useEffect(() => {
+    if (!editingSegmentId) return;
+    const meetingId = meeting.id;
+    const before = transcriptRef.current.find((segment) => segment.id === editingSegmentId)?.text ?? "";
+    return () => {
+      const after = transcriptRef.current.find((segment) => segment.id === editingSegmentId)?.text ?? "";
+      if (before.trim() && after.trim() && before !== after) void learnVocabulary({ meetingId, source: "edit", before, after });
+    };
+  }, [editingSegmentId, meeting.id, learnVocabulary]);
   const speakersUnassigned = hasUnassignedImportSpeakers(importJob);
   const speakers = useMemo(() => Array.from(new Map(
     meeting.transcript
@@ -291,6 +336,13 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
     const notice = `已替换 ${occurrences} 处，可撤销`;
     setUndoState({ occurrences, entries: snapshot });
     setReplaceNotice(notice);
+    // 查找替换就是一对现成的「误听 → 标准」：全部替换一次记住，逐处替换要第二次。
+    replaceLearnedRef.current = learnVocabulary({
+      meetingId: meeting.id,
+      source: mode === "all" ? "replace-all" : "replace",
+      wrong: replaceNeedle,
+      right: replaceText
+    });
     return { occurrences, snapshot };
   };
 
@@ -339,7 +391,10 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
     } else {
       const undone = skipped ? `${restored} 段` : `${undoState.occurrences} 处`;
       setReplaceNotice(`已撤销上次替换（${undone}）${skipped ? `；${skipped} 段转写已更新，未回滚` : ""}`);
+      // 替换都撤了，这次替换教会的词也一起忘掉。
+      void replaceLearnedRef.current?.then(forgetLearned);
     }
+    replaceLearnedRef.current = null;
     setUndoState(null);
   };
 
@@ -559,6 +614,8 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
       summary: { ...meeting.summary, stale: true }
     });
     setSpeakerEditor(null);
+    // 发言人的名字也是这个主题里会反复出现的专名。
+    void learnVocabulary({ meetingId: meeting.id, source: "speaker", right: name });
     if (!remember) {
       setVoiceprintMessage(`姓名已应用到全部片段；没有记住声纹，下次分离不会自动使用「${name}」。`);
       return;
@@ -974,6 +1031,15 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
         </section>
       )}
       {voiceprintMessage && <p className="voiceprint-message" aria-live="polite">{voiceprintMessage}</p>}
+      {learnedWords.length > 0 && (
+        <p className="vocabulary-notice content-status-enter" role="status">
+          <BookmarkSimple size={14} weight="fill" aria-hidden="true" />
+          <span title={meeting.topicId ? "同一主题之后的会议会自动按这个写法识别" : "之后未归类的会议会自动按这个写法识别"}>
+            已记住「{[...new Set(learnedWords.map((entry) => entry.term))].join("」「")}」
+          </span>
+          <button type="button" className="text-button" onClick={() => forgetLearned(learnedWords)}>撤销</button>
+        </p>
+      )}
       {transcriptionFailure && (
         <section className="transcription-failure content-status-enter" role="alert">
           <span className="transcription-failure__icon"><WarningCircle size={19} weight="fill" /></span>
@@ -1198,7 +1264,9 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
                         title="用术语表中的写法替换这一处，不会改动其他文字"
                         onClick={() => {
                           const source = fullTextById.get(segment.id) ?? segment.text;
-                          updateSegmentText(segment.id, applyGlossarySuggestion(source, suggestion));
+                          const applied = applyGlossarySuggestion(source, suggestion);
+                          updateSegmentText(segment.id, applied);
+                          void learnVocabulary({ meetingId: meeting.id, source: "edit", before: source, after: applied });
                         }}
                       >应用</button>
                       <button

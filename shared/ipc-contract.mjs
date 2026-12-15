@@ -43,6 +43,17 @@ export const IPC_CONTRACT = {
   "topics:delete": z.tuple([id]),
 
   // —— 声纹簿 ——
+  "vocabulary:learn": z.tuple([loose({
+    meetingId: id,
+    source: z.enum(["edit", "replace", "replace-all", "speaker"]),
+    before: z.string().max(20_000).nullish(),
+    after: z.string().max(20_000).nullish(),
+    wrong: z.string().max(200).nullish(),
+    right: z.string().max(200).nullish()
+  })]),
+  "vocabulary:list": z.tuple([optionalId]),
+  "vocabulary:counts": none,
+  "vocabulary:forget": z.tuple([z.array(id).max(200)]),
   "voiceprints:list": none,
   "voiceprints:forget": z.tuple([shortText]),
   "voiceprints:rename": z.tuple([shortText, shortText]),

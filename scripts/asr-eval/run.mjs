@@ -35,15 +35,21 @@ import {
 } from "../../electron/services/asr-eval.mjs";
 import { setAudioQualityPreferences } from "../../electron/services/audio-quality.mjs";
 import { transcribeWavFile } from "../../electron/services/file-transcription.mjs";
-import { extractMeetingHotwords } from "../../electron/services/hotwords.mjs";
+import { extractMeetingVocabulary } from "../../electron/services/hotwords.mjs";
 import { ffmpegPath, runFfmpeg, SAMPLE_RATE, toPcmWav } from "./audio.mjs";
 import { chunkPlanDefaults } from "../../electron/services/import-profiles.mjs";
 import { correctTranscriptWithLLM } from "../../electron/services/transcript-correction.mjs";
 import { transcriptionLanguageForEngine } from "../../electron/services/transcription-prompt.mjs";
 import { createEngine } from "./engines.mjs";
+import { learnFromMeetings } from "./simulate-corrections.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const ALL_STAGES = ["base", "enhanced", "full", "corrected"];
+/**
+ * 词汇记忆评测（--set followup）默认比这三档，三档都带会议标题里的词（与应用一致）：
+ * plain 术语表是空的；learned 术语表是空的，但有词汇记忆从第一场会学到的词；full 用户手填了完整术语表。
+ */
+const FOLLOWUP_STAGES = ["plain", "learned", "full"];
 const LIVE_CHUNK_MS = 8_000;
 
 const { values: args } = parseArgs({
@@ -67,15 +73,17 @@ const { values: args } = parseArgs({
 const log = (line = "") => process.stdout.write(`${line}\n`);
 const pct = (value) => (value === null || value === undefined ? "  —  " : `${(value * 100).toFixed(1).padStart(5)}%`);
 
-async function loadSmokeCases(variantFilter) {
+/** set 为 smoke 时读第一场会议，为 followup 时读同主题的第二场（词汇记忆评测用）。 */
+async function loadSmokeCases(variantFilter, set = "smoke") {
   const corpus = JSON.parse(await readFile(path.join(root, "eval/asr/smoke/cases.json"), "utf8"));
   const variants = variantFilter ?? corpus.variants;
   const cases = [];
   for (const variant of variants) {
-    for (const testCase of corpus.cases) {
+    for (const testCase of set === "followup" ? corpus.followups ?? [] : corpus.cases) {
       cases.push({
-        set: "smoke",
+        set,
         id: testCase.id,
+        topic: testCase.topic,
         variant,
         title: testCase.title,
         terms: testCase.terms ?? [],
@@ -111,7 +119,7 @@ async function loadPrivateCases() {
 }
 
 /** 按会后精修 / 导入的同一条流水线转写一条用例（electron/services/file-transcription.mjs）。 */
-async function transcribeCase(engine, testCase, stage, workDir) {
+async function transcribeCase(engine, testCase, stage, workDir, learnedGlossary = []) {
   const wavPath = path.join(workDir, `${testCase.set}-${testCase.variant}-${testCase.id}.wav`);
   await toPcmWav(testCase.audioPath, wavPath);
   const wav = await readFile(wavPath);
@@ -129,9 +137,14 @@ async function transcribeCase(engine, testCase, stage, workDir) {
     const [targetMs, minMs, maxMs] = args["chunk-ms"].split(",").map(Number);
     plan = { ...plan, planning: { targetMs, minMs, maxMs, windowMs: Math.round(targetMs / 4) } };
   }
-  const glossary = stage.glossary
-    ? extractMeetingHotwords({ title: testCase.title, globalGlossary: testCase.terms })
-    : [];
+  // full：用户手填了完整术语表；learned：术语表是空的，只有词汇记忆从上一场会学到的词。
+  const { hotwords: glossary, aliases } = stage.glossary || stage.learned || stage.context
+    ? extractMeetingVocabulary({
+        title: testCase.title,
+        globalGlossary: stage.glossary ? testCase.terms : [],
+        learnedGlossary: stage.learned ? learnedGlossary : []
+      })
+    : { hotwords: [], aliases: [] };
   setAudioQualityPreferences({ audioEnhancement: stage.enhance, silenceSkip: true });
   const startedAt = performance.now();
   const run = await transcribeWavFile({
@@ -141,6 +154,7 @@ async function transcribeCase(engine, testCase, stage, workDir) {
     route: engine.route,
     language: transcriptionLanguageForEngine(testCase.language),
     glossary,
+    aliases,
     plan,
     boundaries,
     runFfmpeg,
@@ -152,6 +166,30 @@ async function transcribeCase(engine, testCase, stage, workDir) {
     }
   });
   return { ...run, elapsedMs: performance.now() - startedAt };
+}
+
+/**
+ * 词汇记忆评测的前半段：先用同一个引擎转写每个主题的第一场会议（不带任何术语），
+ * 模拟用户把认错的术语改对，得到每个主题学到的词。
+ */
+async function learnFromFirstMeetings(engine, followups, workDir) {
+  const topics = new Set(followups.map((testCase) => testCase.topic));
+  const firstMeetings = (await loadSmokeCases(null)).filter((testCase) => topics.has(testCase.id));
+  log(`▶ ${engine.label} · 先转写第一场会议并模拟修改（${firstMeetings.length} 条）`);
+  const byTopic = new Map();
+  for (const testCase of firstMeetings) {
+    const run = await transcribeCase(engine, testCase, { name: "enhanced", enhance: true, glossary: false }, workDir);
+    const meetings = byTopic.get(testCase.id) ?? [];
+    meetings.push({ reference: testCase.reference, hypothesis: run.transcript.map((segment) => segment.text).join(""), terms: testCase.terms });
+    byTopic.set(testCase.id, meetings);
+  }
+  const learned = new Map();
+  for (const [topic, meetings] of byTopic) {
+    const { glossary, corrections } = learnFromMeetings(meetings);
+    learned.set(topic, glossary);
+    log(`  ${topic.padEnd(22)} 改了 ${String(corrections).padStart(2)} 处，学到：${glossary.join("；") || "（无）"}`);
+  }
+  return learned;
 }
 
 function llmCorrectionConfig() {
@@ -172,6 +210,8 @@ function resolveStages(requested, llm) {
     { name: "base", enhance: false, glossary: false },
     { name: "enhanced", enhance: true, glossary: false },
     { name: "full", enhance: true, glossary: true },
+    { name: "plain", enhance: true, glossary: false, context: true },
+    { name: "learned", enhance: true, glossary: false, learned: true },
     ...(llm ? [{ name: "corrected", enhance: true, glossary: true, correct: true }] : [])
   ];
   return stages.filter((stage) => requested.includes(stage.name));
@@ -239,11 +279,12 @@ async function main() {
     process.exitCode = 2;
     return;
   }
-  const requestedStages = args.stages ? args.stages.split(",") : ALL_STAGES;
+  const requestedStages = args.stages ? args.stages.split(",") : args.set === "followup" ? FOLLOWUP_STAGES : ALL_STAGES;
   const variantFilter = args.variants ? args.variants.split(",") : null;
   let cases = [
     ...(args.set === "all" || args.set === "smoke" ? await loadSmokeCases(variantFilter?.filter((variant) => variant !== "real")) : []),
-    ...(args.set === "all" || args.set === "private" ? await loadPrivateCases() : [])
+    ...(args.set === "all" || args.set === "private" ? await loadPrivateCases() : []),
+    ...(args.set === "followup" ? await loadSmokeCases(variantFilter, "followup") : [])
   ];
   if (variantFilter) cases = cases.filter((testCase) => variantFilter.includes(testCase.variant));
   if (args.cases) {
@@ -271,9 +312,11 @@ async function main() {
   try {
     for (const engine of engines) {
       for (const stage of resolveStages(requestedStages, llm)) {
+        if ((stage.learned || stage.context) && args.set !== "followup") continue;
+        const learnedByTopic = stage.learned ? await learnFromFirstMeetings(engine, cases, workDir) : new Map();
         log(`▶ ${engine.label} · ${stage.name}（${cases.length} 条）`);
         for (const testCase of cases) {
-          const run = await transcribeCase(engine, testCase, stage, workDir);
+          const run = await transcribeCase(engine, testCase, stage, workDir, learnedByTopic.get(testCase.topic) ?? []);
           let transcript = run.transcript;
           let elapsedMs = run.elapsedMs;
           if (stage.correct) {

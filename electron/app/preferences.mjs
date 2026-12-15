@@ -33,6 +33,7 @@ export const defaultPreferences = {
   audioEnhancement: true,
   silenceSkip: true,
   postMeetingRefine: true,
+  vocabularyLearning: true,
   retentionDays: null,
   onboardingCompleted: false,
   // 出厂 Apple Speech 预置只做一次：写完即为 true，渲染层旧状态不得回写重置。
@@ -120,6 +121,8 @@ export async function persistPreferences(preferences) {
     silenceSkip: preferences.silenceSkip !== false,
     // 会后精修只在装了 Whisper turbo 时运行；开关缺省开启。
     postMeetingRefine: preferences.postMeetingRefine !== false,
+    // 词汇记忆：从修改里学专有名词，只存本机；缺省开启。
+    vocabularyLearning: preferences.vocabularyLearning !== false,
     retentionDays: preferences.retentionDays === null
       ? null
       : Math.max(0, Number(preferences.retentionDays) || 0),

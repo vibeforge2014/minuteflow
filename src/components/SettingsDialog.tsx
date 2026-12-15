@@ -1600,8 +1600,10 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
                 <GlossarySettingsSection
                   glossary={preferences.glossary}
                   hotwordDomains={preferences.hotwordDomains ?? []}
+                  vocabularyLearning={preferences.vocabularyLearning !== false}
                   onChangeGlossary={(glossary) => void updatePreferences({ ...preferences, glossary })}
                   onChangeDomains={(hotwordDomains) => void updatePreferences({ ...preferences, hotwordDomains })}
+                  onChangeVocabularyLearning={(vocabularyLearning) => void updatePreferences({ ...preferences, vocabularyLearning })}
                 />
                 {onOpenOnboarding && <section className="settings-preference-section"><h2>初始化引导</h2><div className="settings-card"><div className="settings-card__action">
                   <span>转录、发言人识别与 AI 纪要</span><button type="button" className="button button--small" onClick={onOpenOnboarding}>打开引导</button>

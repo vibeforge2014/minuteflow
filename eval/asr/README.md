@@ -18,6 +18,7 @@ npm run eval:asr -- --engine paraformer                  # 跑评测
 - `--engine`：可重复。`paraformer`、`sense-voice`（可加 `=<模型目录>`）、`whisper=<ggml 模型文件>`、`remote`（读 `MF_EVAL_STT_BASE_URL` / `MF_EVAL_STT_API_KEY` / `MF_EVAL_STT_MODEL`）。
 - `--stages base,enhanced,full,corrected`：逐层打开音频增强、术语表、AI 校对。术语表对所有引擎生效：Whisper 系把最靠前的几个术语写进提示词，所有引擎在结果出口做热词归位（AI 校对读 `MF_EVAL_LLM_BASE_URL` / `MF_EVAL_LLM_API_KEY` / `MF_EVAL_LLM_MODEL`）。
 - `--variants clean,noisy,quiet,phone,real`、`--cases weekly,budget`、`--set smoke|private|all`：缩小范围。
+- `--set followup`：词汇记忆评测。每个主题有第二场会议（`cases.json` 的 `followups`，同一批术语、不同的话）；先用同一个引擎转写第一场，模拟用户把认错的术语逐处改对（走应用里同一套学习规则，`scripts/asr-eval/simulate-corrections.mjs`），再比较第二场的三档：`plain` 术语表是空的，`learned` 只有学到的词，`full` 手填了完整术语表。输出里会列出每个主题学到了哪些词。
 - `--save-baseline eval/asr/baseline.json` 保存基线；`--baseline eval/asr/baseline.json --fail-on-regression 0.5` 与基线对比，混合错误率上升超过 0.5 个百分点时退出码为 1。
 
 ## 指标

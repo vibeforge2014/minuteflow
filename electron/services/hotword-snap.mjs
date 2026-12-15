@@ -9,7 +9,8 @@
  * 只做拿得准的替换，拿不准的仍留给 AI 校对（transcript-correction.mjs）裁决：
  * - 中文：三字及以上逐字同音或模糊同音（平翘舌、前后鼻音、n/l）；两字必须逐字同音；
  * - 英文：大小写不同、被拆成单个字母（i o s → iOS）、长词的近似拼写；
- * - 片段本身就是另一条术语时不动。
+ * - 片段本身就是另一条术语时不动；
+ * - 用户写明或词汇记忆学到的「误听 → 标准」原样照改（读音对不上的也能改，如 密尼特弗洛 → MinuteFlow）。
  */
 import { buildPhoneticTermSpec, charToSyllableOptions, levenshteinDistance, syllableSimilarity } from "./phonetic-hotwords.mjs";
 
@@ -117,15 +118,37 @@ function latinCandidates(text, terms) {
   return candidates;
 }
 
+/** 误听写法原样出现时改成标准写法：英文不分大小写且要落在词边界上，中文按原串匹配。 */
+function aliasCandidates(text, aliases, termSet) {
+  const candidates = [];
+  const seen = new Set();
+  for (const alias of aliases) {
+    const from = String(alias?.from ?? "").trim();
+    const to = String(alias?.to ?? "").trim();
+    if (from.length < 2 || !to || from === to || seen.has(from) || termSet.has(from) || COMMON_BIGRAMS.has(from)) continue;
+    seen.add(from);
+    const body = from.split(/\s+/).map(escapeRegExp).join("\\s+");
+    const pattern = /^[A-Za-z0-9]/.test(from) || /[A-Za-z0-9]$/.test(from)
+      ? new RegExp(`${/^[A-Za-z0-9]/.test(from) ? "(?<![A-Za-z0-9])" : ""}${body}${/[A-Za-z0-9]$/.test(from) ? "(?![A-Za-z0-9])" : ""}`, "gi")
+      : new RegExp(body, "g");
+    for (const match of text.matchAll(pattern)) {
+      if (match[0] !== to) candidates.push({ start: match.index, end: match.index + match[0].length, to, score: 2, size: match[0].length });
+    }
+  }
+  return candidates;
+}
+
 /**
  * @param {string} text 识别结果
  * @param {string[]} hotwords 术语的标准写法（已剥离别名）
+ * @param {Array<{from: string, to: string}>} [aliases] 确定的「误听 → 标准」替换
  * @returns {{text: string, replacements: Array<{from: string, to: string}>}}
  */
-export function snapHotwords(text, hotwords = []) {
+export function snapHotwords(text, hotwords = [], aliases = []) {
   const source = String(text ?? "");
   const terms = [...new Set((Array.isArray(hotwords) ? hotwords : []).map((term) => String(term ?? "").trim()).filter(Boolean))];
-  if (!source.trim() || !terms.length) return { text: source, replacements: [] };
+  const fixed = Array.isArray(aliases) ? aliases : [];
+  if (!source.trim() || (!terms.length && !fixed.length)) return { text: source, replacements: [] };
 
   // 中文按字符滑窗，英文按原串匹配；两者统一成 UTF-16 下标后一起去重叠。
   const chars = [...source];
@@ -135,7 +158,8 @@ export function snapHotwords(text, hotwords = []) {
   offsets.push(cursor);
   const candidates = [
     ...phoneticCandidates(chars, terms, new Set(terms)).map((item) => ({ ...item, start: offsets[item.start], end: offsets[item.end] })),
-    ...latinCandidates(source, terms)
+    ...latinCandidates(source, terms),
+    ...aliasCandidates(source, fixed, new Set(terms))
   ].sort((left, right) => right.size - left.size || right.score - left.score || left.start - right.start);
 
   const chosen = [];
@@ -156,11 +180,11 @@ export function snapHotwords(text, hotwords = []) {
 }
 
 /** 对识别结果整体归位：正文与逐段文字一起改，其余字段原样保留。 */
-export function snapTranscriptionResult(result, hotwords = []) {
-  if (!result || !hotwords?.length) return result;
-  const snapped = snapHotwords(result.text, hotwords);
+export function snapTranscriptionResult(result, hotwords = [], aliases = []) {
+  if (!result || (!hotwords?.length && !aliases?.length)) return result;
+  const snapped = snapHotwords(result.text, hotwords, aliases);
   const segments = Array.isArray(result.segments)
-    ? result.segments.map((segment) => ({ ...segment, text: snapHotwords(segment.text, hotwords).text }))
+    ? result.segments.map((segment) => ({ ...segment, text: snapHotwords(segment.text, hotwords, aliases).text }))
     : result.segments;
   return { ...result, text: snapped.text, ...(segments ? { segments } : {}) };
 }

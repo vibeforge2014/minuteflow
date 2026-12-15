@@ -4,7 +4,8 @@
  * 替代纯文本多行输入框，提供更直观的配置体验：
  * 1. 内置领域词库：5 个高频领域一键常驻勾选，支持展开预览内置术语与同音纠错映射；
  * 2. 自定义术语：标准术语 + 可选「常见误听」快捷输入，回车即添加为可删除标签，
- *    支持粘贴多条批量添加，同时保留「批量编辑」切换以兼顾重度用户。
+ *    支持粘贴多条批量添加，同时保留「批量编辑」切换以兼顾重度用户；
+ * 3. 词汇记忆：从逐字稿里的修改自动学到的词，按主题查看与删除（VocabularyMemoryBlock）。
  */
 import { useMemo, useState } from "react";
 import { CaretDown, CaretUp, Plus, X } from "@phosphor-icons/react";
@@ -13,12 +14,15 @@ import {
   formatGlossaryEntry,
   parseGlossaryEntry
 } from "../../../shared/hotword-domains.mjs";
+import { VocabularyMemoryBlock } from "./VocabularyMemoryBlock";
 
 interface GlossarySettingsSectionProps {
   glossary: string[];
   hotwordDomains: string[];
+  vocabularyLearning: boolean;
   onChangeGlossary(next: string[]): void;
   onChangeDomains(next: string[]): void;
+  onChangeVocabularyLearning(next: boolean): void;
 }
 
 const RECOMMENDED_TERM_BUDGET = 20;
@@ -27,8 +31,10 @@ const QUICK_EXAMPLES = ["MinuteFlow", "Q3 复盘", "SKU"];
 export function GlossarySettingsSection({
   glossary,
   hotwordDomains,
+  vocabularyLearning,
   onChangeGlossary,
-  onChangeDomains
+  onChangeDomains,
+  onChangeVocabularyLearning
 }: GlossarySettingsSectionProps) {
   const [termInput, setTermInput] = useState("");
   const [aliasInput, setAliasInput] = useState("");
@@ -299,6 +305,8 @@ export function GlossarySettingsSection({
             </>
           )}
         </div>
+
+        <VocabularyMemoryBlock enabled={vocabularyLearning} onToggle={onChangeVocabularyLearning} />
       </div>
     </section>
   );

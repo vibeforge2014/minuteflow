@@ -27,6 +27,12 @@ contextBridge.exposeInMainWorld("meetingAPI", {
     update: (id, input) => invoke("topics:update", id, input),
     delete: (id) => invoke("topics:delete", id)
   },
+  vocabulary: {
+    learn: (payload) => invoke("vocabulary:learn", payload),
+    list: (topicId) => invoke("vocabulary:list", topicId),
+    counts: () => invoke("vocabulary:counts"),
+    forget: (ids) => invoke("vocabulary:forget", ids)
+  },
   voiceprints: {
     list: () => invoke("voiceprints:list"),
     enroll: (payload) => invoke("voiceprints:enroll", payload),

@@ -17,7 +17,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { listMeetingAudioAssets, loadMeeting, saveMeeting } from "../database.mjs";
 import { transcribeWavFile } from "../services/file-transcription.mjs";
-import { extractMeetingHotwords } from "../services/hotwords.mjs";
+import { extractMeetingVocabulary } from "../services/hotwords.mjs";
+import { learnedGlossaryForMeeting } from "./topic-vocabulary.mjs";
 import { listDownloadedTranscriptionModels, managedFfmpegPath } from "../services/local-models.mjs";
 import { transcribeWithWhisperCpp } from "../services/providers.mjs";
 import { groupTranscriptSegments } from "../services/transcript-grouping.mjs";
@@ -158,13 +159,14 @@ async function refineMeeting(meetingId, tracks, signal, onProgress) {
   const preferences = await loadPreferences().catch(() => ({}));
   const language = transcriptionLanguageForEngine(preferences?.transcriptionLanguage ?? "zh");
   // 与现场、导入同一套会议热词：术语表、参会人、标题与笔记里的专名。
-  const glossary = extractMeetingHotwords({
+  const { hotwords: glossary, aliases } = extractMeetingVocabulary({
     title: meeting.title,
     participants: meeting.participants,
     goals: meeting.goals,
     notes: meeting.notes,
     notesMarkdown: meeting.notesMarkdown,
     globalGlossary: preferences?.glossary ?? [],
+    learnedGlossary: learnedGlossaryForMeeting(meeting, preferences),
     selectedDomains: preferences?.hotwordDomains ?? []
   });
   const profile = { transport: "whisper-cpp", options: { modelPath: model.path, ffmpegPath } };
@@ -182,6 +184,7 @@ async function refineMeeting(meetingId, tracks, signal, onProgress) {
         route: "whisper",
         language,
         glossary,
+        aliases,
         ffmpegPath,
         runFfmpeg: (args) => runFfmpeg(ffmpegPath, args, signal),
         signal,

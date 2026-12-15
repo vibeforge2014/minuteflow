@@ -2,7 +2,7 @@
  * 动态会议热词引擎（纯函数，无 Electron 依赖，可被 vitest 直测）。
  *
  * 从多个层级收集并按相关性打分筛选热词，避免无差别塞入大量词汇造成 Whisper 识别偏置：
- *  1. 全局自定义术语表（用户显式维护）
+ *  1. 全局自定义术语表（用户显式维护），其次是这个主题从用户修改里学到的词（词汇记忆）
  *  2. 本场会议参会人真实姓名（过滤「我 / 发言人N / 待识别」等占位名）
  *  3. 会议标题、目标与笔记中的英文缩写/产品代号/中英混合专名（如 SKU、API、WebRTC、Q3）
  *  4. 标题与笔记中的引号/书名号专名（如「登录改版」、《合规清单》）
@@ -103,6 +103,7 @@ export function extractMeetingHotwordPack({
   transcript = [],
   globalGlossary = [],
   extraGlossary = [],
+  learnedGlossary = [],
   selectedDomains = [],
   autoDetectDomains = true,
   maxCount = 24
@@ -116,7 +117,11 @@ export function extractMeetingHotwordPack({
   explicit.forEach((term, index) => {
     addCandidate(candidates, term, 120 - Math.min(index, 20) * 0.5, "glossary");
   });
-  for (const rawEntry of rawExplicit) {
+  // 1b. 词汇记忆：排在用户亲手维护的术语之后、参会人之前。
+  normalizeGlossary(learnedGlossary).forEach((term, index) => {
+    addCandidate(candidates, term, 109 - Math.min(index, 12) * 0.5, "learned");
+  });
+  for (const rawEntry of [...rawExplicit, ...(learnedGlossary ?? [])]) {
     const parsed = parseGlossaryEntry(rawEntry);
     if (!parsed?.aliases.length) continue;
     for (const alias of parsed.aliases) {
@@ -190,6 +195,19 @@ export function extractMeetingHotwordPack({
     domains,
     aliasHints: [...customAliasHints, ...domainPack.aliases]
   };
+}
+
+/**
+ * 识别结果出口要用的两样东西：热词，以及「误听写法 → 标准写法」的确定替换。
+ * 替换只取用户亲手写的别名和词汇记忆学到的误听；内置领域词库的别名仍只给 AI 校对参考。
+ * @returns {{ hotwords: string[], aliases: Array<{ from: string, to: string }> }}
+ */
+export function extractMeetingVocabulary(options = {}) {
+  const pack = extractMeetingHotwordPack(options);
+  const aliases = pack.aliasHints
+    .filter((hint) => hint.domainId === "custom")
+    .map((hint) => ({ from: hint.alias, to: hint.canonical }));
+  return { hotwords: pack.hotwords, aliases };
 }
 
 /**

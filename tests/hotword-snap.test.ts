@@ -69,3 +69,32 @@ describe("热词归位", () => {
     expect(result).toEqual({ text: "请张伟同步", segments: [{ startMs: 0, endMs: 900, text: "请张伟同步" }], language: "zh" });
   });
 });
+
+describe("snapHotwords 的确定替换（用户别名与词汇记忆）", () => {
+  const aliases = [
+    { from: "密尼特弗洛", to: "MinuteFlow" },
+    { from: "wisper", to: "Whisper" },
+    { from: "黎明", to: "李明" },
+    { from: "deep sick", to: "DeepSeek" }
+  ];
+
+  it("读音对不上的误听写法也照改，英文不分大小写", () => {
+    expect(snapHotwords("我们用密尼特弗洛和 Wisper 做记录", [], aliases).text).toBe("我们用MinuteFlow和 Whisper 做记录");
+    expect(snapHotwords("用 deep  sick 跑一遍", [], aliases).text).toBe("用 DeepSeek 跑一遍");
+  });
+
+  it("英文误听写法只在词边界上匹配", () => {
+    expect(snapHotwords("换成 wisperx 试试", [], aliases).text).toBe("换成 wisperx 试试");
+  });
+
+  it("误听写法本身是另一条术语、或是日常双字词时不动", () => {
+    expect(snapHotwords("黎明负责这块", ["黎明"], aliases).text).toBe("黎明负责这块");
+    expect(snapHotwords("我们开始吧", [], [{ from: "我们", to: "沃门" }]).text).toBe("我们开始吧");
+  });
+
+  it("没有热词只有替换时，整段结果也会处理", () => {
+    const result = snapTranscriptionResult({ text: "黎明来了", segments: [{ text: "黎明来了", startMs: 0 }] }, [], aliases);
+    expect(result.text).toBe("李明来了");
+    expect(result.segments[0]).toEqual({ text: "李明来了", startMs: 0 });
+  });
+});

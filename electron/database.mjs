@@ -285,6 +285,17 @@ function createSchema(db) {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS topic_vocabulary (
+      id TEXT PRIMARY KEY,
+      scope TEXT NOT NULL DEFAULT '',
+      term TEXT NOT NULL,
+      wrong TEXT NOT NULL DEFAULT '',
+      count INTEGER NOT NULL DEFAULT 0,
+      active INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(scope, term, wrong)
+    );
   `);
   const meetingColumns = db.prepare("PRAGMA table_info(meetings)").all();
   // 老库迁移：早期版本没有 notes_markdown 列，检测缺失时补列（SQLite 不支持 IF NOT EXISTS 的 ADD COLUMN）。
@@ -818,11 +829,12 @@ export function updateTopic(id, input) {
   return rowToTopic(db.prepare("SELECT * FROM meeting_topics WHERE id = ?").get(id));
 }
 
-/** 删除主题：仅解除关联会议的主题归属，绝不删除任何会议。 */
+/** 删除主题：仅解除关联会议的主题归属，绝不删除任何会议；学到的词汇跟着会议回到未归类。 */
 export function deleteTopic(id) {
   const db = openDatabase();
   if (transactionInProgress) {
     db.prepare("UPDATE meetings SET topic_id = NULL WHERE topic_id = ?").run(id);
+    releaseTopicVocabulary(db, id);
     db.prepare("DELETE FROM meeting_topics WHERE id = ?").run(id);
     return true;
   }
@@ -830,6 +842,7 @@ export function deleteTopic(id) {
   db.exec("BEGIN");
   try {
     db.prepare("UPDATE meetings SET topic_id = NULL WHERE topic_id = ?").run(id);
+    releaseTopicVocabulary(db, id);
     db.prepare("DELETE FROM meeting_topics WHERE id = ?").run(id);
     db.exec("COMMIT");
   } catch (error) {
@@ -852,6 +865,98 @@ export function assignMeetingTopic(meetingId, topicId) {
   db.prepare("UPDATE meetings SET topic_id = ?, updated_at = ? WHERE id = ?")
     .run(nextTopicId, nowIso(), meetingId);
   return loadMeeting(meetingId);
+}
+
+/** 主题被删除时，学到的词汇并入未归类（与会议的去向一致），重复的词条保留未归类里已有的那条。 */
+function releaseTopicVocabulary(db, topicId) {
+  db.prepare("UPDATE OR IGNORE topic_vocabulary SET scope = '' WHERE scope = ?").run(topicId);
+  db.prepare("DELETE FROM topic_vocabulary WHERE scope = ?").run(topicId);
+}
+
+function rowToVocabularyEntry(row) {
+  return {
+    id: row.id,
+    topicId: row.scope || null,
+    term: row.term,
+    wrong: row.wrong,
+    count: row.count,
+    active: Boolean(row.active),
+    updatedAt: row.updated_at
+  };
+}
+
+/**
+ * 词汇记忆的作用域：有主题的会议按主题记，未归类的会议共用一份。
+ * 同时带回确定词边界用的已知人名（参会人与已命名的发言人）。
+ */
+export function meetingVocabularyContext(meetingId) {
+  const db = openDatabase();
+  const row = db.prepare("SELECT topic_id, participants_json FROM meetings WHERE id = ?").get(meetingId);
+  if (!row) return null;
+  let participants = [];
+  try { participants = JSON.parse(row.participants_json || "[]"); } catch { participants = []; }
+  const speakers = db.prepare("SELECT DISTINCT speaker_name FROM transcript_segments WHERE meeting_id = ?").all(meetingId)
+    .map((item) => item.speaker_name);
+  return { topicId: row.topic_id || null, names: [...participants, ...speakers].filter((name) => typeof name === "string" && name.trim()) };
+}
+
+/** 某个主题（null 为未归类）已经生效的词汇，最近用到的在前。 */
+export function listTopicVocabulary(topicId) {
+  const db = openDatabase();
+  return db.prepare("SELECT * FROM topic_vocabulary WHERE scope = ? AND active = 1 ORDER BY updated_at DESC, term ASC")
+    .all(topicId || "").map(rowToVocabularyEntry);
+}
+
+/** 各主题已生效的词数（设置页用）。 */
+export function countTopicVocabulary() {
+  const db = openDatabase();
+  return db.prepare("SELECT scope, COUNT(*) AS total FROM topic_vocabulary WHERE active = 1 GROUP BY scope").all()
+    .map((row) => ({ topicId: row.scope || null, count: row.total }));
+}
+
+/**
+ * 把一批合格的词条记进某个主题，返回这次刚生效的词条。
+ * 规则（几次生效）在 services/vocabulary-learning.mjs，这里只负责读写。
+ */
+export function recordTopicVocabulary(topicId, observations, applyObservations, { explicit = false } = {}) {
+  if (!observations.length) return [];
+  const db = openDatabase();
+  const scope = topicId || "";
+  const select = db.prepare("SELECT * FROM topic_vocabulary WHERE scope = ? AND term = ? AND wrong = ?");
+  // 词按标准写法累计次数，所以要带上这些词已有的全部词条，而不只是这次出现的那几条。
+  const byTerm = db.prepare("SELECT * FROM topic_vocabulary WHERE scope = ? AND term = ?");
+  const existing = [...new Set(observations.map((observation) => observation.term))]
+    .flatMap((term) => byTerm.all(scope, term).map(rowToVocabularyEntry));
+  const { entries, learned } = applyObservations(existing, observations, { explicit });
+  const timestamp = nowIso();
+  const upsert = db.prepare(`
+    INSERT INTO topic_vocabulary(id, scope, term, wrong, count, active, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(scope, term, wrong) DO UPDATE SET
+      count = excluded.count, active = excluded.active, updated_at = excluded.updated_at
+  `);
+  for (const entry of entries) {
+    upsert.run(entry.id ?? randomUUID(), scope, entry.term, entry.wrong, entry.count, entry.active ? 1 : 0, timestamp, timestamp);
+  }
+  return learned.map((entry) => rowToVocabularyEntry(select.get(scope, entry.term, entry.wrong)));
+}
+
+/**
+ * 忘掉指定词条所属的词（撤销刚学到的词，或在设置里删除）。同一个词在该主题下的全部记录一起删，
+ * 包括还没生效的累计次数——否则下次只改一次就又会被记住。返回忘掉的词数。
+ */
+export function forgetTopicVocabulary(ids) {
+  const db = openDatabase();
+  const find = db.prepare("SELECT scope, term FROM topic_vocabulary WHERE id = ?");
+  const remove = db.prepare("DELETE FROM topic_vocabulary WHERE scope = ? AND term = ?");
+  let removed = 0;
+  for (const id of ids) {
+    const row = find.get(id);
+    if (!row) continue;
+    remove.run(row.scope, row.term);
+    removed += 1;
+  }
+  return removed;
 }
 
 /**

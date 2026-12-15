@@ -49,6 +49,7 @@ import { configureImportQueue, wakeImportQueue } from "./services/import-queue.m
 import { recordingFiles, runtime } from "./app/state.mjs";
 import { notifyImportOutcome, pruneExpiredRecordings } from "./app/library.mjs";
 import { applyAppearance, loadPreferences, persistPreferences } from "./app/preferences.mjs";
+import { learnedGlossaryForMeeting } from "./app/topic-vocabulary.mjs";
 import { createMainWindow, buildApplicationMenu, configurePermissions } from "./app/windows.mjs";
 import { installWindowsUpdate, startPeriodicUpdateChecks } from "./app/update-flow.mjs";
 import { registerIpc } from "./ipc/index.mjs";
@@ -147,7 +148,8 @@ app.whenReady().then(async () => {
     },
     // 导入/重转写与实时录音共用同一份自定义术语与处理质量档位，避免行为分裂。
     getGlossary: async () => (await loadPreferences()).glossary ?? [],
-    getPreferences: () => loadPreferences()
+    getPreferences: () => loadPreferences(),
+    getLearnedGlossary: async (meeting) => learnedGlossaryForMeeting(meeting, await loadPreferences())
   });
   // 按保留策略清理过期音频；失败只记日志，不阻塞启动。
   await pruneExpiredRecordings().catch((error) => {

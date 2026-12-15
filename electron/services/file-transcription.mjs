@@ -61,6 +61,7 @@ export const SILENCE_DETECT_ARGS = (wavPath) => ["-i", wavPath, "-af", "silenced
  * @param {string} options.ffmpegPath 音频增强用的 FFmpeg
  * @param {string} [options.language]
  * @param {string[]} [options.glossary]
+ * @param {Array<{from: string, to: string}>} [options.aliases] 确定的「误听 → 标准」替换（用户别名与词汇记忆）
  * @param {number[]} [options.boundaries] 覆盖切块边界（评测试验用）
  * @param {object} [options.plan] 覆盖切块计划（评测试验用）
  * @param {(progress: {done: number, total: number}) => void} [options.onProgress]
@@ -77,6 +78,7 @@ export async function transcribeWavFile({
   ffmpegPath,
   language = "zh",
   glossary = [],
+  aliases = [],
   boundaries: boundaryOverride,
   plan: planOverride,
   onProgress = () => {},
@@ -108,7 +110,7 @@ export async function transcribeWavFile({
     const previousText = transcript.filter((segment) => segment.endMs <= nominalStartMs)
       .slice(-3).map((segment) => segment.text).join("");
     const raw = await transcribe({ audio, index, language, glossary, previousText, leadingMs });
-    const result = withSegmentConfidence(snapTranscriptionResult(simplifyTranscriptResult(raw), glossary));
+    const result = withSegmentConfidence(snapTranscriptionResult(simplifyTranscriptResult(raw), glossary, aliases));
     transcript.push(...normalizeImportChunkSegments(result, nominalStartMs - leadingMs, nominalStartMs, chunkEndMs, `c${index}:`, transcript));
     transcript.sort((left, right) => left.startMs - right.startMs);
   }

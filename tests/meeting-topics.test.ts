@@ -121,3 +121,49 @@ describe("meetingStore 主题与拖拽归类状态", () => {
     expect(useMeetingStore.getState().meetings[0].topicId).toBeUndefined();
   });
 });
+
+describe("词汇记忆持久化 (database.mjs)", () => {
+  it("按主题记词：手动修改两次生效，全部替换一次生效，未归类单独一份", async () => {
+    const { applyObservations, vocabularyToGlossary } = await import("../electron/services/vocabulary-learning.mjs");
+    const { countTopicVocabulary, forgetTopicVocabulary, listTopicVocabulary, meetingVocabularyContext, recordTopicVocabulary } =
+      await import("../electron/database.mjs");
+    const topic = createTopic({ name: "词汇主题", color: "sky" });
+    const pair = { term: "王磊", wrong: "王雷" };
+
+    expect(recordTopicVocabulary(topic.id, [pair], applyObservations)).toEqual([]);
+    expect(listTopicVocabulary(topic.id)).toEqual([]);
+    const learned = recordTopicVocabulary(topic.id, [pair], applyObservations);
+    expect(learned).toHaveLength(1);
+    expect(learned[0]).toMatchObject({ topicId: topic.id, term: "王磊", wrong: "王雷", count: 2, active: true });
+
+    const explicit = recordTopicVocabulary(null, [{ term: "DeepSeek", wrong: "" }], applyObservations, { explicit: true });
+    expect(explicit[0]).toMatchObject({ topicId: null, term: "DeepSeek", count: 1 });
+    expect(listTopicVocabulary(topic.id).map((entry) => entry.term)).toEqual(["王磊"]);
+    expect(listTopicVocabulary(null).map((entry) => entry.term)).toEqual(["DeepSeek"]);
+    expect(vocabularyToGlossary(listTopicVocabulary(topic.id))).toEqual(["王磊 = 王雷"]);
+
+    // 词按标准写法累计：两次误听不同，也记住这个词（但不照改任何一种误听）。
+    expect(recordTopicVocabulary(topic.id, [{ term: "抖音", wrong: "" }], applyObservations)).toEqual([]);
+    const byTerm = recordTopicVocabulary(topic.id, [{ term: "抖音", wrong: "豆瓶音" }], applyObservations);
+    expect(byTerm).toHaveLength(1);
+    expect(byTerm[0]).toMatchObject({ term: "抖音", wrong: "", active: true });
+    expect(forgetTopicVocabulary(listTopicVocabulary(topic.id).filter((entry) => entry.term === "抖音").map((entry) => entry.id))).toBe(1);
+    // 忘掉一个词会连累计次数一起清掉：之后再改一次不会立刻又记住。
+    expect(recordTopicVocabulary(topic.id, [{ term: "抖音", wrong: "" }], applyObservations)).toEqual([]);
+    expect(recordTopicVocabulary(topic.id, [{ term: "抖音", wrong: "" }], applyObservations)).toHaveLength(1);
+    forgetTopicVocabulary(listTopicVocabulary(topic.id).filter((entry) => entry.term === "抖音").map((entry) => entry.id));
+    expect(countTopicVocabulary()).toEqual(expect.arrayContaining([{ topicId: topic.id, count: 1 }, { topicId: null, count: 1 }]));
+
+    const meeting = createMeeting({ title: "词汇会议", mode: "online", participants: ["我", "李娜"], goals: [], topicId: topic.id });
+    expect(meetingVocabularyContext(meeting.id)).toMatchObject({ topicId: topic.id, names: expect.arrayContaining(["李娜"]) });
+    expect(meetingVocabularyContext("不存在")).toBeNull();
+
+    // 删除主题：词汇跟着会议回到未归类，不丢。
+    deleteTopic(topic.id);
+    expect(listTopicVocabulary(topic.id)).toEqual([]);
+    expect(listTopicVocabulary(null).map((entry) => entry.term).sort()).toEqual(["DeepSeek", "王磊"]);
+
+    expect(forgetTopicVocabulary(listTopicVocabulary(null).map((entry) => entry.id))).toBe(2);
+    expect(listTopicVocabulary(null)).toEqual([]);
+  });
+});

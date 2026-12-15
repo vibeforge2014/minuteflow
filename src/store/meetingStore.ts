@@ -156,6 +156,7 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
     audioEnhancement: true,
     silenceSkip: true,
     postMeetingRefine: true,
+    vocabularyLearning: true,
     retentionDays: null,
     onboardingCompleted: false,
     // 与主进程 defaultPreferences / 持久化闩锁保持同一字段集。

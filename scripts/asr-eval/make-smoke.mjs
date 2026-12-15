@@ -80,7 +80,8 @@ async function main() {
   const workDir = await mkdtemp(path.join(tmpdir(), "mf-asr-smoke-"));
   try {
     for (const variant of corpus.variants) await mkdir(path.join(outputRoot, variant), { recursive: true });
-    for (const [caseIndex, testCase] of corpus.cases.entries()) {
+    // followups 是同主题的第二场会议（词汇记忆评测用），与第一场共用同一套声学条件。
+    for (const [caseIndex, testCase] of [...corpus.cases, ...(corpus.followups ?? [])].entries()) {
       const cleanPath = path.join(outputRoot, "clean", `${testCase.id}.wav`);
       if (!force && await exists(cleanPath)) {
         process.stdout.write(`· ${testCase.id} 已存在，跳过（--force 重新生成）\n`);

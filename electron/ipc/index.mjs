@@ -3,6 +3,7 @@
  */
 import { registerMeetingsIpc } from "./meetings.mjs";
 import { registerVoiceprintsIpc } from "./voiceprints.mjs";
+import { registerVocabularyIpc } from "./vocabulary.mjs";
 import { registerRecordingsIpc } from "./recordings.mjs";
 import { registerTranscriptionIpc } from "./transcription.mjs";
 import { registerSummaryIpc } from "./summary.mjs";
@@ -20,6 +21,7 @@ import { registerWindowIpc } from "./window.mjs";
 export function registerIpc() {
   registerMeetingsIpc();
   registerVoiceprintsIpc();
+  registerVocabularyIpc();
   registerRecordingsIpc();
   registerTranscriptionIpc();
   registerSummaryIpc();

@@ -2194,6 +2194,22 @@ button {
   color: light-dark(#a68e83, rgb(146 134 125));
 }
 
+/* 词汇记忆刚记住一个词：贴着逐字稿顶部亮几秒，可撤销。 */
+.vocabulary-notice {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 3px 16px 7px;
+  padding: 6px 10px;
+  color: var(--ink);
+  background: var(--surface-sunken);
+  border-radius: 7px;
+  font-size: var(--text-state);
+  line-height: 1.45;
+}
+.vocabulary-notice > svg { flex: none; color: var(--accent-strong); }
+.vocabulary-notice > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 .voiceprint-message {
   margin: 3px 16px 7px;
   padding: 7px 9px;
@@ -11011,6 +11027,55 @@ select {
   align-items: center;
   gap: 8px;
   font-size: 13px;
+}
+/* 词汇记忆：与自定义术语同一张卡片，用一条分隔线分成上下两块。 */
+.vocabulary-memory {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.vocabulary-memory__info {
+  display: inline-flex;
+  color: var(--ink-faint);
+  border-radius: 50%;
+  cursor: help;
+}
+.vocabulary-memory__info:hover,
+.vocabulary-memory__info:focus-visible { color: var(--ink-muted); }
+.vocabulary-memory__switch {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 31px;
+  height: 18px;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: light-dark(#c9bfba, #55504a);
+  cursor: pointer;
+  transition: background-color 180ms ease;
+}
+.vocabulary-memory__switch::after {
+  content: "";
+  position: absolute;
+  inset: 2px auto auto 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 3px rgb(0 0 0 / .26);
+  transition: transform 210ms var(--ease-out-ui);
+}
+.vocabulary-memory__switch:checked { background: var(--accent-strong); }
+.vocabulary-memory__switch:checked::after { transform: translateX(13px); }
+.vocabulary-memory__tabs button small {
+  margin-left: 5px;
+  color: var(--ink-faint);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.vocabulary-memory__tabs button.is-active { background: var(--surface-sunken); box-shadow: none; }
+@media (prefers-reduced-motion: reduce) {
+  .vocabulary-memory__switch, .vocabulary-memory__switch::after { transition: none; }
 }
 .glossary-custom__count {
   padding: 1px 7px;

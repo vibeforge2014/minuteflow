@@ -22,7 +22,8 @@ import {
   resolveChunkLanguage,
   transcriptionLanguageForEngine
 } from "../services/transcription-prompt.mjs";
-import { extractMeetingHotwords } from "../services/hotwords.mjs";
+import { extractMeetingVocabulary } from "../services/hotwords.mjs";
+import { learnedGlossaryForMeeting } from "../app/topic-vocabulary.mjs";
 import { correctTranscriptWithLLM } from "../services/transcript-correction.mjs";
 import { retranscribeSingleSegment } from "../services/segment-retranscribe.mjs";
 import { transcribeWithAppleSpeech } from "../services/apple-speech.mjs";
@@ -60,7 +61,7 @@ export function registerTranscriptionIpc() {
     const meetingContext = typeof payload.meetingId === "string" && payload.meetingId
       ? loadMeeting(payload.meetingId)
       : null;
-    const effectiveGlossary = extractMeetingHotwords({
+    const { hotwords: effectiveGlossary, aliases: effectiveAliases } = extractMeetingVocabulary({
       title: meetingContext?.title,
       participants: meetingContext?.participants,
       goals: meetingContext?.goals,
@@ -68,6 +69,7 @@ export function registerTranscriptionIpc() {
       notesMarkdown: meetingContext?.notesMarkdown,
       globalGlossary: preferences.glossary ?? [],
       extraGlossary: Array.isArray(payload.glossary) ? payload.glossary : [],
+      learnedGlossary: learnedGlossaryForMeeting(meetingContext, preferences),
       selectedDomains: preferences.hotwordDomains ?? []
     });
     // 在入口统一归一化成 16k 单声道 WAV：远程网关需要可读的时长元数据、
@@ -138,7 +140,7 @@ export function registerTranscriptionIpc() {
       );
     }
     // 热词归位：读音或拼写与术语对得上的片段改成标准写法，所有引擎共用。
-    const result = withSegmentConfidence(snapTranscriptionResult(simplifyTranscriptResult(rawResult), effectiveGlossary));
+    const result = withSegmentConfidence(snapTranscriptionResult(simplifyTranscriptResult(rawResult), effectiveGlossary, effectiveAliases));
     const resolvedLanguage = resolveChunkLanguage({
       configured: engineLanguage,
       resultLanguage: result.language,
@@ -221,7 +223,7 @@ export function registerTranscriptionIpc() {
       profile.transport === "ollama" ? "" : readSecret(profile.secretId),
       meeting,
       {
-        globalGlossary: preferences.glossary ?? [],
+        globalGlossary: [...(preferences.glossary ?? []), ...learnedGlossaryForMeeting(meeting, preferences)],
         selectedDomains: preferences.hotwordDomains ?? []
       }
     );
@@ -271,7 +273,7 @@ export function registerTranscriptionIpc() {
     const engineLanguage = transcriptionLanguageForEngine(
       resolveTranscriptionLanguage(undefined, resolvedProfile.options, preferences.transcriptionLanguage)
     );
-    const hotwords = extractMeetingHotwords({
+    const { hotwords, aliases } = extractMeetingVocabulary({
       title: meeting.title,
       participants: meeting.participants,
       goals: meeting.goals,
@@ -279,6 +281,7 @@ export function registerTranscriptionIpc() {
       notesMarkdown: meeting.notesMarkdown,
       transcript: meeting.transcript,
       globalGlossary: preferences.glossary ?? [],
+      learnedGlossary: learnedGlossaryForMeeting(meeting, preferences),
       selectedDomains: preferences.hotwordDomains ?? []
     });
     const ffmpegPath = await managedFfmpegPath();
@@ -289,6 +292,7 @@ export function registerTranscriptionIpc() {
       assets,
       ffmpegPath,
       hotwords,
+      aliases,
       language: engineLanguage,
       transcribeWav: async ({ audio, fileName, language, glossary, previousText }) => {
         if (isAppleSpeech) {

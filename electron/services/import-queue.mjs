@@ -39,7 +39,7 @@ import {
   transcribeWithMlxWhisper,
   transcribeWithQwen3Asr
 } from "./providers.mjs";
-import { extractMeetingHotwords } from "./hotwords.mjs";
+import { extractMeetingVocabulary } from "./hotwords.mjs";
 import { correctTranscriptWithLLM } from "./transcript-correction.mjs";
 import { runSummaryPipeline } from "./summary-pipeline.mjs";
 import { decodeWithSherpaAsr, mapSenseVoiceLanguage } from "./asr-runtime.mjs";
@@ -158,7 +158,7 @@ async function prepareArchivedChunk({ route, bundledFfmpeg, chunkPath, controlle
 }
 
 async function recognizeArchivedChunk(options, prepared) {
-  const { profile, route, chunkPath, chunkIndex, language, controller, glossary, previousText, leadingMs = 0 } = options;
+  const { profile, route, chunkPath, chunkIndex, language, controller, glossary, aliases = [], previousText, leadingMs = 0 } = options;
   const { silent, audio, leadingMs: preparedLeadingMs } = prepared ?? await prepareArchivedChunk(options);
   if (!audio) return { silent, result: { text: "", segments: [] } };
   let raw;
@@ -169,7 +169,7 @@ async function recognizeArchivedChunk(options, prepared) {
     raw = { text: "", segments: [] };
   }
   // 热词归位在所有引擎的结果出口统一执行（sherpa 系没有提示词通道，只有这一环）。
-  return { silent, result: withSegmentConfidence(snapTranscriptionResult(simplifyTranscriptResult(raw), glossary)) };
+  return { silent, result: withSegmentConfidence(snapTranscriptionResult(simplifyTranscriptResult(raw), glossary, aliases)) };
 }
 
 export { normalizeImportChunkSegments };
@@ -198,6 +198,8 @@ let notifyMeeting = () => {};
 // 偏好里的自定义术语与质量档位；由 main.mjs 注入，避免服务层反向依赖主进程模块。
 let getGlossary = async () => [];
 let getPreferences = async () => ({ processingQuality: "standard", glossary: [] });
+/** 词汇记忆：这场会议所属主题学到的词（术语表写法）。测试与未注入时为空。 */
+let getLearnedGlossary = async () => [];
 
 const LEGACY_TRANSCRIPTION_CHUNK_MS = 60_000;
 const LEGACY_TRANSCRIPTION_OVERLAP_MS = 1_000;
@@ -281,6 +283,7 @@ export function configureImportQueue(options = {}) {
   notifyMeeting = options.notifyMeeting || notifyMeeting;
   if (typeof options.getGlossary === "function") getGlossary = options.getGlossary;
   if (typeof options.getPreferences === "function") getPreferences = options.getPreferences;
+  if (typeof options.getLearnedGlossary === "function") getLearnedGlossary = options.getLearnedGlossary;
 }
 
 /** 落库并广播一条任务状态。 */
@@ -906,7 +909,7 @@ async function processJob(initial) {
       // 动态会议热词在任务开始时组装一次（全局术语 + 本次导入词 + 标题/目标/笔记/参会人 + 命中领域词库），
       // 既保持前后一致，又避免无差别注入过多词汇造成 Whisper 识别偏置。
       const importPrefs = await getPreferences().catch(() => ({}));
-      const glossary = extractMeetingHotwords({
+      const { hotwords: glossary, aliases } = extractMeetingVocabulary({
         title: meeting?.title || job.title,
         participants: meeting?.participants,
         goals: meeting?.goals,
@@ -914,6 +917,7 @@ async function processJob(initial) {
         notesMarkdown: meeting?.notesMarkdown,
         globalGlossary: await getGlossary().catch(() => []),
         extraGlossary: job.transcriptionTerms ?? [],
+        learnedGlossary: await getLearnedGlossary(meeting).catch(() => []),
         selectedDomains: importPrefs?.hotwordDomains ?? []
       });
       const configuredLanguage = transcriptionLanguageForEngine(job.language);
@@ -965,7 +969,7 @@ async function processJob(initial) {
         }
         const { result, silent } = await recognizeArchivedChunk({
           profile: sttProfile, route: transcriptionRoute, bundledFfmpeg, chunkPath,
-          chunkIndex, language: configuredLanguage, controller, glossary, previousText,
+          chunkIndex, language: configuredLanguage, controller, glossary, aliases, previousText,
           leadingMs: nominalStartMs - extractionStartMs
         }, prepared);
         if (isJobCancelled(job.id, controller)) return;
@@ -1114,7 +1118,11 @@ async function processJob(initial) {
             correctionProfile.transport === "ollama" ? "" : readSecret(correctionProfile.secretId),
             meeting,
             {
-              globalGlossary: [...(job.transcriptionTerms ?? []), ...await getGlossary().catch(() => [])],
+              globalGlossary: [
+                ...(job.transcriptionTerms ?? []),
+                ...await getGlossary().catch(() => []),
+                ...await getLearnedGlossary(meeting).catch(() => [])
+              ],
               selectedDomains: prefs?.hotwordDomains ?? [],
               signal: controller.signal
             }
@@ -1248,7 +1256,11 @@ async function processRecordingBackfill(job, profile, controller, directory) {
     return;
   }
   await mkdir(directory, { recursive: true });
-  const glossary = normalizeGlossary(await getGlossary().catch(() => []));
+  const { hotwords: glossary, aliases } = extractMeetingVocabulary({
+    globalGlossary: await getGlossary().catch(() => []),
+    learnedGlossary: await getLearnedGlossary(loadMeeting(job.meetingId)).catch(() => []),
+    autoDetectDomains: false
+  });
   const language = transcriptionLanguageForEngine(job.language);
   const route = importTranscriptionRoute(profile.transport);
   const ranges = job.recordingRanges;
@@ -1269,7 +1281,7 @@ async function processRecordingBackfill(job, profile, controller, directory) {
       .filter((segment) => segment.track === range.track && segment.endMs <= range.startMs)
       .slice(-3).map((segment) => segment.text).join("");
     const { result, silent } = await recognizeArchivedChunk({
-      profile, route, bundledFfmpeg, chunkPath, chunkIndex: index, language, controller, glossary, previousText
+      profile, route, bundledFfmpeg, chunkPath, chunkIndex: index, language, controller, glossary, aliases, previousText
     });
     if (isJobCancelled(job.id, controller)) return;
     const meeting = loadMeeting(job.meetingId);

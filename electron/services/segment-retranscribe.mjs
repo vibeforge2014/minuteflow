@@ -107,6 +107,7 @@ export async function retranscribeSingleSegment({
   assets,
   ffmpegPath,
   hotwords = [],
+  aliases = [],
   language = "",
   transcribeWav,
   signal
@@ -146,7 +147,7 @@ export async function retranscribeSingleSegment({
       glossary: hotwords,
       previousText
     });
-    const normalized = withSegmentConfidence(snapTranscriptionResult(simplifyTranscriptResult(rawResult), hotwords));
+    const normalized = withSegmentConfidence(snapTranscriptionResult(simplifyTranscriptResult(rawResult), hotwords, aliases));
     const { text, confidence } = selectCoreClipText(normalized, actualPadBeforeMs, segmentDurationMs);
     if (!text) {
       throw new Error("局部重识别未返回有效文字，已保留原段落内容。");
