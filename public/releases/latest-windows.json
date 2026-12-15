@@ -1,14 +1,26 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.62",
+  "version": "0.1.63",
   "platform": "win32",
   "architectures": [
     "x64"
   ],
-  "publishedAt": "2026-12-15T06:45:46Z",
+  "publishedAt": "2026-12-15T07:47:53Z",
   "minimumSystemVersion": "10.0.19045",
-  "notes": "【修复】使用本机 FunASR（Paraformer）或 SenseVoice 转写导入的录音时，每隔约 10 秒会重复一小段文字。现在切分处不再重复，切在停顿处时识别也更完整。",
+  "notes": "【新增】会后精修：录音结束后，用本机 Whisper 模型把整场录音重新转写一遍，替换实时转写，准确率明显提升。精修期间原文保持可见，完成后原位更新；你手动改过的文字不会被覆盖，发言人沿用原来的标注。最终纪要会在精修完成后基于更准确的逐字稿生成。在「设置 → 通用设置 → 转写准确率」下载精修模型（574 MB）即可开启。",
   "changelog": [
+    {
+      "version": "0.1.63",
+      "date": "2026-12-15",
+      "sections": [
+        {
+          "title": "新增",
+          "items": [
+            "会后精修：录音结束后，用本机 Whisper 模型把整场录音重新转写一遍，替换实时转写，准确率明显提升。精修期间原文保持可见，完成后原位更新；你手动改过的文字不会被覆盖，发言人沿用原来的标注。最终纪要会在精修完成后基于更准确的逐字稿生成。在「设置 → 通用设置 → 转写准确率」下载精修模型（574 MB）即可开启。"
+          ]
+        }
+      ]
+    },
     {
       "version": "0.1.62",
       "date": "2026-12-15",
@@ -192,38 +204,10 @@
           ]
         }
       ]
-    },
-    {
-      "version": "0.1.51",
-      "date": "2026-12-03",
-      "sections": [
-        {
-          "title": "新增",
-          "items": [
-            "支持 macOS 与 Windows 双端后台无感更新：定期静默检查与后台下载校验，退出应用时自动原地安装，并提供「自动下载更新」开关。",
-            "内置结构化版本更新日志：下载就绪及静默升级后首次启动均提供「查看更新内容」入口，支持跨版本汇总与历史版本回看。"
-          ]
-        },
-        {
-          "title": "优化",
-          "items": [
-            "会议库搜索升级为精准中英文全文检索，支持句中任意词与多关键词组合，并在正文命中时展示高亮摘要。",
-            "发言人识别未完成时，段落仅保留清晰时间戳，不再重复标注「未分离」。",
-            "优化双栏转写区悬浮态、左侧留白与深色卡片边界样式，阅读与编辑更清晰。"
-          ]
-        },
-        {
-          "title": "修复",
-          "items": [
-            "修复左上角搜索框输入字母后因全屏加载态卸载侧栏导致失焦、无法继续输入的问题。",
-            "修复应用退出时跳过 `will-quit` 导致 macOS 退出自动安装无法触发的问题。"
-          ]
-        }
-      ]
     }
   ],
   "downloadUrl": "../downloads/windows/latest/",
-  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.62",
-  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.62/MinuteFlow-Setup-0.1.62-Windows-x64.exe",
-  "sha256": "3f7195285daf6c581840aae8a7eba18b47af0135c50b118354770f8593520096"
+  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.63",
+  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.63/MinuteFlow-Setup-0.1.63-Windows-x64.exe",
+  "sha256": "590169c0b11ad05c3418b340f42da212a0ce9e3758beabb89076aa15967a9f2f"
 }
