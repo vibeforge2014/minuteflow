@@ -35,7 +35,6 @@ function createSherpaEngine(engine, modelDirectory) {
     label: `${engine}:${path.basename(modelDirectory)}`,
     transport: engine,
     route: "sherpa",
-    supportsPrompt: false,
     needsFile: true,
     async transcribe({ wavPath, language, leadingMs, previousText }) {
       if (!recognizer) {
@@ -71,7 +70,6 @@ function createWhisperEngine(modelPath) {
     label: `whisper:${path.basename(modelPath)}`,
     transport: "whisper-cpp",
     route: "whisper",
-    supportsPrompt: true,
     needsFile: false,
     transcribe: ({ audio, language, glossary, previousText }) =>
       transcribeWithWhisperCpp(profile, audio, "chunk.wav", language, glossary, undefined, previousText)
@@ -88,7 +86,6 @@ function createRemoteEngine() {
     label: `remote:${model}`,
     transport: "openai",
     route: "remote",
-    supportsPrompt: true,
     needsFile: false,
     transcribe: ({ audio, language, glossary, previousText }) =>
       transcribeRemote(profile, apiKey, audio, "chunk.wav", language, glossary, undefined, previousText)

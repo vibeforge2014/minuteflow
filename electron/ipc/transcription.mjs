@@ -11,6 +11,7 @@ import { resolveProfile } from "../services/import-profiles.mjs";
 import { readSecret } from "../services/secrets.mjs";
 import { transcribeRemote } from "../services/providers.mjs";
 import { simplifyTranscriptResult } from "../services/chinese.mjs";
+import { snapTranscriptionResult } from "../services/hotword-snap.mjs";
 import {
   enhanceTranscriptionAudio,
   normalizeRemoteTranscriptionAudio
@@ -136,7 +137,8 @@ export function registerTranscriptionIpc() {
         payload.previousText ?? ""
       );
     }
-    const result = withSegmentConfidence(simplifyTranscriptResult(rawResult));
+    // 热词归位：读音或拼写与术语对得上的片段改成标准写法，所有引擎共用。
+    const result = withSegmentConfidence(snapTranscriptionResult(simplifyTranscriptResult(rawResult), effectiveGlossary));
     const resolvedLanguage = resolveChunkLanguage({
       configured: engineLanguage,
       resultLanguage: result.language,

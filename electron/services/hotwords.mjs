@@ -8,8 +8,9 @@
  *  4. 标题与笔记中的引号/书名号专名（如「登录改版」、《合规清单》）
  *  5. 标题与目标中的高信息量中文核心短语（过滤常见停用词）
  *
- * 产出供两处复用：
- *  - 转写阶段（buildTranscriptionPrompt）：按 220 字预算优先注入高权热词；
+ * 产出供三处复用：
+ *  - 转写提示词（buildTranscriptionPrompt）：只取最靠前的几个，写成一句话放在前文之前；
+ *  - 结果出口的热词归位（hotword-snap.mjs）：所有引擎共用，读音或拼写对得上的直接改成标准写法；
  *  - 后处理纠错阶段（transcript-correction.mjs）：提供完整热词清单辅助同音/专名修复。
  */
 import { normalizeGlossary } from "./transcription-prompt.mjs";

@@ -16,7 +16,7 @@ npm run eval:asr -- --engine paraformer                  # 跑评测
 常用参数：
 
 - `--engine`：可重复。`paraformer`、`sense-voice`（可加 `=<模型目录>`）、`whisper=<ggml 模型文件>`、`remote`（读 `MF_EVAL_STT_BASE_URL` / `MF_EVAL_STT_API_KEY` / `MF_EVAL_STT_MODEL`）。
-- `--stages base,enhanced,full,corrected`：逐层打开音频增强、术语表热词、AI 校对（AI 校对读 `MF_EVAL_LLM_BASE_URL` / `MF_EVAL_LLM_API_KEY` / `MF_EVAL_LLM_MODEL`）。
+- `--stages base,enhanced,full,corrected`：逐层打开音频增强、术语表、AI 校对。术语表对所有引擎生效：Whisper 系把最靠前的几个术语写进提示词，所有引擎在结果出口做热词归位（AI 校对读 `MF_EVAL_LLM_BASE_URL` / `MF_EVAL_LLM_API_KEY` / `MF_EVAL_LLM_MODEL`）。
 - `--variants clean,noisy,quiet,phone,real`、`--cases weekly,budget`、`--set smoke|private|all`：缩小范围。
 - `--save-baseline eval/asr/baseline.json` 保存基线；`--baseline eval/asr/baseline.json --fail-on-regression 0.5` 与基线对比，混合错误率上升超过 0.5 个百分点时退出码为 1。
 

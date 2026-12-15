@@ -48,6 +48,7 @@ import { transcribeWithAppleSpeech } from "./apple-speech.mjs";
 import { chunkPlanDefaults, importTranscriptionRoute, isLocalModelGatedRoute, resolveImportSummaryRetryProfile, resolveJobProfile } from "./import-profiles.mjs";
 import { managedFfmpegPath, resolveLocalModelProfile } from "./local-models.mjs";
 import { simplifyTranscriptResult } from "./chinese.mjs";
+import { snapTranscriptionResult } from "./hotword-snap.mjs";
 import { groupTranscriptSegments } from "./transcript-grouping.mjs";
 import { normalizeImportChunkSegments } from "./import-chunk-segments.mjs";
 import { planSherpaChunkStart, trimSherpaLeadingOverlap } from "./sherpa-overlap.mjs";
@@ -167,7 +168,8 @@ async function recognizeArchivedChunk(options, prepared) {
     if (error?.appleSpeechCode !== "no_speech") throw error;
     raw = { text: "", segments: [] };
   }
-  return { silent, result: withSegmentConfidence(simplifyTranscriptResult(raw)) };
+  // 热词归位在所有引擎的结果出口统一执行（sherpa 系没有提示词通道，只有这一环）。
+  return { silent, result: withSegmentConfidence(snapTranscriptionResult(simplifyTranscriptResult(raw), glossary)) };
 }
 
 export { normalizeImportChunkSegments };

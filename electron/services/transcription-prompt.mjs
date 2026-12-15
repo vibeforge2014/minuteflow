@@ -3,11 +3,11 @@
  *
  * Whisper 系引擎的 initial_prompt / --prompt 有很短的上下文上限（官方 224 token，
  * 中文约等于 224 字），且内容会直接影响解码器的用词、简繁与专有名词写法。
- * 因此把三类上下文按优先级压进固定预算：
+ * 因此把四类上下文按优先级压进固定预算：
  *   1. 简体引导语（仅语言已确定为 zh 时；auto 首块不引导，避免语种被带偏）
  *   2. 模型初始提示词（最多 80 字）
  *   3. 上一块已定稿文本的尾部（保持专名、断句风格连续，抑制同音词漂移）
- *   4. 用户术语表（专有名词优先，超出预算的条目截掉）
+ *   4. 最靠前的几个术语（写成一句话放在前文之前，超出预算的条目舍弃）
  *
  * 收口前各引擎各拼各的：远程接口只传术语表、whisper.cpp 额外加简体引导语，
  * 而导入/重转写链路三者都不传，导致同一场会议换条路径识别用词就不一致。
@@ -22,7 +22,17 @@ export const DEFAULT_PROMPT_MAX_CHARS = 220;
 /** 前文只取尾部这一小段，过长会把 prompt 预算吃光并污染当前块。 */
 export const PREVIOUS_TEXT_MAX_CHARS = 80;
 
+/**
+ * 提示词里最多放几个术语（按热词优先级取前几个）。放得越多越容易被模型照抄：
+ * 冒烟集上放满预算时混合错误率 10.7%，只放 8 个是 9.6%，专名 F1 持平。
+ */
+export const PROMPT_MAX_TERMS = 8;
+
 const SIMPLIFIED_CHINESE_HINT = "以下是简体中文的会议记录。";
+const ZH_TERMS_SENTENCE = { lead: "会议中会提到", separator: "、", end: "。" };
+/** 其他语种与语种未定时不加引导词，只把术语收成一句；术语里有中文就用中文标点。 */
+const CJK_TERMS_SENTENCE = { lead: "", separator: "、", end: "。" };
+const PLAIN_TERMS_SENTENCE = { lead: "", separator: ", ", end: "." };
 const SENTENCE_END = /[。！？!?…；;]/g;
 const CJK = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g;
 const LATIN = /[a-z\u00c0-\u024f]/gi;
@@ -64,37 +74,45 @@ export function tailTranscriptText(text = "", maxChars = PREVIOUS_TEXT_MAX_CHARS
 
 /**
  * 构造送入识别引擎的提示词。返回空串表示「不要传 prompt 参数」。
- * 预算按优先级分配：引导语 → 初始提示词 → 前文 → 术语表；任何一项放不下就整段舍弃，
- * 绝不把术语截成半个词（半个专名反而会诱导模型写错）。
+ *
+ * 排列顺序：引导语 → 初始提示词 → 术语句 → 前文。提示词的结尾必须是上一块的原话：
+ * Whisper 把提示词当作「刚说过的话」来续写，术语清单放在最后时，音频里一出现其中一个词，
+ * 模型就顺着清单往下抄并跳过真实内容（评测里删除错误从 19 处涨到 186 处）。
+ * 所以术语写成一句以句号收尾的话放在前文之前，并且只放最靠前的几个；
+ * 其余术语由结果出口的热词归位（hotword-snap.mjs）兜底。
+ *
+ * 预算按优先级分配：引导语 → 初始提示词 → 前文 → 术语；术语放不下就整个舍弃，
+ * 绝不截成半个词（半个专名反而会诱导模型写错）。
  */
 export function buildTranscriptionPrompt({
   language = "",
   glossary = [],
   previousText = "",
   initialPrompt = "",
-  maxChars = DEFAULT_PROMPT_MAX_CHARS
+  maxChars = DEFAULT_PROMPT_MAX_CHARS,
+  maxTerms = PROMPT_MAX_TERMS
 } = {}) {
   const budget = Math.max(0, Number(maxChars) || 0);
   if (!budget) return "";
+  const fits = (parts) => parts.filter(Boolean).join(" ").length <= budget;
   // 语言未定（auto 首块）时不给任何引导语：Whisper 的 initial_prompt 带有明显
   // 语言倾向，中文提示会把英文音频诱导成中文输出。等首块锁定语种后再补简体引导。
-  const hint = language === "zh" ? SIMPLIFIED_CHINESE_HINT : "";
-  const parts = [];
-  const withPart = (candidate) => [...parts, candidate].join(" ").length <= budget;
-  if (hint && withPart(hint)) parts.push(hint);
-  const initial = Array.from(String(initialPrompt ?? "").trim()).slice(0, 80).join("");
-  const remaining = Math.max(0, budget - parts.join(" ").length - (parts.length ? 1 : 0));
-  if (initial && remaining) parts.push(initial.slice(0, remaining));
-  const tail = tailTranscriptText(previousText);
-  if (tail && withPart(tail)) parts.push(tail);
-  let termsText = "";
-  for (const term of normalizeGlossary(glossary)) {
-    const next = termsText ? `${termsText}，${term}` : term;
-    if (!withPart(next)) break;
-    termsText = next;
+  const hint = language === "zh" && fits([SIMPLIFIED_CHINESE_HINT]) ? SIMPLIFIED_CHINESE_HINT : "";
+  const initialRoom = Math.max(0, budget - hint.length - (hint ? 1 : 0));
+  const initial = Array.from(String(initialPrompt ?? "").trim()).slice(0, Math.min(80, initialRoom)).join("");
+  const candidateTail = tailTranscriptText(previousText);
+  const tail = candidateTail && fits([hint, initial, candidateTail]) ? candidateTail : "";
+  const candidates = normalizeGlossary(glossary).slice(0, Math.max(0, maxTerms));
+  const { lead, separator, end } = language === "zh"
+    ? ZH_TERMS_SENTENCE
+    : candidates.some((term) => /[\u3400-\u9fff]/.test(term)) ? CJK_TERMS_SENTENCE : PLAIN_TERMS_SENTENCE;
+  let terms = "";
+  for (const term of candidates) {
+    const next = terms ? `${terms}${separator}${term}` : term;
+    if (!fits([hint, initial, `${lead}${next}${end}`, tail])) break;
+    terms = next;
   }
-  if (termsText) parts.push(termsText);
-  return parts.join(" ");
+  return [hint, initial, terms ? `${lead}${terms}${end}` : "", tail].filter(Boolean).join(" ");
 }
 
 /**

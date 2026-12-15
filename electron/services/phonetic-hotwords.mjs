@@ -210,7 +210,7 @@ function bestSyllableOptionSimilarity(optionsA, optionsB) {
 }
 
 /** 将单个字符（汉字/数字/短代号字母）转为可读音节候选数组；不可转换返回 null。 */
-function charToSyllableOptions(ch, { allowSingleLetter = false } = {}) {
+export function charToSyllableOptions(ch, { allowSingleLetter = false } = {}) {
   if (HANZI_CHAR.test(ch)) {
     const py = hanziToPinyin(ch);
     return py.length ? py : null;

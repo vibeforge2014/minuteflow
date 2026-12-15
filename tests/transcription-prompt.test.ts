@@ -2,13 +2,14 @@
  * 转写提示词与语言锁定纯逻辑单测。
  *
  * 锁死三条会影响准确率的规则：
- * 1) prompt 在固定预算内按「语言引导 → 前文 → 术语表」组装，且绝不把术语截成半词；
+ * 1) prompt 在固定预算内按「语言引导 → 术语句 → 前文」组装，结尾永远是上一块的原话，且绝不把术语截成半词；
  * 2) 中文块带简体引导语、英文块不带中文引导语，避免 Mandarin 默认输出繁体；
  * 3) auto 模式首块锁定语种后，后续块不再逐块重新检测（短块误判的主因）。
  */
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_PROMPT_MAX_CHARS,
+  PROMPT_MAX_TERMS,
   buildTranscriptionPrompt,
   inferLanguageFromText,
   normalizeGlossary,
@@ -49,19 +50,37 @@ describe("buildTranscriptionPrompt", () => {
     expect(buildTranscriptionPrompt({ language: "zh" })).toContain("简体中文");
     expect(buildTranscriptionPrompt({ language: "en" })).toBe("");
     expect(buildTranscriptionPrompt({ language: "" })).toBe("");
-    expect(buildTranscriptionPrompt({ language: "en", glossary: ["MinuteFlow"] })).toBe("MinuteFlow");
-    expect(buildTranscriptionPrompt({ language: "", glossary: ["MinuteFlow"] })).toBe("MinuteFlow");
+    expect(buildTranscriptionPrompt({ language: "en", glossary: ["MinuteFlow"] })).toBe("MinuteFlow.");
+    expect(buildTranscriptionPrompt({ language: "", glossary: ["MinuteFlow", "SKU"] })).toBe("MinuteFlow, SKU.");
+    expect(buildTranscriptionPrompt({ language: "", glossary: ["MinuteFlow", "声纹识别"] })).toBe("MinuteFlow、声纹识别。");
   });
 
-  it("前文与术语表都进入 prompt，且顺序稳定", () => {
+  it("术语写成一句话放在前文之前，提示词以上一块的原话收尾", () => {
     const prompt = buildTranscriptionPrompt({
       language: "zh",
       previousText: "上一块确认了 Q3 复盘的时间。",
       glossary: ["MinuteFlow", "SKU"]
     });
-    expect(prompt.indexOf("简体中文")).toBeLessThan(prompt.indexOf("上一块"));
-    expect(prompt.indexOf("上一块")).toBeLessThan(prompt.indexOf("MinuteFlow"));
-    expect(prompt).toContain("MinuteFlow，SKU");
+    expect(prompt).toBe("以下是简体中文的会议记录。 会议中会提到MinuteFlow、SKU。 上一块确认了 Q3 复盘的时间。");
+  });
+
+  it("没有前文时术语句以句号收尾，不留下可以续写的清单", () => {
+    expect(buildTranscriptionPrompt({ language: "zh", glossary: ["声纹识别", "pyannote"] }))
+      .toBe("以下是简体中文的会议记录。 会议中会提到声纹识别、pyannote。");
+  });
+
+  it("只放最靠前的几个术语，其余交给热词归位", () => {
+    const glossary = Array.from({ length: 20 }, (_, index) => `术语${index}`);
+    const prompt = buildTranscriptionPrompt({ language: "zh", glossary });
+    expect(prompt).toContain(`术语${PROMPT_MAX_TERMS - 1}。`);
+    expect(prompt).not.toContain(`术语${PROMPT_MAX_TERMS}`);
+    expect(buildTranscriptionPrompt({ language: "zh", glossary, maxTerms: 2 })).toContain("会议中会提到术语0、术语1。");
+  });
+
+  it("预算紧张时先保前文，术语放不下就整个舍弃", () => {
+    const previousText = "上一块确认了发布时间。";
+    const prompt = buildTranscriptionPrompt({ language: "zh", maxChars: 30, previousText, glossary: ["MinuteFlow"] });
+    expect(prompt).toBe(`以下是简体中文的会议记录。 ${previousText}`);
   });
 
   it("严格遵守预算，且不会把某个术语截成半个词", () => {
@@ -152,8 +171,8 @@ describe('per-model initial prompt',()=>{
     expect(prompt.length).toBeLessThanOrEqual(50);
     expect(prompt).not.toContain('历史内容');expect(prompt).not.toContain('术语表');
   });
-  it('caps initial prompt at 80 characters and preserves legacy behavior when absent',()=>{
+  it('caps initial prompt at 80 characters and keeps terms ahead of previous text',()=>{
     expect(buildTranscriptionPrompt({language:'en',initialPrompt:'a'.repeat(100)})).toBe('a'.repeat(80));
-    expect(buildTranscriptionPrompt({language:'en',initialPrompt:'abc',previousText:'previous',glossary:['term']})).toBe('abc previous term');
+    expect(buildTranscriptionPrompt({language:'en',initialPrompt:'abc',previousText:'previous',glossary:['term']})).toBe('abc term. previous');
   });
 });

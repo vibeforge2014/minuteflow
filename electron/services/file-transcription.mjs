@@ -13,6 +13,7 @@ import { chunkPlanDefaults } from "./import-profiles.mjs";
 import { planSherpaChunkStart } from "./sherpa-overlap.mjs";
 import { withSegmentConfidence } from "./transcript-confidence.mjs";
 import { enhanceTranscriptionAudio } from "./transcription-audio.mjs";
+import { snapTranscriptionResult } from "./hotword-snap.mjs";
 
 export const PCM_SAMPLE_RATE = 16_000;
 
@@ -107,7 +108,7 @@ export async function transcribeWavFile({
     const previousText = transcript.filter((segment) => segment.endMs <= nominalStartMs)
       .slice(-3).map((segment) => segment.text).join("");
     const raw = await transcribe({ audio, index, language, glossary, previousText, leadingMs });
-    const result = withSegmentConfidence(simplifyTranscriptResult(raw));
+    const result = withSegmentConfidence(snapTranscriptionResult(simplifyTranscriptResult(raw), glossary));
     transcript.push(...normalizeImportChunkSegments(result, nominalStartMs - leadingMs, nominalStartMs, chunkEndMs, `c${index}:`, transcript));
     transcript.sort((left, right) => left.startMs - right.startMs);
   }

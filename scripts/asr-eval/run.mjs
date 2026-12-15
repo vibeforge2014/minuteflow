@@ -6,9 +6,9 @@
  * 阶段（--stages，默认全部）：
  *   base      原始音频，不给热词
  *   enhanced  加上音频增强（70 Hz 高通 + 响度归一）
- *   full      再加上用例术语表作为热词（= 用户配置好术语表后的实际效果）
+ *   full      再加上用例术语表（= 用户配置好术语表后的实际效果）：Whisper 系进提示词，
+ *             所有引擎在结果出口做热词归位（hotword-snap.mjs）
  *   corrected 在 full 的结果上跑 AI 校对（需 MF_EVAL_LLM_* 环境变量）
- * 不支持提示词的引擎（sherpa 系）没有 full 阶段，corrected 直接接在 enhanced 后。
  *
  * 用法：
  *   npm run eval:asr -- --engine paraformer
@@ -167,12 +167,12 @@ function llmCorrectionConfig() {
   };
 }
 
-function resolveStages(engine, requested, llm) {
+function resolveStages(requested, llm) {
   const stages = [
     { name: "base", enhance: false, glossary: false },
     { name: "enhanced", enhance: true, glossary: false },
-    ...(engine.supportsPrompt ? [{ name: "full", enhance: true, glossary: true }] : []),
-    ...(llm ? [{ name: "corrected", enhance: true, glossary: engine.supportsPrompt, correct: true }] : [])
+    { name: "full", enhance: true, glossary: true },
+    ...(llm ? [{ name: "corrected", enhance: true, glossary: true, correct: true }] : [])
   ];
   return stages.filter((stage) => requested.includes(stage.name));
 }
@@ -270,7 +270,7 @@ async function main() {
   const results = [];
   try {
     for (const engine of engines) {
-      for (const stage of resolveStages(engine, requestedStages, llm)) {
+      for (const stage of resolveStages(requestedStages, llm)) {
         log(`▶ ${engine.label} · ${stage.name}（${cases.length} 条）`);
         for (const testCase of cases) {
           const run = await transcribeCase(engine, testCase, stage, workDir);

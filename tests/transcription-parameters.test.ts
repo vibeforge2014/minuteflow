@@ -10,9 +10,9 @@ describe('actual transcription parameter dispatch',()=>{
     vi.stubGlobal('fetch',vi.fn(async(_url,init)=>{form=init.body;return new Response(JSON.stringify({text:'test'}),{headers:{'content-type':'application/json'}})}));
     const profile={transport:'openai-audio',model:'whisper-1',baseUrl:'https://example.com/v1',options:{temperature:0,initialPrompt:'项目会议'}};
     await transcribeRemote(profile,'',Buffer.alloc(10),'test.wav','en',['协议'],undefined,'上一段文字。');
-    expect(form!.get('temperature')).toBe('0');expect(form!.get('prompt')).toBe('项目会议 上一段文字。 协议');
+    expect(form!.get('temperature')).toBe('0');expect(form!.get('prompt')).toBe('项目会议 协议。 上一段文字。');
     await transcribeRemote({...profile,options:{...profile.options,usePreviousText:false}},'',Buffer.alloc(10),'test.wav','en',['协议'],undefined,'上一段文字。');
-    expect(form!.get('prompt')).toBe('项目会议 协议');
+    expect(form!.get('prompt')).toBe('项目会议 协议。');
   });
   it('passes official CLI flags with their values to an executable',async()=>{
     const dir=await mkdtemp(path.join(tmpdir(),'mf-cli-params-'));directories.push(dir);

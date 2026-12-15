@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { listMeetingAudioAssets, loadMeeting, saveMeeting } from "../database.mjs";
 import { transcribeWavFile } from "../services/file-transcription.mjs";
+import { extractMeetingHotwords } from "../services/hotwords.mjs";
 import { listDownloadedTranscriptionModels, managedFfmpegPath } from "../services/local-models.mjs";
 import { transcribeWithWhisperCpp } from "../services/providers.mjs";
 import { groupTranscriptSegments } from "../services/transcript-grouping.mjs";
@@ -156,6 +157,16 @@ async function refineMeeting(meetingId, tracks, signal, onProgress) {
   const snapshot = meeting.transcript.filter((segment) => segment.status === "final");
   const preferences = await loadPreferences().catch(() => ({}));
   const language = transcriptionLanguageForEngine(preferences?.transcriptionLanguage ?? "zh");
+  // 与现场、导入同一套会议热词：术语表、参会人、标题与笔记里的专名。
+  const glossary = extractMeetingHotwords({
+    title: meeting.title,
+    participants: meeting.participants,
+    goals: meeting.goals,
+    notes: meeting.notes,
+    notesMarkdown: meeting.notesMarkdown,
+    globalGlossary: preferences?.glossary ?? [],
+    selectedDomains: preferences?.hotwordDomains ?? []
+  });
   const profile = { transport: "whisper-cpp", options: { modelPath: model.path, ffmpegPath } };
   const workDir = await mkdtemp(path.join(tmpdir(), "minuteflow-refine-"));
   const refinedByTrack = {};
@@ -170,12 +181,13 @@ async function refineMeeting(meetingId, tracks, signal, onProgress) {
         transport: "whisper-cpp",
         route: "whisper",
         language,
+        glossary,
         ffmpegPath,
         runFfmpeg: (args) => runFfmpeg(ffmpegPath, args, signal),
         signal,
         onProgress: ({ done, total }) => onProgress((jobIndex + (total ? done / total : 0)) / jobs.length),
-        transcribe: ({ audio, language: chunkLanguage, previousText }) =>
-          transcribeWithWhisperCpp(profile, audio, "refine.wav", chunkLanguage, [], signal, previousText)
+        transcribe: ({ audio, language: chunkLanguage, glossary: chunkGlossary, previousText }) =>
+          transcribeWithWhisperCpp(profile, audio, "refine.wav", chunkLanguage, chunkGlossary, signal, previousText)
       });
       const live = snapshot.filter((segment) => segment.track === job.track);
       const refined = transcript.map((segment) => ({
