@@ -5,7 +5,7 @@
   "architectures": [
     "arm64"
   ],
-  "publishedAt": "2026-12-15T06:44:29Z",
+  "publishedAt": "2026-12-15T06:45:46Z",
   "minimumSystemVersion": "14.2",
   "notes": "【修复】使用本机 FunASR（Paraformer）或 SenseVoice 转写导入的录音时，每隔约 10 秒会重复一小段文字。现在切分处不再重复，切在停顿处时识别也更完整。",
   "changelog": [
