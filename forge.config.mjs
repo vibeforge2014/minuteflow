@@ -107,7 +107,7 @@ export default {
       // Native iOS sources and local release/QA outputs are not desktop app
       // resources. Excluding them also prevents an older installer from being
       // recursively embedded when a release is built from a reused checkout.
-      /^\/(?:ios|release|artifacts|\.build)(?:\/|$)/,
+      /^\/(?:ios|release|artifacts|\.build|eval)(?:\/|$)/,
       // 桌面工作台只加载 dist/client/desktop.html；官网入口及其专属 chunk
       // （MarketingSite / site/site.css）不再随安装包分发。
       ...siteOnlyAssets

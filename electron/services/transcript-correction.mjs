@@ -27,7 +27,7 @@ const CN_DIGITS = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五:
 const CN_UNITS = { 十: 10, 百: 100, 千: 1000, 万: 10000, 亿: 100000000 };
 
 /** 将常见中文数字转为阿拉伯数值字符串，减少「三天」与「3天」被误判为数值漂移。 */
-function normalizeChineseNumber(raw) {
+export function normalizeChineseNumber(raw) {
   const text = String(raw ?? "").trim();
   if (!text) return "";
   // 含单位后缀时拆分核心中文数字与后缀，保留后缀避免「三万」和「三天」混淆。

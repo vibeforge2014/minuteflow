@@ -15,6 +15,8 @@
  */
 import { createRequire } from "node:module";
 
+import { buildSherpaRecognizerConfig } from "./sherpa-recognizer-config.mjs";
+
 const require = createRequire(import.meta.url);
 
 let sherpaOnnx;
@@ -41,48 +43,12 @@ function recognizerKey(request) {
   return JSON.stringify([request.engine, request.paths, request.language ?? "", request.useItn !== false, request.numThreads ?? 2]);
 }
 
-/** 按引擎构造 sherpa 的 OfflineModelConfig。 */
-function buildModelConfig(request) {
-  const { paths } = request;
-  const base = {
-    tokens: paths.tokens,
-    numThreads: request.numThreads ?? 2,
-    debug: 0,
-    provider: "cpu"
-  };
-  if (request.engine === "sense-voice") {
-    return {
-      ...base,
-      senseVoice: {
-        model: paths.model,
-        // 语言为空 = 自动检测；由调用方按应用的「自动/中文/英文」偏好映射。
-        language: request.language ?? "",
-        useInverseTextNormalization: request.useItn === false ? 0 : 1
-      }
-    };
-  }
-  if (request.engine === "paraformer") {
-    return { ...base, paraformer: { model: paths.model } };
-  }
-  return {
-    ...base,
-    transducer: {
-      encoder: paths.encoder,
-      decoder: paths.decoder,
-      joiner: paths.joiner
-    }
-  };
-}
-
 async function getRecognizer(request) {
   const key = recognizerKey(request);
   const existing = recognizers.get(key);
   if (existing) return existing;
   const sherpa = getSherpaOnnx();
-  const config = {
-    featConfig: { sampleRate: 16_000, featureDim: 80 },
-    modelConfig: buildModelConfig(request)
-  };
+  const config = buildSherpaRecognizerConfig(request);
   // createAsync 让模型加载不阻塞 worker 事件循环；旧版本回退同步构造。
   const recognizer = typeof sherpa.OfflineRecognizer.createAsync === "function"
     ? await sherpa.OfflineRecognizer.createAsync(config)
@@ -104,7 +70,9 @@ async function decode(request) {
   const text = String(result.text ?? "").trim();
   return {
     text,
-    timestamps: Array.isArray(result.timestamps) ? result.timestamps : null
+    // 逐 token 起始时间（秒）与 token 本身：导入切块靠它们剔除前置重叠区里的重复文字。
+    timestamps: Array.isArray(result.timestamps) ? result.timestamps : null,
+    tokens: Array.isArray(result.tokens) ? result.tokens : null
   };
 }
 

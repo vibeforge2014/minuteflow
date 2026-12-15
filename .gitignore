@@ -38,3 +38,8 @@ resources/bin/
 .env.local
 .env.*.local
 
+
+# 转写评测：生成的音频、下载的模型、私有真实录音与报告都不入库
+eval/asr/.cache/
+eval/asr/private/
+eval/asr/reports/

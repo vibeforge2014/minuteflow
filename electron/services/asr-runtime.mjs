@@ -137,7 +137,7 @@ export async function resolveAsrModelPaths(engine, modelDirectory) {
 
 /**
  * 解码一段 16kHz 单声道 WAV。profile 需已通过 resolveLocalModelProfile 就绪检查。
- * @returns {Promise<{text: string, timestamps: number[]|null}>}
+ * @returns {Promise<{text: string, timestamps: number[]|null, tokens: string[]|null}>}
  */
 export async function decodeWithSherpaAsr(profile, wavPath, { language = "", useItn = true, numThreads = 2 } = {}) {
   const engine = profile?.transport;

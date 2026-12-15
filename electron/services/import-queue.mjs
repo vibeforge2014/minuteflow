@@ -48,7 +48,9 @@ import { transcribeWithAppleSpeech } from "./apple-speech.mjs";
 import { chunkPlanDefaults, importTranscriptionRoute, isLocalModelGatedRoute, resolveImportSummaryRetryProfile, resolveJobProfile } from "./import-profiles.mjs";
 import { managedFfmpegPath, resolveLocalModelProfile } from "./local-models.mjs";
 import { simplifyTranscriptResult } from "./chinese.mjs";
-import { groupTranscriptSegments, splitTimedTranscriptText } from "./transcript-grouping.mjs";
+import { groupTranscriptSegments } from "./transcript-grouping.mjs";
+import { normalizeImportChunkSegments } from "./import-chunk-segments.mjs";
+import { planSherpaChunkStart, trimSherpaLeadingOverlap } from "./sherpa-overlap.mjs";
 import { parseSilenceMidpoints, planTranscriptionChunkBoundaries } from "./chunk-planning.mjs";
 import { normalizeGlossary, transcriptionLanguageForEngine } from "./transcription-prompt.mjs";
 import { enhanceTranscriptionAudio } from "./transcription-audio.mjs";
@@ -78,13 +80,14 @@ function transcribeLocal(profile, audio, fileName, language, signal, glossary, p
  * （本路由不加 Apple 滤镜），直接把块文件交给常驻 worker，不写临时文件。
  * 无字级时间戳：返回整块文本，交给 normalizeImportChunkSegments 按块出段。
  */
-async function transcribeWithSherpaAsrFile(profile, wavPath, language) {
+async function transcribeWithSherpaAsrFile(profile, wavPath, language, leadingMs = 0, previousText = "") {
   if (!wavPath) throw new Error("转录块文件缺失，请重试。");
   const result = await decodeWithSherpaAsr(profile, wavPath, {
     language: profile.transport === "sense-voice" ? mapSenseVoiceLanguage(language) : "",
     numThreads: 2
   });
-  return { text: String(result?.text ?? ""), segments: [] };
+  // 块首重叠区的文字上一块已经转写过；按 token 时间剔除，避免每个切点重复约 2 秒内容。
+  return trimSherpaLeadingOverlap(result, leadingMs, { previousText });
 }
 
 /**
@@ -93,7 +96,7 @@ async function transcribeWithSherpaAsrFile(profile, wavPath, language) {
  * 且本机识别对同一音频存在偶发失败：静默重试一次再交给调用方分类（no_speech 跳过 /
  * 其他错误按原语义处理）。长块（30 秒）把 helper 超时放宽到 100 秒。
  */
-async function transcribeImportChunk(route, profile, audio, chunkIndex, language, signal, audioFilePath, glossary = [], previousText = "") {
+async function transcribeImportChunk(route, profile, audio, chunkIndex, language, signal, audioFilePath, glossary = [], previousText = "", leadingMs = 0) {
   const fileName = `chunk-${chunkIndex}.wav`;
   const attempts = route === "apple-speech" ? 2 : 1;
   let lastError;
@@ -117,7 +120,7 @@ async function transcribeImportChunk(route, profile, audio, chunkIndex, language
       }
       if (route === "sherpa") {
         // SenseVoice / Parakeet 无 prompt 通道，语言锁定仍通过 language 参数生效。
-        return await transcribeWithSherpaAsrFile(profile, audioFilePath, language);
+        return await transcribeWithSherpaAsrFile(profile, audioFilePath, language, leadingMs, previousText);
       }
       if (route === "qwen3-asr") {
         return await transcribeWithQwen3Asr(profile, audio, fileName, language, glossary, signal, previousText);
@@ -135,27 +138,39 @@ async function transcribeImportChunk(route, profile, audio, chunkIndex, language
 }
 
 async function prepareArchivedChunk({ route, bundledFfmpeg, chunkPath, controller, leadingMs = 0 }) {
-  const original = await readFile(chunkPath);
-  const silent = isSilentPcmWav(original, { leadingMs });
-  if (silent && isSilenceSkipEnabled()) return { silent, audio: null };
+  let original = await readFile(chunkPath);
+  let effectiveLeadingMs = leadingMs;
+  if (route === "sherpa") {
+    // 切点落在停顿里时不需要重叠，从切点开始识别（见 planSherpaChunkStart）。
+    const planned = planSherpaChunkStart(original, leadingMs);
+    if (planned.leadingMs !== leadingMs) {
+      original = planned.audio;
+      effectiveLeadingMs = planned.leadingMs;
+      await writeFile(chunkPath, original);
+    }
+  }
+  const silent = isSilentPcmWav(original, { leadingMs: effectiveLeadingMs });
+  if (silent && isSilenceSkipEnabled()) return { silent, audio: null, leadingMs: effectiveLeadingMs };
   const audio = await enhanceTranscriptionAudio(original, bundledFfmpeg, controller.signal);
   if (route === "sherpa" && !audio.equals(original)) await writeFile(chunkPath, audio);
-  return { silent, audio };
+  return { silent, audio, leadingMs: effectiveLeadingMs };
 }
 
 async function recognizeArchivedChunk(options, prepared) {
-  const { profile, route, chunkPath, chunkIndex, language, controller, glossary, previousText } = options;
-  const { silent, audio } = prepared ?? await prepareArchivedChunk(options);
+  const { profile, route, chunkPath, chunkIndex, language, controller, glossary, previousText, leadingMs = 0 } = options;
+  const { silent, audio, leadingMs: preparedLeadingMs } = prepared ?? await prepareArchivedChunk(options);
   if (!audio) return { silent, result: { text: "", segments: [] } };
   let raw;
   try {
-    raw = await transcribeImportChunk(route, profile, audio, chunkIndex, language, controller.signal, chunkPath, glossary, previousText);
+    raw = await transcribeImportChunk(route, profile, audio, chunkIndex, language, controller.signal, chunkPath, glossary, previousText, preparedLeadingMs ?? leadingMs);
   } catch (error) {
     if (error?.appleSpeechCode !== "no_speech") throw error;
     raw = { text: "", segments: [] };
   }
   return { silent, result: withSegmentConfidence(simplifyTranscriptResult(raw)) };
 }
+
+export { normalizeImportChunkSegments };
 
 // 运行中的任务取消器与子进程句柄：cancelImport 借此中止在途转录/转码。
 const activeControllers = new Map();
@@ -948,7 +963,8 @@ async function processJob(initial) {
         }
         const { result, silent } = await recognizeArchivedChunk({
           profile: sttProfile, route: transcriptionRoute, bundledFfmpeg, chunkPath,
-          chunkIndex, language: configuredLanguage, controller, glossary, previousText
+          chunkIndex, language: configuredLanguage, controller, glossary, previousText,
+          leadingMs: nominalStartMs - extractionStartMs
         }, prepared);
         if (isJobCancelled(job.id, controller)) return;
         // 用户可能在转录期间编辑标题/笔记/已出现的文本；每块落盘前重读最新会议，
@@ -1288,59 +1304,6 @@ async function processRecordingBackfill(job, profile, controller, directory) {
     status: "complete", stage: "complete", progress: 1,
     currentChunkStartMs: undefined, currentChunkEndMs: undefined
   });
-}
-
-/**
- * 把单个转录块的相对时间换算到整段录音，并过滤 1 秒重叠区内已经落盘的内容。
- * 作为纯函数导出，便于覆盖时间偏移、排序与重试去重测试。
- */
-export function normalizeImportChunkSegments(result, extractionStartMs, nominalStartMs, chunkEndMs, idPrefix, existing = []) {
-  const sourceSegments = result.segments?.length
-    ? result.segments
-    : result.text?.trim()
-      ? [{ startMs: 0, endMs: Math.max(1, chunkEndMs - extractionStartMs), text: result.text.trim(), confidence: result.confidence }]
-      : [];
-  const source = sourceSegments.flatMap((segment) => {
-    const startMs = Math.max(0, Number(segment.startMs) || 0);
-    const endMs = Math.max(startMs + 1, Number(segment.endMs) || Math.max(1, chunkEndMs - extractionStartMs));
-    return splitTimedTranscriptText(segment.text, startMs, endMs).map((fragment) => ({
-      ...segment,
-      ...fragment
-    }));
-  });
-  const overlappingSegments = existing.filter((segment) => segment.endMs > extractionStartMs && segment.startMs < chunkEndMs);
-  return source.flatMap((segment, index) => {
-    const text = String(segment.text || "").trim();
-    if (!text) return [];
-    const rawStartMs = extractionStartMs + Math.max(0, Number(segment.startMs) || 0);
-    const rawEndMs = extractionStartMs + Math.max(Number(segment.endMs) || 0, Number(segment.startMs) || 0);
-    if (rawEndMs <= nominalStartMs || rawStartMs >= chunkEndMs) return [];
-    const normalized = normalizeTranscriptText(text);
-    // 同一句可能在录音里反复说。只在时间确实相交时匹配预滚重复。
-    if (overlappingSegments.some((prior) => {
-      const overlap = Math.min(rawEndMs, prior.endMs) - Math.max(rawStartMs, prior.startMs);
-      if (overlap <= 0) return false;
-      const priorText = normalizeTranscriptText(prior.text);
-      return normalized === priorText || (normalized.length >= 6 && overlap >= (rawEndMs - rawStartMs) * 0.8 && priorText.includes(normalized));
-    })) return [];
-    const startMs = Math.max(nominalStartMs, rawStartMs);
-    const endMs = Math.max(startMs + 1, Math.min(chunkEndMs, rawEndMs || chunkEndMs));
-    return [{
-      id: `${idPrefix}${index}`,
-      startMs,
-      endMs,
-      speakerId: "speaker-1",
-      speakerName: "发言人1",
-      text,
-      status: "final",
-      track: "mixed",
-      ...(segment.confidence === undefined ? {} : { confidence: segment.confidence })
-    }];
-  });
-}
-
-function normalizeTranscriptText(value) {
-  return String(value || "").toLocaleLowerCase().replace(/[\s，。！？、,.!?;；:：'"“”‘’]/g, "");
 }
 
 /** 单个 FFmpeg 子进程最长允许运行 10 分钟；超时后 SIGTERM，3 秒不退再 SIGKILL。 */
