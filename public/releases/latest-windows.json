@@ -1,14 +1,33 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.64",
+  "version": "0.1.65",
   "platform": "win32",
   "architectures": [
     "x64"
   ],
-  "publishedAt": "2026-12-15T11:24:22Z",
+  "publishedAt": "2026-12-15T12:53:26Z",
   "minimumSystemVersion": "10.0.19045",
-  "notes": "【优化】术语表现在对所有转写引擎生效。FunASR（Paraformer）、SenseVoice 等本机引擎此前用不上术语表；现在识别结果里读音或拼写与术语一致的写法（同音的人名、被拆开的英文缩写等）会自动改成术语表里的标准写法，现场录音、导入和单段重新识别都适用。\n【优化】会后精修会参考术语表、参会人姓名和会议标题里的专有名词。\n【修复】使用本机 Whisper 并配置了术语表时，转写偶尔会照抄术语并漏掉整句。现在不再漏句，专有名词也认得更准。",
+  "notes": "【新增】词汇记忆：你在转写里改对的专有名词会被记住。同一个词改对两次、用「全部替换」改过、或给发言人改了名字，同一主题之后的会议就会自动按这个写法识别，不用再手填术语表。\n【新增】设置 → 术语表里可以查看每个主题记住的词、逐个忘掉，或关闭词汇记忆。记住的词只保存在这台电脑上。\n【优化】术语表里写成「标准 = 误听」的条目，识别结果中出现误听写法时会直接改成标准写法。",
   "changelog": [
+    {
+      "version": "0.1.65",
+      "date": "2026-12-15",
+      "sections": [
+        {
+          "title": "新增",
+          "items": [
+            "词汇记忆：你在转写里改对的专有名词会被记住。同一个词改对两次、用「全部替换」改过、或给发言人改了名字，同一主题之后的会议就会自动按这个写法识别，不用再手填术语表。",
+            "设置 → 术语表里可以查看每个主题记住的词、逐个忘掉，或关闭词汇记忆。记住的词只保存在这台电脑上。"
+          ]
+        },
+        {
+          "title": "优化",
+          "items": [
+            "术语表里写成「标准 = 误听」的条目，识别结果中出现误听写法时会直接改成标准写法。"
+          ]
+        }
+      ]
+    },
     {
       "version": "0.1.64",
       "date": "2026-12-15",
@@ -191,23 +210,10 @@
           ]
         }
       ]
-    },
-    {
-      "version": "0.1.53",
-      "date": "2026-12-04",
-      "sections": [
-        {
-          "title": "优化",
-          "items": [
-            "重做「导入录音」抽屉，支持直接选文件或拖放，选中文件后可修改会议标题和处理选项，确认按钮固定在抽屉底部。",
-            "移除导入入口的任务数字角标。抽屉聚焦当前文件与后台任务，已完成、暂停或失败的录音可从对应会议查看和处理。"
-          ]
-        }
-      ]
     }
   ],
   "downloadUrl": "../downloads/windows/latest/",
-  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.64",
-  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.64/MinuteFlow-Setup-0.1.64-Windows-x64.exe",
-  "sha256": "4d31720890c32c02169ff528e13f1a37fb172078a4b96d8e43cf6e1c2a765680"
+  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.65",
+  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.65/MinuteFlow-Setup-0.1.65-Windows-x64.exe",
+  "sha256": "1a05030933af613204462b4a29186ed0375bd926fc27704b49674bab7643bc66"
 }
