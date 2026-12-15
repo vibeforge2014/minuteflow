@@ -1,0 +1,116 @@
+/**
+ * 整段音频文件 → 带时间轴的原子转写段落（无 Electron 依赖）。
+ *
+ * 会后精修与转写评测（scripts/asr-eval）共用这一份流水线：静音吸附切块、前置重叠、
+ * 静音块跳过、音频增强、上一块文字作上下文、重叠去重。评测测到的数字就是精修的真实效果。
+ * 导入队列有断点续跑与逐块落库的要求，仍走 import-queue.mjs 自己的循环，切块规则与此一致。
+ */
+import { parsePcmWav, isSilentPcmWav } from "./audio-quality.mjs";
+import { simplifyTranscriptResult } from "./chinese.mjs";
+import { parseSilenceMidpoints, planTranscriptionChunkBoundaries } from "./chunk-planning.mjs";
+import { normalizeImportChunkSegments } from "./import-chunk-segments.mjs";
+import { chunkPlanDefaults } from "./import-profiles.mjs";
+import { planSherpaChunkStart } from "./sherpa-overlap.mjs";
+import { withSegmentConfidence } from "./transcript-confidence.mjs";
+import { enhanceTranscriptionAudio } from "./transcription-audio.mjs";
+
+export const PCM_SAMPLE_RATE = 16_000;
+
+/** 16-bit 单声道 PCM WAV → Int16Array；格式不符返回 null。 */
+export function decodePcmWav(buffer) {
+  const wav = parsePcmWav(buffer);
+  if (!wav || wav.channels !== 1 || wav.sampleRate !== PCM_SAMPLE_RATE) return null;
+  const samples = new Int16Array(Math.floor(wav.length / 2));
+  for (let index = 0; index < samples.length; index += 1) samples[index] = buffer.readInt16LE(wav.start + index * 2);
+  return samples;
+}
+
+/** Int16Array → 标准 44 字节头的 16 kHz 单声道 WAV。 */
+export function encodePcmWav(samples) {
+  const buffer = Buffer.alloc(44 + samples.length * 2);
+  buffer.write("RIFF", 0, "ascii");
+  buffer.writeUInt32LE(36 + samples.length * 2, 4);
+  buffer.write("WAVE", 8, "ascii");
+  buffer.write("fmt ", 12, "ascii");
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(PCM_SAMPLE_RATE, 24);
+  buffer.writeUInt32LE(PCM_SAMPLE_RATE * 2, 28);
+  buffer.writeUInt16LE(2, 32);
+  buffer.writeUInt16LE(16, 34);
+  buffer.write("data", 36, "ascii");
+  buffer.writeUInt32LE(samples.length * 2, 40);
+  for (let index = 0; index < samples.length; index += 1) buffer.writeInt16LE(samples[index], 44 + index * 2);
+  return buffer;
+}
+
+/** 与导入队列 detectSilenceMidpoints 同一组 silencedetect 参数。 */
+export const SILENCE_DETECT_ARGS = (wavPath) => ["-i", wavPath, "-af", "silencedetect=noise=-35dB:d=0.3", "-vn", "-f", "null", "-"];
+
+/**
+ * 转写一个 16 kHz 单声道 WAV。
+ * @param {object} options
+ * @param {Buffer} options.wav 整段音频
+ * @param {string} options.wavPath 同一音频在磁盘上的路径（静音检测用）
+ * @param {string} options.transport 引擎 transport（决定切块计划）
+ * @param {"sherpa"|"whisper"|"remote"} options.route sherpa 路由按停顿决定是否保留重叠
+ * @param {(chunk: {audio: Buffer, index: number, language: string, glossary: string[], previousText: string, leadingMs: number}) => Promise<object>} options.transcribe
+ * @param {(args: string[]) => Promise<string>} options.runFfmpeg 运行 FFmpeg 并返回 stderr
+ * @param {string} options.ffmpegPath 音频增强用的 FFmpeg
+ * @param {string} [options.language]
+ * @param {string[]} [options.glossary]
+ * @param {number[]} [options.boundaries] 覆盖切块边界（评测试验用）
+ * @param {object} [options.plan] 覆盖切块计划（评测试验用）
+ * @param {(progress: {done: number, total: number}) => void} [options.onProgress]
+ * @param {AbortSignal} [options.signal]
+ * @returns {Promise<{transcript: object[], durationMs: number, chunks: number}>}
+ */
+export async function transcribeWavFile({
+  wav,
+  wavPath,
+  transport,
+  route,
+  transcribe,
+  runFfmpeg,
+  ffmpegPath,
+  language = "zh",
+  glossary = [],
+  boundaries: boundaryOverride,
+  plan: planOverride,
+  onProgress = () => {},
+  signal
+}) {
+  const samples = decodePcmWav(wav);
+  if (!samples) throw new Error("音频不是 16 kHz 单声道 16-bit WAV。");
+  const durationMs = Math.round((samples.length / PCM_SAMPLE_RATE) * 1000);
+  const plan = planOverride ?? chunkPlanDefaults(transport);
+  const boundaries = boundaryOverride ?? planTranscriptionChunkBoundaries(
+    durationMs,
+    parseSilenceMidpoints(await runFfmpeg(SILENCE_DETECT_ARGS(wavPath)), durationMs),
+    plan.planning
+  );
+  const transcript = [];
+  for (let index = 0; index < boundaries.length; index += 1) {
+    if (signal?.aborted) throw signal.reason ?? new Error("已取消。");
+    onProgress({ done: index, total: boundaries.length });
+    const nominalStartMs = boundaries[index];
+    const chunkEndMs = boundaries[index + 1] ?? durationMs;
+    const extractionStartMs = Math.max(0, nominalStartMs - (index ? plan.overlapMs : 0));
+    const from = Math.round((extractionStartMs / 1000) * PCM_SAMPLE_RATE);
+    const to = Math.round((chunkEndMs / 1000) * PCM_SAMPLE_RATE);
+    let original = encodePcmWav(samples.subarray(from, to));
+    let leadingMs = nominalStartMs - extractionStartMs;
+    if (route === "sherpa") ({ audio: original, leadingMs } = planSherpaChunkStart(original, leadingMs));
+    if (isSilentPcmWav(original, { leadingMs })) continue;
+    const audio = await enhanceTranscriptionAudio(original, ffmpegPath, signal);
+    const previousText = transcript.filter((segment) => segment.endMs <= nominalStartMs)
+      .slice(-3).map((segment) => segment.text).join("");
+    const raw = await transcribe({ audio, index, language, glossary, previousText, leadingMs });
+    const result = withSegmentConfidence(simplifyTranscriptResult(raw));
+    transcript.push(...normalizeImportChunkSegments(result, nominalStartMs - leadingMs, nominalStartMs, chunkEndMs, `c${index}:`, transcript));
+    transcript.sort((left, right) => left.startMs - right.startMs);
+  }
+  onProgress({ done: boundaries.length, total: boundaries.length });
+  return { transcript, durationMs, chunks: boundaries.length };
+}

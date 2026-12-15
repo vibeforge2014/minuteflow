@@ -32,6 +32,7 @@ export const defaultPreferences = {
   hotwordDomains: [],
   audioEnhancement: true,
   silenceSkip: true,
+  postMeetingRefine: true,
   retentionDays: null,
   onboardingCompleted: false,
   // 出厂 Apple Speech 预置只做一次：写完即为 true，渲染层旧状态不得回写重置。
@@ -117,6 +118,8 @@ export async function persistPreferences(preferences) {
     // 两个音频开关用「显式 false 才关」：旧配置文件没有字段时默认开启。
     audioEnhancement: preferences.audioEnhancement !== false,
     silenceSkip: preferences.silenceSkip !== false,
+    // 会后精修只在装了 Whisper turbo 时运行；开关缺省开启。
+    postMeetingRefine: preferences.postMeetingRefine !== false,
     retentionDays: preferences.retentionDays === null
       ? null
       : Math.max(0, Number(preferences.retentionDays) || 0),

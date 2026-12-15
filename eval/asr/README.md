@@ -8,6 +8,8 @@
 ```bash
 npm run eval:asr:smoke                                   # 生成合成冒烟集音频（macOS 系统语音）
 npm run eval:asr:model -- paraformer-zh-2023-09-14-int8  # 下载评测用模型（与应用内同一份，sha256 校验）
+npm run eval:asr:model -- ggml-large-v3-turbo-q5_0       # 会后精修用的 Whisper turbo（574 MB）
+npm run eval:asr -- --engine whisper=eval/asr/.cache/models/whisper/ggml-large-v3-turbo-q5_0.bin
 npm run eval:asr -- --engine paraformer                  # 跑评测
 ```
 

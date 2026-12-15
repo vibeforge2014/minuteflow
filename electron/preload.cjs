@@ -40,6 +40,12 @@ contextBridge.exposeInMainWorld("meetingAPI", {
     abort: (payload) => invoke("recordings:abort", payload),
     open: (meetingId) => invoke("recordings:open", meetingId),
     assets: (meetingId) => invoke("recordings:assets", meetingId),
+    refineStatus: (meetingId) => invoke("recordings:refine-status", meetingId),
+    onRefineState: (callback) => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on("recordings:refine-state", listener);
+      return () => ipcRenderer.removeListener("recordings:refine-state", listener);
+    },
     onWriteError: (callback) => {
       const listener = (_event, payload) => callback(payload);
       ipcRenderer.on("recordings:write-error", listener);

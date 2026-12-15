@@ -12136,3 +12136,11 @@ select {
     transition: none !important;
   }
 }
+
+/* 会后精修：未装模型时的下载行，与上下的开关行同一套排版。 */
+.settings-card > label + .settings-refine-action { border-top: 1px solid var(--line-soft); }
+.settings-refine-action > span { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.settings-refine-action > span strong { color: var(--ink); font-size: 13px; font-weight: 600; }
+.settings-refine-action > span small { color: var(--settings-muted, var(--ink-muted)); font-size: 12px; line-height: 1.5; }
+.settings-refine-action > span small.is-error { color: var(--red, #d93025); }
+.settings-refine-action > .button { min-width: 132px; font-variant-numeric: tabular-nums; }

@@ -13,6 +13,7 @@ import { api } from "../lib/api";
 import { MeetingRecorder } from "../services/recording";
 import type { LiveTranscriptionFailure } from "../services/recording";
 import { useMeetingStore } from "../store/meetingStore";
+import { useRefineStore } from "../store/refineStore";
 import type { ImportJob, Meeting } from "../types";
 import { mergeSummaryRevision } from "../lib/summary";
 import { formatDuration } from "../lib/format";
@@ -377,6 +378,43 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
     generateSummaryRef.current = generateSummary;
   }, [generateSummary]);
 
+  /** 录音结束后进入会后精修的会议：精修收尾（完成、跳过或失败）后再整理最终纪要。 */
+  const summaryAfterRefineRef = useRef(new Set<string>());
+  const hasLlmProfileRef = useRef(Boolean(llmProfile));
+  hasLlmProfileRef.current = Boolean(llmProfile);
+  useEffect(() => api.recordings.onRefineState((payload) => {
+    useRefineStore.getState().apply(payload);
+    const finished = !["queued", "running"].includes(payload.status);
+    if (!finished) return;
+    const waiting = summaryAfterRefineRef.current.delete(payload.meetingId);
+    void (async () => {
+      if (payload.status === "done" && payload.snapshot && payload.refinedByTrack) {
+        await useMeetingStore.getState().applyRefinedTranscript(
+          payload.meetingId,
+          payload.snapshot,
+          payload.refinedByTrack as Record<string, Meeting["transcript"]>
+        );
+      }
+      // cancelled 意味着继续录音或会议已删除：都不该在此刻出终稿。
+      if (!waiting || payload.status === "cancelled" || !hasLlmProfileRef.current) return;
+      const latest = useMeetingStore.getState().meetings.find((item) => item.id === payload.meetingId);
+      if (latest?.transcript.some((segment) => segment.status === "final" && segment.text.trim())) {
+        void generateSummaryRef.current(true, false, payload.meetingId);
+      }
+    })();
+  }), []);
+
+  // 窗口重载后恢复当前会议的精修进度显示。
+  useEffect(() => {
+    const id = meeting?.id;
+    if (!id) return;
+    let cancelled = false;
+    void api.recordings.refineStatus(id).then((state) => {
+      if (!cancelled && state) useRefineStore.getState().apply({ meetingId: id, ...state });
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [meeting?.id]);
+
   /** 取消进行中的总结请求（主进程中止 AbortController），供“取消生成”按钮调用。 */
   const cancelSummary = useCallback(async () => {
     const current = meetingRef.current;
@@ -572,13 +610,20 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
     }
     const recorder = recorderRef.current;
     let finalized = false;
+    let refineQueued = false;
     setPhase("stopping");
     if (timerRef.current) window.clearInterval(timerRef.current);
     timerRef.current = null;
     if (summaryTimerRef.current) window.clearInterval(summaryTimerRef.current);
     summaryTimerRef.current = null;
     try {
-      if (recorder) await recorder.stop(elapsed, () => flushMeeting(target.id));
+      const stopped = recorder ? await recorder.stop(elapsed, () => flushMeeting(target.id)) : undefined;
+      refineQueued = stopped?.refine === "queued";
+      // 精修排队：进度状态先就位，转写区在停止的同一刻就从「实时接收」形变为「精修」。
+      if (refineQueued) {
+        summaryAfterRefineRef.current.add(target.id);
+        useRefineStore.getState().apply({ meetingId: target.id, status: "queued", progress: 0 });
+      }
       // 收尾前清掉仍在途的临时（provisional）转写段，避免“转写中…”残留到会后文档。
       dropProvisionalTranscript(target.id);
       await updateMeeting(target.id, (current) => ({
@@ -605,7 +650,8 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
       publishLevels({ microphone: 0, system: 0 });
     }
     const latest = useMeetingStore.getState().meetings.find((item) => item.id === target.id);
-    if (finalized && llmProfile && latest?.transcript.some((segment) => segment.status === "final" && segment.text.trim())) {
+    // 会后精修排队时，终稿等精修完成后在更准确的逐字稿上生成（见 onRefineState）。
+    if (finalized && !refineQueued && llmProfile && latest?.transcript.some((segment) => segment.status === "final" && segment.text.trim())) {
       void generateSummary(true, false, target.id);
     }
   }, [dropProvisionalTranscript, elapsed, flushMeeting, generateSummary, llmProfile, meeting, phase, publishLevels, resolveRecordingMeeting, updateMeeting]);

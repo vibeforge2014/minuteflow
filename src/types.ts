@@ -42,6 +42,17 @@ export interface TranscriptSegment {
   track: AudioTrackKind;
   /** 转写引擎返回的置信度（可选）。 */
   confidence?: number;
+  /** 用户手动改过文字：会后精修不会覆盖这一段。 */
+  edited?: boolean;
+}
+
+/** 会后精修状态推送。done 时附带精修开始时的快照与各音轨精修段落（主进程已保存过一次）。 */
+export interface RefineStatePayload {
+  meetingId: string;
+  status: "queued" | "running" | "done" | "skipped" | "failed" | "cancelled";
+  progress: number;
+  snapshot?: TranscriptSegment[];
+  refinedByTrack?: Partial<Record<Exclude<AudioTrackKind, "mixed">, TranscriptSegment[]>>;
 }
 
 /** 一个音频传输块内的原子识别片段；传输块本身不再等同于可见段落。 */
@@ -458,6 +469,8 @@ export interface MeetingPreferences {
   audioEnhancement?: boolean;
   /** 跳过纯静音音频块，避免模型在静音段产生幻觉文字；缺省开启。 */
   silenceSkip?: boolean;
+  /** 录音结束后用本机 Whisper turbo 重新转写整条录音；缺省开启，未装模型时不运行。 */
+  postMeetingRefine?: boolean;
   /** 会议保留天数；null 表示永久保留。 */
   retentionDays: number | null;
   /** 新手引导是否已完成。 */
@@ -872,12 +885,18 @@ export interface MeetingAPI {
           offsetMs: number;
         })[];
       };
-    }): Promise<Record<string, string>>;
+      /** 时间轴连续、可由会后精修整条替换的音轨及其相对录音起点的偏移。 */
+      refineTracks?: { track: Exclude<AudioTrackKind, "mixed">; offsetMs: number }[];
+    }): Promise<Record<string, string> & { refine?: "queued" }>;
     abort(payload: { meetingId: string; sessionId: string }): Promise<{ ok: true }>;
     open(meetingId: string): Promise<{ path: string }>;
     assets(meetingId: string): Promise<PlaybackAsset[]>;
     /** 主进程推送的录音写盘失败告警（首次失败即时送达，不等停止收尾）。 */
     onWriteError(callback: (payload: { track: AudioTrackKind; message: string }) => void): () => void;
+    /** 会后精修进度；排队或进行中返回状态，否则 null。 */
+    refineStatus(meetingId: string): Promise<{ status: "queued" | "running"; progress: number } | null>;
+    /** 主进程推送的会后精修状态；完成时附带精修结果，渲染层据此与最新编辑合并。 */
+    onRefineState(callback: (payload: RefineStatePayload) => void): () => void;
   }
   /** 转写：把一个音频传输块交给所选 stt 档案处理，返回其中的原子识别片段。 */
   transcription: {

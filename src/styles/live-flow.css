@@ -223,3 +223,39 @@
   from { background-position: 120% 0; }
   to { background-position: -20% 0; }
 }
+
+/* —— 4. 会后精修：逐字稿原地保留，扫过一道柔光；完成后新文字由模糊到清晰浮现 —— */
+.transcript-header__status.is-refining {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-variant-numeric: tabular-nums;
+  transition: background-color 320ms var(--ease-out-ui), color 320ms var(--ease-out-ui);
+}
+.transcript-list.is-refining .transcript-item {
+  position: relative;
+  transition: opacity 320ms var(--ease-out-ui);
+  opacity: .78;
+}
+.transcript-list.is-refining .transcript-item::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 10px;
+  pointer-events: none;
+  background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--accent) 10%, transparent) 50%, transparent 70%) no-repeat;
+  background-size: 220% 100%;
+  background-position: 120% 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .transcript-header__status.is-refining i { animation: transcript-live-pulse 1.8s var(--ease-out-ui) infinite; }
+  .transcript-list.is-refining .transcript-item::after {
+    animation: minutes-refining-sheen 2.2s ease-in-out infinite;
+  }
+  .transcript-list.is-refined .transcript-item {
+    animation: transcript-refined-settle 680ms cubic-bezier(.2, .8, .2, 1) both;
+  }
+}
+@keyframes transcript-refined-settle {
+  from { opacity: .55; filter: blur(3px); }
+  to { opacity: 1; filter: blur(0); }
+}

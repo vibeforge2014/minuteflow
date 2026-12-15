@@ -16,6 +16,7 @@
  *   npm run eval:asr -- --engine paraformer --baseline eval/asr/baseline.json --fail-on-regression 0.5
  *   npm run eval:asr -- --engine paraformer --save-baseline eval/asr/baseline.json
  *   npm run eval:asr -- --engine paraformer --overlap-ms 0        # 试验不同的切块重叠
+ *   npm run eval:asr -- --engine paraformer --chunking live       # 模拟现场录音的 8 秒硬切
  *
  * 评测集：
  *   smoke    合成冒烟集（npm run eval:asr:smoke 生成音频）
@@ -32,22 +33,18 @@ import {
   scoreTranscript,
   topConfusions
 } from "../../electron/services/asr-eval.mjs";
-import { isSilentPcmWav, setAudioQualityPreferences } from "../../electron/services/audio-quality.mjs";
-import { parseSilenceMidpoints, planTranscriptionChunkBoundaries } from "../../electron/services/chunk-planning.mjs";
-import { simplifyTranscriptResult } from "../../electron/services/chinese.mjs";
+import { setAudioQualityPreferences } from "../../electron/services/audio-quality.mjs";
+import { transcribeWavFile } from "../../electron/services/file-transcription.mjs";
 import { extractMeetingHotwords } from "../../electron/services/hotwords.mjs";
-import { normalizeImportChunkSegments } from "../../electron/services/import-chunk-segments.mjs";
+import { ffmpegPath, runFfmpeg, SAMPLE_RATE, toPcmWav } from "./audio.mjs";
 import { chunkPlanDefaults } from "../../electron/services/import-profiles.mjs";
-import { withSegmentConfidence } from "../../electron/services/transcript-confidence.mjs";
 import { correctTranscriptWithLLM } from "../../electron/services/transcript-correction.mjs";
-import { enhanceTranscriptionAudio } from "../../electron/services/transcription-audio.mjs";
 import { transcriptionLanguageForEngine } from "../../electron/services/transcription-prompt.mjs";
-import { encodeWav, ffmpegPath, readPcm, runFfmpeg, SAMPLE_RATE, toPcmWav } from "./audio.mjs";
-import { planSherpaChunkStart } from "../../electron/services/sherpa-overlap.mjs";
 import { createEngine } from "./engines.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const ALL_STAGES = ["base", "enhanced", "full", "corrected"];
+const LIVE_CHUNK_MS = 8_000;
 
 const { values: args } = parseArgs({
   options: {
@@ -61,6 +58,8 @@ const { values: args } = parseArgs({
     "save-baseline": { type: "string" },
     "fail-on-regression": { type: "string" },
     "overlap-ms": { type: "string" },
+    chunking: { type: "string", default: "import" },
+    "chunk-ms": { type: "string" },
     quiet: { type: "boolean", default: false }
   }
 });
@@ -111,58 +110,48 @@ async function loadPrivateCases() {
   return cases;
 }
 
-async function detectSilenceMidpoints(wavPath, durationMs) {
-  // 与 import-queue 的 detectSilenceMidpoints 同一组参数。
-  const stderr = await runFfmpeg(["-i", wavPath, "-af", "silencedetect=noise=-35dB:d=0.3", "-vn", "-f", "null", "-"]);
-  return parseSilenceMidpoints(stderr, durationMs);
-}
-
-/** 按导入流水线转写一条用例，返回整场文本与耗时。 */
+/** 按会后精修 / 导入的同一条流水线转写一条用例（electron/services/file-transcription.mjs）。 */
 async function transcribeCase(engine, testCase, stage, workDir) {
   const wavPath = path.join(workDir, `${testCase.set}-${testCase.variant}-${testCase.id}.wav`);
   await toPcmWav(testCase.audioPath, wavPath);
-  const samples = await readPcm(wavPath);
-  const durationMs = Math.round((samples.length / SAMPLE_RATE) * 1000);
+  const wav = await readFile(wavPath);
+  const durationMs = Math.round(((wav.length - 44) / 2 / SAMPLE_RATE) * 1000);
   const defaults = chunkPlanDefaults(engine.transport);
-  // --overlap-ms 只用于试验切块参数；默认与应用内导入完全一致。
-  const plan = args["overlap-ms"] === undefined ? defaults : { ...defaults, overlapMs: Number(args["overlap-ms"]) };
-  const boundaries = planTranscriptionChunkBoundaries(durationMs, await detectSilenceMidpoints(wavPath, durationMs), plan.planning);
+  // --overlap-ms / --chunk-ms / --chunking 只用于试验切块参数；默认与应用内完全一致。
+  let plan = args["overlap-ms"] === undefined ? defaults : { ...defaults, overlapMs: Number(args["overlap-ms"]) };
+  let boundaries;
+  if (args.chunking === "live") {
+    // 模拟现场录音：每条音轨固定 8 秒硬切，没有重叠，也不吸附停顿（src/services/recording.ts）。
+    plan = { ...plan, overlapMs: 0 };
+    boundaries = Array.from({ length: Math.max(1, Math.ceil(durationMs / LIVE_CHUNK_MS)) }, (_, index) => index * LIVE_CHUNK_MS);
+  } else if (args["chunk-ms"]) {
+    // 试验用：--chunk-ms 目标,最短,最长（毫秒），吸附窗口取目标的四分之一。
+    const [targetMs, minMs, maxMs] = args["chunk-ms"].split(",").map(Number);
+    plan = { ...plan, planning: { targetMs, minMs, maxMs, windowMs: Math.round(targetMs / 4) } };
+  }
   const glossary = stage.glossary
     ? extractMeetingHotwords({ title: testCase.title, globalGlossary: testCase.terms })
     : [];
-  const language = transcriptionLanguageForEngine(testCase.language);
   setAudioQualityPreferences({ audioEnhancement: stage.enhance, silenceSkip: true });
-
-  const transcript = [];
   const startedAt = performance.now();
-  for (let index = 0; index < boundaries.length; index += 1) {
-    const nominalStartMs = boundaries[index];
-    const chunkEndMs = boundaries[index + 1] ?? durationMs;
-    const extractionStartMs = Math.max(0, nominalStartMs - (index ? plan.overlapMs : 0));
-    const from = Math.round((extractionStartMs / 1000) * SAMPLE_RATE);
-    const to = Math.round((chunkEndMs / 1000) * SAMPLE_RATE);
-    let original = encodeWav(samples.subarray(from, to));
-    let leadingMs = nominalStartMs - extractionStartMs;
-    if (engine.route === "sherpa") ({ audio: original, leadingMs } = planSherpaChunkStart(original, leadingMs));
-    if (isSilentPcmWav(original, { leadingMs })) continue;
-    const audio = await enhanceTranscriptionAudio(original, ffmpegPath());
-    const chunkPath = path.join(workDir, `chunk-${index}.wav`);
-    if (engine.needsFile) await writeFile(chunkPath, audio);
-    const previousText = transcript.filter((segment) => segment.endMs <= nominalStartMs)
-      .slice(-3).map((segment) => segment.text).join("");
-    const raw = await engine.transcribe({
-      audio, wavPath: chunkPath, language, glossary, previousText, leadingMs
-    });
-    const result = withSegmentConfidence(simplifyTranscriptResult(raw));
-    transcript.push(...normalizeImportChunkSegments(result, nominalStartMs - leadingMs, nominalStartMs, chunkEndMs, `c${index}:`, transcript));
-    transcript.sort((left, right) => left.startMs - right.startMs);
-  }
-  return {
-    transcript,
-    durationMs,
-    chunks: boundaries.length,
-    elapsedMs: performance.now() - startedAt
-  };
+  const run = await transcribeWavFile({
+    wav,
+    wavPath,
+    transport: engine.transport,
+    route: engine.route,
+    language: transcriptionLanguageForEngine(testCase.language),
+    glossary,
+    plan,
+    boundaries,
+    runFfmpeg,
+    ffmpegPath: ffmpegPath(),
+    transcribe: async (chunk) => {
+      const chunkPath = path.join(workDir, `chunk-${chunk.index}.wav`);
+      if (engine.needsFile) await writeFile(chunkPath, chunk.audio);
+      return engine.transcribe({ ...chunk, wavPath: chunkPath });
+    }
+  });
+  return { ...run, elapsedMs: performance.now() - startedAt };
 }
 
 function llmCorrectionConfig() {

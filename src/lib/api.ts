@@ -32,6 +32,7 @@ const defaultPreferences: MeetingPreferences = {
   hotwordDomains: [],
   audioEnhancement: true,
   silenceSkip: true,
+  postMeetingRefine: true,
   retentionDays: null,
   onboardingCompleted: false,
   systemPermissionsCompleted: false,
@@ -332,7 +333,9 @@ const browserApi: MeetingAPI = {
       throw new Error("浏览器预览无法打开本地录音。");
     },
     async assets() { return []; },
-    onWriteError() { return () => {}; }
+    onWriteError() { return () => {}; },
+    async refineStatus() { return null; },
+    onRefineState() { return () => {}; }
   },
   transcription: {
     // 模拟 700ms 转写延迟后返回原子片段：本地麦克风轨记为“我”，其余记为远端发言人。

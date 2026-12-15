@@ -44,6 +44,7 @@ import { displayParticipants } from "../lib/transcript";
 import { formatDuration, formatInterval } from "../lib/format";
 import { markdownToHtml } from "../lib/markdown";
 import { useMeetingStore } from "../store/meetingStore";
+import { useMeetingRefine } from "../store/refineStore";
 import type { RecordingReadiness, WorkspaceStage } from "../lib/workspace";
 import { VisualSummaryView } from "./VisualSummaryView";
 import { TranscriptView, type TranscriptJump } from "./TranscriptPanel";
@@ -170,6 +171,8 @@ export function DocumentWorkspace({
   const profiles = useMeetingStore((state) => state.profiles);
   const visualCapable = profiles.some((profile) => profile.kind === "llm" && profile.enabled
     && profile.options.visualSummaryEnabled && profile.options.visualSummaryVerifiedAt);
+  // 会后精修期间终稿还没开始整理：纪要同样扫过柔光，表示「更准确的版本马上来」。
+  const transcriptRefining = Boolean(useMeetingRefine(meeting.id));
   const hasOrdinarySummary = Boolean(meeting.summary.overview || meeting.summary.discussionSections?.length)
     || meeting.summary.keyPoints.length > 0
     || meeting.summary.decisions.length > 0
@@ -441,7 +444,7 @@ export function DocumentWorkspace({
         id="summary-panel"
         role={showViewSwitch ? "tabpanel" : undefined}
         aria-labelledby={showViewSwitch ? "summary-view-tab" : undefined}
-        className={`meeting-document meeting-document--${stage} ${summaryView === "visual" ? "meeting-document--visual" : ""} ${stage === "review" && summaryBusy && hasOrdinarySummary ? "is-refining" : ""}`}
+        className={`meeting-document meeting-document--${stage} ${summaryView === "visual" ? "meeting-document--visual" : ""} ${stage === "review" && (summaryBusy || transcriptRefining) && hasOrdinarySummary ? "is-refining" : ""}`}
       >
         {stage !== "prepare" && <h1 className="sr-only">{meeting.title}</h1>}
         <div className="document-date document-date--workspace-meta">

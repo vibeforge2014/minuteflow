@@ -13,6 +13,7 @@ import {
   updateTopic
 } from "../database.mjs";
 import { trustedHandle } from "../app/guards.mjs";
+import { cancelPostMeetingRefine } from "../app/post-meeting-refine.mjs";
 
 export function registerMeetingsIpc() {
   // meetings:list — 按关键词搜索/列出会议（可选包含回收站项），会议库列表页调用。
@@ -30,7 +31,10 @@ export function registerMeetingsIpc() {
   trustedHandle("meetings:save", (_event, meeting) => saveMeeting(meeting, { preserveNewerSegments: true }));
 
   // meetings:delete — 软删除（移入回收站），会议库右键/删除操作调用。
-  trustedHandle("meetings:delete", (_event, id) => softDeleteMeeting(id));
+  trustedHandle("meetings:delete", (_event, id) => {
+    cancelPostMeetingRefine(id);
+    return softDeleteMeeting(id);
+  });
 
   // meetings:restore — 从回收站恢复会议。
   trustedHandle("meetings:restore", (_event, id) => restoreMeeting(id));

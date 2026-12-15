@@ -74,6 +74,8 @@ interface RecorderBinding {
   sequence: number;
   /** 在途的 recordings.append 任务集合；stop() 必须等它们全部落盘后才能收尾。 */
   pendingWrites: Set<Promise<void>>;
+  /** 归档单独暂停过或采集中断过：文件时间轴与录音时间轴不再一致，会后精修不能整条替换。 */
+  timelineDrift?: boolean;
 }
 
 interface CompletedTranscription {
@@ -355,6 +357,7 @@ export class MeetingRecorder {
         this.setSystemAudioActive(true);
         audioTracks[0]?.addEventListener("ended", () => {
           if (this.stopTranscription) return;
+          binding.timelineDrift = true;
           this.analysers.delete("system");
           this.setSystemAudioActive(false);
           this.callbacks.onWarning("系统音频采集已中断，将继续录制麦克风。");
@@ -414,6 +417,7 @@ export class MeetingRecorder {
     this.stopStandaloneRecorders("system");
     const existing = this.bindings.find((binding) => binding.track === "system");
     if (existing) {
+      existing.timelineDrift = true;
       if (existing.archive.state === "recording") existing.archive.pause();
       for (const track of existing.stream.getAudioTracks()) track.enabled = false;
     }
@@ -1011,9 +1015,19 @@ export class MeetingRecorder {
       meetingId: this.meeting.id,
       sessionId: this.sessionId,
       durationSeconds,
+      refineTracks: this.refinableTracks(),
       ...(ranges.length ? {
         transcriptionBackfill: { sttProfileId: this.sttProfile?.id, language: this.effectiveLanguage(), ranges }
       } : {})
+    });
+  }
+
+  /** 每条只绑定过一次、归档时间轴连续的音轨，会后精修可以整条重转替换。 */
+  private refinableTracks() {
+    return (["microphone", "system"] as const).flatMap((track) => {
+      const bindings = this.bindings.filter((binding) => binding.track === track);
+      const [binding] = bindings;
+      return bindings.length === 1 && !binding.timelineDrift ? [{ track, offsetMs: binding.offsetMs }] : [];
     });
   }
 

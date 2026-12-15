@@ -21,6 +21,7 @@ import { applyDiarization, diarizeWithSherpa } from "../services/diarization.mjs
 import { startLiveDiarization, stopLiveDiarization } from "../services/live-diarization-runtime.mjs";
 import { groupTranscriptSegments } from "../services/transcript-grouping.mjs";
 import { recordingFiles, activePostRecordingDiarizations, runtime } from "../app/state.mjs";
+import { cancelPostMeetingRefine, enqueuePostMeetingRefine, isRefineAvailable, refineStatus } from "../app/post-meeting-refine.mjs";
 import { assertUuid, trustedHandle } from "../app/guards.mjs";
 
 /** 中止某场会议在途的录音后后台说话人分离（继续录音或开启新一轮分离前调用）。 */
@@ -108,6 +109,7 @@ export function registerRecordingsIpc() {
     if (!meeting) throw new Error("会议不存在。");
     // 继续录音立即中止同会议在途的后台分离，避免旧分离完成后反写污染新会话。
     cancelPostRecordingDiarization(meetingId);
+    cancelPostMeetingRefine(meetingId);
     // 同一场会议同时只允许一个活跃录音会话：清理异常路径遗留的旧会话句柄
     // （否则文件句柄与写队列会一直泄漏到应用退出）。
     for (const [staleKey, staleRecord] of recordingFiles) {
@@ -269,13 +271,25 @@ export function registerRecordingsIpc() {
       if (Array.isArray(payload.transcriptionBackfill?.ranges)) {
         enqueueRecordingBackfill(payload.meetingId, payload.sessionId, payload.transcriptionBackfill, output);
       }
+      // 会后精修：只替换本次录到、时间轴连续的音轨；未装 Whisper turbo 或关闭时直接跳过。
+      const refineTracks = (payload.refineTracks ?? []).filter((item) => output[item.track]);
+      const refining = refineTracks.length > 0 && meeting.transcript?.length > 0 && await isRefineAvailable();
+      const refined = refining ? enqueuePostMeetingRefine(payload.meetingId, refineTracks) : Promise.resolve();
       // 线下多人会议：录音安全落盘后，后台跑本地说话人分离并按声纹簿命名。
       // 线上会议保持按轨「我/远端」标签——双轨已天然区分本机与远端，再分离反而容易误标。
+      // 精修会整体替换段落，分离排在精修之后，按精修后的时间轴贴标签。
       if (meeting.mode === "offline" && output.microphone) {
-        void runPostRecordingDiarization(payload.meetingId, output.microphone);
+        void refined.then(() => runPostRecordingDiarization(payload.meetingId, output.microphone));
       }
+      if (refining) return { ...output, refine: "queued" };
     }
     return output;
+  });
+
+  // recordings:refine-status — 会议是否正在会后精修（窗口重载后恢复进度显示）。
+  trustedHandle("recordings:refine-status", (_event, meetingId) => {
+    assertUuid(meetingId, "会议 ID");
+    return refineStatus(meetingId);
   });
 
   // recordings:abort — 放弃录音：排空在途写入后删除 .partial 文件，会议回到 draft 状态。

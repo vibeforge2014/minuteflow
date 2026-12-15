@@ -10,6 +10,7 @@ import { create } from "zustand";
 import { api } from "../lib/api";
 import { mergeTranscriptSegments } from "../lib/transcript";
 import { mergeSummaryRevision, resolveImportedSummaryMerge } from "../lib/summary";
+import { mergeRefinedTranscript } from "../../shared/transcript-refine.mjs";
 import type { CreateMeetingInput, Meeting, MeetingPreferences, MeetingSummary, MeetingTopic, ModelProfile, TopicColor, TranscriptSegment } from "../types";
 
 /**
@@ -69,6 +70,11 @@ interface MeetingState {
   assignMeetingTopic(meetingId: string, topicId: string | null): Promise<void>;
   /** 合并后台导入快照，只更新队列拥有的字段，保留用户正在编辑的标题与笔记。 */
   mergeImportedMeeting(meeting: Meeting): void;
+  /**
+   * 并入会后精修结果：在 store 最新转写上合并（保留用户改过、或精修期间新增/改动的段落），
+   * 再落盘。主进程已经保存过一次，这里再合并是为了不丢渲染层尚未冲刷的编辑。
+   */
+  applyRefinedTranscript(id: string, snapshot: TranscriptSegment[], refinedByTrack: Record<string, TranscriptSegment[]>): Promise<void>;
   createMeeting(input: CreateMeetingInput): Promise<Meeting>;
   /** 乐观更新：updater 产出新会议后先改内存，persist=true 时再走 api 保存并回填。 */
   updateMeeting(id: string, updater: (meeting: Meeting) => Meeting, persist?: boolean): Promise<void>;
@@ -149,6 +155,7 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
     glossary: [],
     audioEnhancement: true,
     silenceSkip: true,
+    postMeetingRefine: true,
     retentionDays: null,
     onboardingCompleted: false,
     // 与主进程 defaultPreferences / 持久化闩锁保持同一字段集。
@@ -343,6 +350,15 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
     });
   },
 
+  async applyRefinedTranscript(id, snapshot, refinedByTrack) {
+    if (deletedMeetingIds.has(id) || !get().meetings.some((meeting) => meeting.id === id)) return;
+    await get().updateMeeting(id, (latest) => ({
+      ...latest,
+      transcript: mergeRefinedTranscript(latest.transcript, snapshot, refinedByTrack),
+      summary: { ...latest.summary, stale: true }
+    }));
+  },
+
   /** 创建会议：api 成功后把新会议插到列表头部并选中；失败抛错由调用方处理。 */
   async createMeeting(input) {
     set({ saving: true, error: null });
@@ -383,7 +399,8 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
     void get().updateMeeting(id, (latest) => ({
       ...latest,
       transcript: latest.transcript.map((segment) =>
-        replacements.has(segment.id) ? { ...segment, text: replacements.get(segment.id)! } : segment),
+        // 查找替换属于人工改写：标记 edited，会后精修不会覆盖。
+        replacements.has(segment.id) ? { ...segment, text: replacements.get(segment.id)!, edited: true } : segment),
       // 逐字稿被改写后，已生成的纪要不再对应原文，需要重新生成。
       summary: { ...latest.summary, stale: true }
     }));

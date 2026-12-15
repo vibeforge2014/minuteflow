@@ -193,6 +193,7 @@ function createSchema(db) {
       text TEXT NOT NULL,
       raw_text TEXT,
       corrected INTEGER NOT NULL DEFAULT 0,
+      edited INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'final',
       track TEXT NOT NULL DEFAULT 'mixed',
       confidence REAL,
@@ -307,12 +308,16 @@ function createSchema(db) {
   if (!transcriptColumns.some((column) => column.name === "corrected")) {
     db.exec("ALTER TABLE transcript_segments ADD COLUMN corrected INTEGER NOT NULL DEFAULT 0");
   }
+  // edited：用户手动改过文字的段落，会后精修不会覆盖。
+  if (!transcriptColumns.some((column) => column.name === "edited")) {
+    db.exec("ALTER TABLE transcript_segments ADD COLUMN edited INTEGER NOT NULL DEFAULT 0");
+  }
 }
 
 /** 把 meetings 行 + 关联转录段落转换为渲染层使用的驼峰字段会议对象。 */
 function rowToMeeting(db, row) {
   const transcript = db.prepare(`
-    SELECT id, start_ms, end_ms, speaker_id, speaker_name, text, raw_text, corrected, status, track, confidence
+    SELECT id, start_ms, end_ms, speaker_id, speaker_name, text, raw_text, corrected, edited, status, track, confidence
     FROM transcript_segments WHERE meeting_id = ? ORDER BY start_ms ASC
   `).all(row.id).map((segment) => ({
     id: segment.id,
@@ -323,6 +328,7 @@ function rowToMeeting(db, row) {
     text: simplifyChinese(segment.text),
     ...(segment.raw_text != null ? { rawText: simplifyChinese(segment.raw_text) } : {}),
     ...(segment.corrected ? { corrected: true } : {}),
+    ...(segment.edited ? { edited: true } : {}),
     status: segment.status,
     track: segment.track,
     confidence: segment.confidence ?? undefined
@@ -467,9 +473,9 @@ function persistTranscriptSegments(db, meeting, timestamp, preserveNewerSegments
   }
   const upsertSegment = db.prepare(`
     INSERT INTO transcript_segments(
-      id, meeting_id, start_ms, end_ms, speaker_id, speaker_name, text, raw_text, corrected,
+      id, meeting_id, start_ms, end_ms, speaker_id, speaker_name, text, raw_text, corrected, edited,
       status, track, confidence, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       start_ms = excluded.start_ms,
       end_ms = excluded.end_ms,
@@ -478,12 +484,13 @@ function persistTranscriptSegments(db, meeting, timestamp, preserveNewerSegments
       text = excluded.text,
       raw_text = excluded.raw_text,
       corrected = excluded.corrected,
+      edited = excluded.edited,
       status = excluded.status,
       track = excluded.track,
       confidence = excluded.confidence
-    WHERE (start_ms, end_ms, speaker_id, speaker_name, text, raw_text, corrected, status, track, confidence)
+    WHERE (start_ms, end_ms, speaker_id, speaker_name, text, raw_text, corrected, edited, status, track, confidence)
       IS NOT (excluded.start_ms, excluded.end_ms, excluded.speaker_id, excluded.speaker_name, excluded.text,
-        excluded.raw_text, excluded.corrected, excluded.status, excluded.track, excluded.confidence)
+        excluded.raw_text, excluded.corrected, excluded.edited, excluded.status, excluded.track, excluded.confidence)
   `);
   for (const segment of incoming) {
     upsertSegment.run(
@@ -496,6 +503,7 @@ function persistTranscriptSegments(db, meeting, timestamp, preserveNewerSegments
       segment.text,
       segment.rawText ?? null,
       segment.corrected ? 1 : 0,
+      segment.edited ? 1 : 0,
       segment.status ?? "final",
       segment.track ?? "mixed",
       segment.confidence ?? null,

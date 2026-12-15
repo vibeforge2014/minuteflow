@@ -62,8 +62,13 @@ export const IPC_CONTRACT = {
     meetingId: id,
     sessionId: id,
     durationSeconds: z.number().nonnegative(),
-    transcriptionBackfill: loose({ ranges: z.array(loose()) }).nullish()
+    transcriptionBackfill: loose({ ranges: z.array(loose()) }).nullish(),
+    refineTracks: z.array(loose({
+      track: z.enum(["microphone", "system"]),
+      offsetMs: z.number().nonnegative()
+    })).max(2).nullish()
   })]),
+  "recordings:refine-status": z.tuple([id]),
   "recordings:abort": z.tuple([loose({ meetingId: id, sessionId: id })]),
   "recordings:open": z.tuple([id]),
   "recordings:assets": z.tuple([id]),

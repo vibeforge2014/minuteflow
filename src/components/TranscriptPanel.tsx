@@ -58,6 +58,7 @@ import type { GlossarySuggestion } from "../lib/glossary-suggestions";
 import type { WorkspaceStage } from "../lib/workspace";
 import { mergeTranscriptResult } from "../lib/meeting-merge";
 import { createBottomFollower } from "../lib/motion";
+import { useMeetingRefine, useRefineStore } from "../store/refineStore";
 
 export interface TranscriptJump {
   ms: number;
@@ -172,6 +173,16 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
   const hasPendingSpeakers = useMemo(() => meeting.transcript.some(isPendingSpeaker), [meeting.transcript]);
   const importActive = Boolean(importJob) && !["complete", "failed", "cancelled"].includes(importJob?.status ?? "");
   const reveal = useStreamingTranscript(meeting, importActive || stage === "live");
+  const refine = useMeetingRefine(meeting.id);
+  // 精修完成后 1.2 秒内：新段落以「同一段文字变清晰」的方式浮现，而不是整屏闪换。
+  const refinedAt = useRefineStore((state) => state.justRefined[meeting.id]);
+  const [settlingRefine, setSettlingRefine] = useState(false);
+  useEffect(() => {
+    if (!refinedAt || Date.now() - refinedAt > 2_000) return;
+    setSettlingRefine(true);
+    const timer = window.setTimeout(() => setSettlingRefine(false), 1_200);
+    return () => window.clearTimeout(timer);
+  }, [refinedAt]);
   /** 文内查找与筛选使用完整原文，不随显示层的逐字更新重复扫描。 */
   const lowConfidenceCount = useMemo(() => countLowConfidence(meeting.transcript), [meeting.transcript]);
   const filteredTranscript = useMemo(
@@ -606,7 +617,7 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
     onChange({
       ...meeting,
       transcript: meeting.transcript.map((item) =>
-        item.id === segmentId ? { ...item, text } : item),
+        item.id === segmentId ? { ...item, text, edited: true } : item),
       summary: { ...meeting.summary, stale: true }
     });
   };
@@ -733,8 +744,14 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
   );
 
   const summaryInSidePanel = splitWorkspace && importJob?.status === "summarizing";
-  const transcriptStatus = stage === "live"
+  const transcriptStatus: { label: string; tone: string; hint?: string } | null = stage === "live"
     ? { label: "实时接收", tone: "live" }
+    : refine
+      ? {
+        label: refine.status === "running" ? `精修 ${Math.round(refine.progress * 100)}%` : "精修",
+        tone: "refining",
+        hint: "正在用本机 Whisper 重新转写整场录音，完成后原位替换为更准确的文字；你改过的段落保持不变"
+      }
     : !summaryInSidePanel && isActiveImportJob(importJob)
       ? { label: "后台处理中", tone: "active" }
       : importJob?.transcriptionGaps?.length
@@ -761,7 +778,11 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
           <div className="transcript-header__copy">
             <div className="transcript-header__title-row">
               <h2 id={splitWorkspace ? "live-transcript-title" : undefined}>{stage === "live" ? "实时转写" : splitWorkspace ? "转写" : "会议转写"}</h2>
-              {transcriptStatus && <span className={`transcript-header__status is-${transcriptStatus.tone}`}>
+              {transcriptStatus && <span
+                className={`transcript-header__status is-${transcriptStatus.tone}`}
+                title={transcriptStatus.hint}
+                role={transcriptStatus.tone === "refining" ? "status" : undefined}
+              >
                 <i aria-hidden="true" />{transcriptStatus.label}
               </span>}
             </div>
@@ -1036,7 +1057,8 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
         </section>
       )}
       <div
-        className={`transcript-list${stage === "live" && autoScroll ? " is-following" : ""}${meeting.status === "paused" ? " is-paused" : ""}`}
+        className={`transcript-list${stage === "live" && autoScroll ? " is-following" : ""}${meeting.status === "paused" ? " is-paused" : ""}${refine ? " is-refining" : ""}${settlingRefine ? " is-refined" : ""}`}
+        aria-busy={refine ? true : undefined}
         id="transcript-content"
         role={splitWorkspace ? "region" : undefined}
         aria-labelledby={splitWorkspace ? "live-transcript-title" : undefined}

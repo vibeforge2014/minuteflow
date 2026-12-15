@@ -70,6 +70,7 @@ function createWhisperEngine(modelPath) {
   return {
     label: `whisper:${path.basename(modelPath)}`,
     transport: "whisper-cpp",
+    route: "whisper",
     supportsPrompt: true,
     needsFile: false,
     transcribe: ({ audio, language, glossary, previousText }) =>
@@ -86,6 +87,7 @@ function createRemoteEngine() {
   return {
     label: `remote:${model}`,
     transport: "openai",
+    route: "remote",
     supportsPrompt: true,
     needsFile: false,
     transcribe: ({ audio, language, glossary, previousText }) =>

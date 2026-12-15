@@ -103,6 +103,7 @@ import { VoiceprintBookCard } from "./settings/VoiceprintBookCard";
 import { LocalModelConfiguration, LocalModelManager } from "./settings/LocalModelManager";
 import { LocalAsrModelManager } from "./settings/LocalAsrModelManager";
 import { ReleaseNotesList } from "./settings/ReleaseNotesList";
+import { PostMeetingRefineRow } from "./settings/PostMeetingRefineRow";
 import {
   bundledChangelog,
   collectReleasesBetween,
@@ -1593,6 +1594,7 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
                   <label><span><strong>默认转写语言</strong><small>模型未单独设置时使用</small></span><select value={preferences.transcriptionLanguage ?? "zh"} onChange={(event) => updatePreferences({ ...preferences, transcriptionLanguage: event.target.value as "zh" | "en" | "auto" })}><option value="zh">中文（简体）</option><option value="en">English</option><option value="auto">自动识别</option></select></label>
                   <label><span><strong>音频增强</strong><small>高通滤除低频噪声并统一响度；音量偏低或底噪明显的录音提升最明显</small></span><select value={preferences.audioEnhancement === false ? "off" : "on"} onChange={(event) => updatePreferences({ ...preferences, audioEnhancement: event.target.value === "on" })}><option value="on">开启（推荐）</option><option value="off">关闭</option></select></label>
                   <label><span><strong>跳过静音片段</strong><small>纯静音块不送模型，避免生成「谢谢观看」等不存在的文字</small></span><select value={preferences.silenceSkip === false ? "off" : "on"} onChange={(event) => updatePreferences({ ...preferences, silenceSkip: event.target.value === "on" })}><option value="on">开启（推荐）</option><option value="off">关闭</option></select></label>
+                  <PostMeetingRefineRow preferences={preferences} onChange={(next) => void updatePreferences(next)} />
                   <p className="settings-section-note">设置即时生效于下一次录音与导入切块；已完成的逐字稿不会改动。低置信度片段与术语疑似误写会在逐字稿中标注，由你确认后才修改原文。</p>
                 </div></section>
                 <GlossarySettingsSection

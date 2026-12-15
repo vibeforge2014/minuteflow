@@ -4,6 +4,8 @@
  * 模型清单、仓库与 sha256 都取自应用内置目录 shared/local-asr-models.json，
  * 与用户在应用里下载到的是同一份文件；校验不过的文件不会落盘。
  *
+ * Whisper（ggml-*）模型走应用自己的下载器（同样 sha256 校验），落在 eval/asr/.cache/models/whisper/。
+ *
  * 用法：node scripts/asr-eval/fetch-model.mjs <模型 id> [--mirror]
  *   --mirror  使用 hf-mirror.com（国内网络）
  */
@@ -14,7 +16,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
-import { buildModelDownloadUrl } from "../../electron/services/local-models.mjs";
+import { buildModelDownloadUrl, downloadModel, listDownloadableModels } from "../../electron/services/local-models.mjs";
 import { DEFAULT_MODEL_ROOT } from "./engines.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -30,8 +32,26 @@ async function sha256(filePath) {
 async function main() {
   const catalog = JSON.parse(await readFile(path.join(root, "shared/local-asr-models.json"), "utf8"));
   const model = catalog.find((item) => item.id === modelId);
+  const whisperDirectory = path.join(DEFAULT_MODEL_ROOT, "whisper");
+  const whisperModels = (await listDownloadableModels(whisperDirectory)).filter((item) => item.engine === "whisper-cpp");
+  const whisper = whisperModels.find((item) => item.id === modelId);
+  if (whisper) {
+    process.stdout.write(`↓ ${whisper.fileName}（${(whisper.sizeBytes / 1e6).toFixed(0)} MB）\n`);
+    let lastPercent = -10;
+    await downloadModel(whisper.id, whisperDirectory, (progress) => {
+      const ratio = progress?.totalBytes ? progress.downloadedBytes / progress.totalBytes : 0;
+      const percent = Math.floor(ratio * 10) * 10;
+      if (percent > lastPercent) {
+        lastPercent = percent;
+        process.stdout.write(`  ${percent}%\n`);
+      }
+    }, { sourceKind: process.argv.includes("--mirror") ? "mirror" : "official" });
+    process.stdout.write(`模型已就绪：${path.relative(root, path.join(whisperDirectory, whisper.fileName))}\n`);
+    return;
+  }
   if (!model) {
-    process.stdout.write(`可下载的模型：\n${catalog.map((item) => `  ${item.id}  ${(item.sizeBytes / 1e6).toFixed(0)} MB  ${item.name}`).join("\n")}\n`);
+    const all = [...catalog, ...whisperModels];
+    process.stdout.write(`可下载的模型：\n${all.map((item) => `  ${item.id}  ${(item.sizeBytes / 1e6).toFixed(0)} MB  ${item.name ?? item.fileName}`).join("\n")}\n`);
     process.exitCode = modelId ? 1 : 0;
     return;
   }
