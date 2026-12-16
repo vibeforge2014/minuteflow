@@ -1,0 +1,1035 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>MinuteFlow · Mac 宣传片</title>
+<!--
+  MinuteFlow Mac 客户端宣传片（1920×1080，53 秒）。
+  整片由 seek(t) 确定性驱动：同一个 t 永远画出同一帧，便于 render.mjs 逐帧导出。
+  直接用浏览器打开即实时预览：空格暂停/播放，←/→ 跳 1 秒，点底部进度条拖动。
+  分镜：声波 → 字粒子落成转写 → 重点飞成纪要 → 镜头拉远露出实机窗口 → 潜入录音条
+        → 五项能力快切 → 3D 视图环 → 隐私边界 → 边界收成 App 图标。
+-->
+<style>
+:root {
+  --coral: #ef7f61;
+  --coral-deep: #e76f51;
+  --ink: #0b0908;
+  --text: #f3ede6;
+  --muted: #a1968c;
+  --line: #2c2723;
+  --surface: #1a1714;
+  --blue: #6b9ef0;
+  --green: #5cc08f;
+  --violet: #a78bfa;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+body { display: grid; place-items: center; }
+#film {
+  position: relative; flex: none; width: 1920px; height: 1080px; overflow: hidden;
+  background: var(--ink); color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Helvetica Neue", sans-serif;
+  -webkit-font-smoothing: antialiased; transform-origin: center;
+}
+.layer { position: absolute; inset: 0; }
+.abs { position: absolute; }
+.ch { display: inline-block; white-space: pre; }
+.glow { position: absolute; left: 0; top: 0; width: 1700px; height: 1700px; margin: -850px 0 0 -850px; border-radius: 50%; pointer-events: none; }
+#g1 { background: radial-gradient(closest-side, rgba(239,127,97,.55), rgba(239,127,97,.12) 45%, transparent 72%); }
+#g2 { background: radial-gradient(closest-side, rgba(107,158,240,.40), rgba(120,110,240,.10) 45%, transparent 72%); }
+#vig { background: radial-gradient(120% 95% at 50% 45%, transparent 55%, rgba(0,0,0,.55) 100%); pointer-events: none; }
+#fade { background: #000; pointer-events: none; }
+
+/* —— A：开场 —— */
+.centerText { left: 0; right: 0; text-align: center; font-size: 60px; font-weight: 600; letter-spacing: 1px; }
+
+/* —— B/C：转写与纪要 —— */
+#cap { left: 170px; top: 92px; height: 84px; overflow: hidden; font-size: 64px; font-weight: 600; line-height: 84px; }
+#cap > div { height: 84px; white-space: nowrap; }
+#pill { left: 742px; top: 112px; height: 46px; padding: 0 20px 0 16px; display: flex; align-items: center; gap: 12px; border-radius: 23px; background: rgba(239,127,97,.12); border: 1px solid rgba(239,127,97,.32); font-size: 22px; color: #f7c3b3; font-variant-numeric: tabular-nums; }
+#pill i { width: 12px; height: 12px; border-radius: 50%; background: var(--coral); box-shadow: 0 0 14px var(--coral); }
+#pill b { font-weight: 600; color: var(--text); letter-spacing: .5px; }
+.hdr { display: flex; align-items: center; gap: 14px; font-size: 22px; color: var(--muted); }
+.av { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; font-size: 19px; font-weight: 600; color: #0b0908; }
+.hdr .nm { color: var(--text); font-weight: 600; font-size: 24px; }
+.hdr .tm { font-family: "SF Mono", Menlo, monospace; font-size: 20px; }
+#sumHead { left: 1060px; top: 232px; font-size: 40px; font-weight: 600; }
+.tag { top: 300px; height: 40px; padding: 0 16px; border-radius: 20px; background: #221e1a; border: 1px solid var(--line); font-size: 20px; color: #d9cfc6; display: flex; align-items: center; }
+.card { border-radius: 14px; overflow: hidden; }
+.card .ph { position: absolute; left: 6px; top: 0; bottom: 0; display: flex; align-items: center; white-space: nowrap; font-size: 34px; font-weight: 500; color: #fff; font-family: "PingFang SC", sans-serif; }
+.card .ct { position: absolute; inset: 0; display: flex; align-items: center; gap: 20px; padding: 0 26px; white-space: nowrap; font-size: 28px; }
+.num { flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: rgba(239,127,97,.18); color: var(--coral); font-size: 19px; font-weight: 700; }
+#actLabel { left: 1060px; top: 716px; font-size: 24px; color: var(--muted); font-weight: 600; letter-spacing: 2px; }
+#actCard { left: 1060px; top: 760px; width: 690px; height: 104px; border-radius: 16px; background: #1d1916; border: 1px solid #3a2f29; display: flex; align-items: center; gap: 20px; padding: 0 26px; transform-origin: 0 50%; }
+#actCard .t1 { font-size: 28px; font-weight: 500; }
+#actCard .t2 { font-size: 20px; color: var(--muted); margin-top: 6px; }
+#actCard .due { margin-left: auto; height: 38px; padding: 0 16px; border-radius: 19px; background: rgba(92,192,143,.14); color: var(--green); font-size: 20px; display: flex; align-items: center; }
+
+/* —— D：实机窗口 —— */
+#persp { perspective: 2600px; perspective-origin: 50% 40%; }
+#win { left: 240px; top: 92px; width: 1440px; height: 900px; border-radius: 20px; transform-origin: 50% 50%; transform-style: preserve-3d; }
+#win img { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 20px; display: block; }
+#winShadow { position: absolute; inset: 0; border-radius: 20px; box-shadow: 0 0 0 1px rgba(255,255,255,.10), 0 60px 140px rgba(0,0,0,.65), 0 0 120px rgba(239,127,97,.18); }
+#glare { position: absolute; inset: 0; border-radius: 20px; overflow: hidden; pointer-events: none; }
+#glare i { position: absolute; top: -20%; bottom: -20%; width: 34%; background: linear-gradient(100deg, transparent, rgba(255,255,255,.16) 45%, rgba(255,255,255,.04) 60%, transparent); }
+#refl { position: absolute; left: 0; top: 100%; width: 100%; height: 100%; margin-top: 18px; transform: scaleY(-1); opacity: .16; border-radius: 20px; overflow: hidden;
+  -webkit-mask-image: linear-gradient(to top, rgba(0,0,0,.9), transparent 38%); }
+#refl img { width: 100%; height: 100%; display: block; }
+#capD { left: 0; right: 0; top: 960px; text-align: center; font-size: 46px; font-weight: 600; }
+
+/* —— E：能力快切 —— */
+#eNumRoll { left: 174px; top: 330px; height: 44px; overflow: hidden; font: 600 30px/44px "SF Mono", Menlo, monospace; color: var(--coral); letter-spacing: 2px; }
+#eRoll { left: 166px; top: 392px; height: 150px; overflow: hidden; font-size: 116px; font-weight: 600; line-height: 150px; letter-spacing: 4px; }
+#eRoll > div, #eNumRoll > div { white-space: nowrap; }
+.eSub { left: 172px; top: 576px; font-size: 34px; color: var(--muted); white-space: nowrap; }
+#ev { left: 960px; top: 250px; width: 820px; height: 580px; }
+.vis { position: absolute; inset: 0; }
+.trackRow { position: absolute; left: 0; width: 820px; height: 90px; }
+.trackRow .av { position: absolute; left: 0; top: 13px; width: 64px; height: 64px; font-size: 28px; }
+.trackRow .nm { position: absolute; left: 86px; top: 28px; font-size: 26px; font-weight: 600; }
+.track { position: absolute; left: 200px; top: 38px; width: 600px; height: 16px; border-radius: 8px; background: #241f1b; }
+.seg { position: absolute; top: 0; height: 16px; border-radius: 8px; }
+#playhead { position: absolute; top: 80px; width: 2px; height: 410px; background: linear-gradient(transparent, #fff 12%, #fff 88%, transparent); box-shadow: 0 0 16px rgba(255,255,255,.7); }
+#mCard { left: 20px; top: 104px; width: 780px; height: 366px; border-radius: 18px; background: url("../src/assets/product-minutes.webp") no-repeat; background-size: 1463px 914px; background-position: -288px -256px; box-shadow: 0 40px 100px rgba(0,0,0,.6), 0 0 0 1px rgba(255,255,255,.12); }
+#stamp { left: 540px; top: 40px; width: 230px; height: 92px; border-radius: 22px; border: 4px solid var(--green); color: var(--green); background: rgba(13,30,21,.86); display: flex; align-items: center; justify-content: center; gap: 12px; font-size: 40px; font-weight: 700; letter-spacing: 4px; box-shadow: 0 0 40px rgba(92,192,143,.35); }
+#shock { left: 655px; top: 86px; width: 240px; height: 240px; margin: -120px 0 0 -120px; border-radius: 50%; border: 3px solid var(--green); }
+#poster { left: 110px; top: 38px; width: 600px; height: 505px; border-radius: 18px; background: url("../src/assets/product-visual-summary.webp") no-repeat; background-size: 1081px 676px; background-position: -335px -171px; box-shadow: 0 40px 100px rgba(0,0,0,.6), 0 0 0 1px rgba(255,255,255,.14); }
+.fmt { height: 58px; padding: 0 24px; border-radius: 29px; background: rgba(30,26,23,.92); border: 1px solid #4a3c34; font: 600 26px/56px -apple-system, sans-serif; color: var(--text); white-space: nowrap; box-shadow: 0 10px 30px rgba(0,0,0,.45); }
+.fmt b { color: var(--coral); margin-right: 8px; }
+
+/* —— F：3D 视图环 —— */
+#ringWrap { perspective: 2000px; perspective-origin: 50% 45%; }
+#ring { position: absolute; left: 960px; top: 520px; width: 0; height: 0; transform-style: preserve-3d; }
+.panel { position: absolute; left: -440px; top: -275px; width: 880px; height: 550px; border-radius: 16px; overflow: hidden; backface-visibility: hidden; box-shadow: 0 0 0 1px rgba(255,255,255,.12); }
+.panel img { width: 100%; height: 100%; display: block; }
+
+/* —— G：隐私 —— */
+#capG { left: 0; right: 0; top: 836px; text-align: center; font-size: 46px; font-weight: 600; }
+
+/* —— H：收尾 —— */
+#morph { border: 3px solid var(--coral); }
+#morphFill { position: absolute; inset: -3px; border-radius: inherit; background: linear-gradient(180deg, #f38466, #e2593a); }
+#icon { left: 820px; top: 280px; width: 280px; height: 280px; }
+#word { left: 0; right: 0; top: 600px; text-align: center; font: 700 112px/1 -apple-system, "SF Pro Display", sans-serif; letter-spacing: -2px; }
+#tagH { left: 0; right: 0; top: 750px; text-align: center; font-size: 42px; color: #d6cbc1; font-weight: 500; letter-spacing: 2px; }
+#footH { left: 0; right: 0; top: 880px; display: flex; justify-content: center; gap: 18px; font-size: 26px; color: var(--muted); }
+#footH span { height: 52px; padding: 0 24px; border-radius: 26px; border: 1px solid #3a322c; display: flex; align-items: center; }
+
+/* —— 英文版：拉丁字形不需要中文的字距，长标题收一号 —— */
+.en .card .ph { font-family: system-ui, sans-serif; }
+.en #eRoll { font-size: 100px; letter-spacing: -1.5px; }
+.en #cap { letter-spacing: -0.5px; }
+.en #cap > div { width: max-content; }
+.en #stamp { width: auto; padding: 0 30px; letter-spacing: 1px; }
+.en #tagH { letter-spacing: 0; }
+.en .centerText { letter-spacing: -0.5px; }
+
+/* —— 预览 HUD（导出时不显示） —— */
+#hud { position: fixed; left: 0; right: 0; bottom: 0; height: 36px; display: flex; align-items: center; gap: 12px; padding: 0 14px; background: rgba(0,0,0,.7); color: #ccc; font: 12px Menlo, monospace; z-index: 9; }
+#bar { flex: 1; height: 6px; background: #333; border-radius: 3px; position: relative; cursor: pointer; }
+#bar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--coral); border-radius: 3px; }
+</style>
+</head>
+<body>
+<div id="film">
+  <div class="layer" id="bgLayer"><div class="glow" id="g1"></div><div class="glow" id="g2"></div></div>
+
+  <!-- A + B + C：同一个舞台，后面整体被“拉远”进窗口 -->
+  <div class="layer" id="stage">
+    <canvas id="cv" width="1920" height="1080" class="layer"></canvas>
+    <div class="abs centerText" id="a1" style="top:770px"></div>
+    <div class="abs centerText" id="a2" style="top:770px"></div>
+    <div class="abs" id="cap"><div id="cap1"></div><div id="cap2"></div></div>
+    <div class="abs" id="pill"><i></i><span data-i18n="pill">实时转写</span><b id="timer">00:00</b></div>
+    <div id="hdrs"></div>
+    <div class="abs" id="sumHead" data-i18n="sumHead">实时总结</div>
+    <div class="abs tag" id="tag0" data-i18n="tag0"># 登录流程改版</div>
+    <div class="abs tag" id="tag1" data-i18n="tag1"># AB 测试流量</div>
+    <div class="abs tag" id="tag2" data-i18n="tag2"># 埋点方案</div>
+    <div id="cards"></div>
+    <div class="abs" id="actLabel" data-i18n="actLabel">行动项</div>
+    <div class="abs" id="actCard">
+      <div class="av" style="background:var(--violet);width:52px;height:52px;font-size:22px" data-i18n="actIni">周</div>
+      <div><div class="t1" data-i18n="actTitle">周四前完成埋点方案评审</div><div class="t2" data-i18n="actWho">周哲</div></div>
+      <div class="due" data-i18n="actDue">本周四</div>
+    </div>
+  </div>
+
+  <!-- D：实机窗口 -->
+  <div class="layer" id="sceneD">
+    <div class="layer" id="persp">
+      <div class="abs" id="win">
+        <div id="refl"><img src="../src/assets/product-workspace-dark.webp" alt=""></div>
+        <div id="winShadow"></div>
+        <img id="winImg" src="../src/assets/product-workspace-dark.webp" alt="MinuteFlow 双栏实时工作区">
+        <div id="glare"><i id="glareBar"></i></div>
+      </div>
+    </div>
+    <div class="abs" id="capD"></div>
+  </div>
+
+  <!-- E：五项能力 -->
+  <div class="layer" id="sceneE">
+    <div class="abs" id="eNumRoll"><div id="eNumInner"></div></div>
+    <div class="abs" id="eRoll"><div id="eInner"></div></div>
+    <div id="eSubs"></div>
+    <div class="abs" id="ev">
+      <div class="vis" id="v0"><canvas id="cvE" width="820" height="580"></canvas></div>
+      <div class="vis" id="v1"><svg id="chipSvg" width="820" height="580" viewBox="0 0 820 580"></svg></div>
+      <div class="vis" id="v2"><div id="tracks"></div><div id="playhead"></div></div>
+      <div class="vis" id="v3" style="perspective:1600px"><div class="abs" id="mCard"></div><div class="abs" id="shock"></div>
+        <div class="abs" id="stamp"><svg width="40" height="40" viewBox="0 0 40 40"><circle cx="20" cy="20" r="18" fill="var(--green)"/><path d="M11 20.5l6 6 12-13" stroke="#0d1e15" stroke-width="4.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-i18n="stamp">已核验</span></div></div>
+      <div class="vis" id="v4" style="perspective:1600px"><div class="abs" id="poster"></div><div id="fmts"></div></div>
+    </div>
+  </div>
+
+  <!-- F：3D 视图环 -->
+  <div class="layer" id="sceneF"><div class="layer" id="ringWrap"><div id="ring"></div></div></div>
+
+  <!-- G：隐私边界 -->
+  <div class="layer" id="sceneG">
+    <canvas id="cvG" width="1920" height="1080" class="layer"></canvas>
+    <svg class="layer" width="1920" height="1080" viewBox="0 0 1920 1080">
+      <defs>
+        <linearGradient id="lockG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f38466"/><stop offset="1" stop-color="#d9563a"/></linearGradient>
+        <filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="10"/></filter>
+      </defs>
+      <rect id="boxGlow" x="460" y="170" width="1000" height="600" rx="40" fill="none" stroke="#ef7f61" stroke-width="10" filter="url(#soft)" pathLength="1"/>
+      <rect id="box" x="460" y="170" width="1000" height="600" rx="40" fill="none" stroke="#ef7f61" stroke-width="3" pathLength="1"/>
+      <g id="lock" transform="translate(960 470)">
+        <circle r="120" fill="#0b0908" opacity=".85"/>
+        <circle id="lockRing" r="120" fill="none" stroke="#ef7f61" stroke-width="3"/>
+        <g transform="translate(-60 -78)">
+          <path id="shackle" d="M32 66 V44 a28 28 0 0 1 56 0 V66" stroke="#f3ede6" stroke-width="11" fill="none" stroke-linecap="round"/>
+          <rect x="14" y="62" width="92" height="74" rx="16" fill="url(#lockG)"/>
+          <circle cx="60" cy="94" r="9" fill="#0b0908"/><rect x="56" y="98" width="8" height="18" rx="4" fill="#0b0908"/>
+        </g>
+      </g>
+    </svg>
+    <div class="abs" id="capG"></div>
+  </div>
+
+  <!-- H：收尾 -->
+  <div class="layer" id="sceneH">
+    <div class="glow" id="g3" style="background:radial-gradient(closest-side, rgba(239,127,97,.6), rgba(239,127,97,.1) 50%, transparent 75%)"></div>
+    <div class="abs" id="morph"><div id="morphFill"></div></div>
+    <img class="abs" id="icon" src="../assets/app-icon.png" alt="MinuteFlow">
+    <div class="abs" id="word"></div>
+    <div class="abs" id="tagH"></div>
+    <div class="abs" id="footH"><span data-i18n="foot">适用于 macOS</span><span>zensoft.top/minuteflow</span></div>
+  </div>
+
+  <div class="layer" id="vig"></div>
+  <div class="layer" id="fade"></div>
+</div>
+
+<script>
+"use strict";
+/* ═════════════ 基础工具 ═════════════ */
+/**
+ * 剪辑表：下面所有场景都写在“故事时间轴”上（0–53s），
+ * 成片由这些片段首尾相接而成——去掉转写落定后到纪要开始前的空等。
+ * 音轨（soundtrack.mjs）用的是成片时间，改这里要同步改那边的 STORY_CUTS。
+ */
+const CUTS = [[0, 9.3], [12.5, 53]];
+const DURATION = CUTS.reduce((a, [s, e]) => a + e - s, 0);
+function storyTime(ft) {
+  let acc = 0;
+  for (const [s, e] of CUTS) { if (ft <= acc + (e - s)) return s + ft - acc; acc += e - s; }
+  return CUTS[CUTS.length - 1][1];
+}
+const $ = (id) => document.getElementById(id);
+const C = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const R = (t, a, b) => C((t - a) / (b - a));
+const L = (a, b, p) => a + (b - a) * p;
+const E = {
+  outCubic: (p) => 1 - (1 - p) ** 3,
+  outQuint: (p) => 1 - (1 - p) ** 5,
+  outExpo: (p) => (p >= 1 ? 1 : 1 - 2 ** (-10 * p)),
+  inCubic: (p) => p * p * p,
+  inExpo: (p) => (p <= 0 ? 0 : 2 ** (10 * p - 10)),
+  inOutCubic: (p) => (p < 0.5 ? 4 * p * p * p : 1 - (-2 * p + 2) ** 3 / 2),
+  inOutSine: (p) => -(Math.cos(Math.PI * p) - 1) / 2,
+  inOutQuint: (p) => (p < 0.5 ? 16 * p ** 5 : 1 - (-2 * p + 2) ** 5 / 2)
+};
+/** 阻尼弹簧的解析解（dt 为秒），0 → 1，可带过冲。 */
+function spring(dt, w = 14, z = 0.6) {
+  if (dt <= 0) return 0;
+  const wd = w * Math.sqrt(1 - z * z);
+  return 1 - Math.exp(-z * w * dt) * (Math.cos(wd * dt) + ((z * w) / wd) * Math.sin(wd * dt));
+}
+function rng(seed) {
+  return () => {
+    seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
+    let r = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const hash = (n) => { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
+function vis(el, on) { el.style.visibility = on ? "visible" : "hidden"; }
+function css(el, o) { for (const k in o) el.style[k] = o[k]; }
+function mixColor(a, b, p) {
+  const pa = a.match(/\w\w/g).map((h) => parseInt(h, 16)), pb = b.match(/\w\w/g).map((h) => parseInt(h, 16));
+  return `rgb(${pa.map((v, i) => Math.round(L(v, pb[i], p))).join(",")})`;
+}
+/** 把文本拆成逐字 span。 */
+function chars(el, text) {
+  el.textContent = "";
+  return [...text].map((c) => { const s = document.createElement("span"); s.className = "ch"; s.textContent = c; el.appendChild(s); return s; });
+}
+/** 逐字模糊上浮进场 / 整体模糊上移退场。 */
+function charsIn(spans, t, t0, step = 0.045, dur = 0.55, tOut = Infinity, outDur = 0.4) {
+  const o = Number.isFinite(tOut) ? R(t, tOut, tOut + outDur) : 0;
+  spans.forEach((s, i) => {
+    const p = E.outCubic(R(t, t0 + i * step, t0 + i * step + dur));
+    const q = E.inCubic(o);
+    s.style.opacity = (p * (1 - q)).toFixed(3);
+    s.style.transform = `translateY(${((1 - p) * 0.35 - q * 0.3).toFixed(3)}em) scale(${(0.94 + 0.06 * p).toFixed(3)})`;
+    s.style.filter = `blur(${((1 - p) * 12 + q * 10).toFixed(2)}px)`;
+  });
+}
+
+/* ═════════════ 文案（?lang=en 切英文） ═════════════ */
+const LANG = new URLSearchParams(location.search).get("lang") === "en" ? "en" : "zh";
+const COPY = {
+  zh: {
+    title: "MinuteFlow · Mac 宣传片",
+    a1: "一场会议，", a2: "成千上万个字。",
+    cap1: "说着，就写好了。", cap2: "纪要，同步成形。",
+    font: '500 34px "PingFang SC", sans-serif',
+    entries: [
+      { who: "刘婷", ini: "刘", text: "我先汇报一下：A 方案的可用性测试已经完成，整体反馈比 B 方案更好。", hl: "A 方案的可用性测试已经完成" },
+      { who: "周哲", ini: "周", text: "登录失败的原因需要再细分几个类型，方便后续分析。", hl: "再细分几个类型" },
+      { who: "我", ini: "我", text: "关于 AB 测试，我倾向先在 5% 流量灰度，验证转化和留存。", hl: "先在 5% 流量灰度" }
+    ],
+    sums: ["A 方案可用性测试通过，反馈优于 B", "细分登录失败原因的埋点", "先以 5% 流量灰度验证转化"],
+    capD: "录音、转写、纪要，一个窗口。",
+    et: ["双轨采集", "本地转写", "声纹分离", "事实核验", "视觉纪要"],
+    es: ["麦克风与系统音频，同时收录。", "whisper.cpp · FunASR，断网也能转写。", "认得出是谁，跨会议记住声音。", "数字与责任人，逐条核对原声。", "一键成海报，七种格式导出。"],
+    lanes: ["麦克风", "系统音频"], chip: "本地引擎",
+    capG: "默认本地处理，会议内容留在你的 Mac 上。",
+    tagH: "会议在流动，好想法不再溜走。",
+    dom: {}
+  },
+  en: {
+    title: "MinuteFlow for Mac",
+    a1: "One meeting.", a2: "Thousands of words.",
+    cap1: "Just talk.", cap2: "Minutes, live.",
+    font: '500 34px system-ui, sans-serif',
+    entries: [
+      { who: "Lena", ini: "L", text: "Plan A passed usability testing, and feedback beats plan B.", hl: "Plan A passed usability testing" },
+      { who: "Marcus", ini: "M", text: "We should split login failures into types, so we can analyze them later.", hl: "split login failures into types" },
+      { who: "Me", ini: "Me", text: "I'd start with a 5% traffic rollout, then check conversion and retention.", hl: "start with a 5% traffic rollout" }
+    ],
+    sums: ["Plan A passed usability testing", "Split login failures by type", "Start with a 5% traffic rollout"],
+    capD: "Record. Transcribe. Summarize. One window.",
+    et: ["Two tracks", "On-device", "Who said what", "Fact-checked", "Visual minutes"],
+    es: ["Mic and system audio, captured together.", "whisper.cpp · FunASR. Works offline.", "Knows every voice, meeting after meeting.", "Every number and owner, double-checked.", "One-click poster. Seven export formats."],
+    lanes: ["Microphone", "System audio"], chip: "On-device",
+    capG: "Local by default. Your meetings stay on your Mac.",
+    tagH: "Meetings flow. Great ideas stay.",
+    dom: {
+      pill: "Live transcript", sumHead: "Live summary", tag0: "# Login redesign", tag1: "# A/B traffic", tag2: "# Tracking plan",
+      actLabel: "ACTION ITEM", actIni: "M", actTitle: "Review the tracking plan by Thursday", actWho: "Marcus", actDue: "Thu",
+      stamp: "Verified", foot: "Available for macOS"
+    }
+  }
+}[LANG];
+document.documentElement.lang = LANG === "en" ? "en" : "zh-CN";
+document.title = COPY.title;
+$("film").classList.toggle("en", LANG === "en");
+document.querySelectorAll("[data-i18n]").forEach((el) => { const v = COPY.dom[el.dataset.i18n]; if (v) el.textContent = v; });
+
+/* ═════════════ 镜头光 ═════════════ */
+// [t, x, y, scale, opacity]
+const G1 = [[0, 960, 560, .3, 0], [1.6, 960, 560, .55, .45], [4.8, 960, 560, .7, .7], [5.4, 960, 540, 1.1, .9], [6.5, 520, 340, .9, .42], [12.5, 520, 340, .9, .42],
+  [18.6, 1200, 640, 1.1, .45], [20.5, 960, 600, 1.3, .7], [24.5, 700, 900, 1.2, .5], [25.6, 600, 500, .9, .45], [30, 520, 520, 1, .4], [34.8, 1300, 560, 1, .55],
+  [37.2, 960, 540, 1.3, .55], [41.8, 960, 520, 1.2, .5], [42.3, 960, 470, .6, .9], [44, 960, 470, 1, .5], [46.5, 960, 420, .8, .55], [53, 960, 420, 1, .4]];
+const G2 = [[0, 960, 560, .3, 0], [5.4, 960, 540, .6, .0], [7, 1500, 820, 1, .35], [12.5, 1500, 820, 1, .35], [18.6, 700, 400, 1.1, .3], [22, 760, 380, 1.2, .38],
+  [25.6, 1400, 700, 1, .34], [30, 1500, 600, 1.1, .4], [34.8, 1500, 640, 1, .2], [37.2, 960, 560, 1.3, .3], [42, 960, 470, .5, 0], [53, 960, 470, .5, 0]];
+function key(list, t) {
+  let i = 0; while (i < list.length - 2 && t > list[i + 1][0]) i++;
+  const a = list[i], b = list[i + 1], p = E.inOutSine(R(t, a[0], b[0]));
+  return a.map((v, k) => L(v, b[k], p));
+}
+function drawGlows(t) {
+  for (const [el, list] of [[$("g1"), G1], [$("g2"), G2]]) {
+    const [, x, y, s, o] = key(list, t);
+    el.style.transform = `translate(${x}px, ${y}px) scale(${s})`;
+    el.style.opacity = o;
+  }
+}
+
+/* ═════════════ A：声波 ═════════════ */
+const cv = $("cv"), ctx = cv.getContext("2d");
+const TB = 5.2; // 声波炸裂成字的时刻
+const WAVE_X0 = 330, WAVE_X1 = 1590, WAVE_Y = 540;
+function speechAmp(t) {
+  // 类似说话的音节起伏：几组慢正弦相乘再叠一点噪声
+  const s = Math.abs(Math.sin(t * 5.1) * Math.sin(t * 2.3 + 1.1)) * 0.75 + Math.abs(Math.sin(t * 9.7 + 0.4)) * 0.25;
+  return 0.25 + 0.75 * s;
+}
+const WAVES = [
+  { c: "239,127,97", f: 2.2, sp: 3.1, a: 1, ph: 0 },
+  { c: "255,176,120", f: 3.1, sp: -2.4, a: .7, ph: 1.7 },
+  { c: "107,158,240", f: 1.6, sp: 1.8, a: .55, ph: 3.1 },
+  { c: "255,236,225", f: 4.2, sp: 4.2, a: .35, ph: .6 }
+];
+function waveY(x, t, amp) {
+  // Siri 式衰减包络：两端收为一条线
+  const u = ((x - WAVE_X0) / (WAVE_X1 - WAVE_X0)) * 4 - 2;
+  const att = (4 / (4 + u ** 4)) ** 4;
+  let y = 0;
+  for (const w of WAVES) y += Math.sin(u * w.f * Math.PI + t * w.sp + w.ph) * w.a;
+  return WAVE_Y + y * att * amp * 0.5;
+}
+function drawWave(t) {
+  if (t > TB + 0.5) return;
+  const draw = E.outExpo(R(t, 0.3, 1.6));
+  const build = R(t, 4.4, TB);
+  let amp = E.inOutCubic(R(t, 1.0, 2.2)) * speechAmp(t) * 150 * (1 + build * 1.2);
+  const fadeOut = 1 - E.outCubic(R(t, TB, TB + 0.25));
+  const half = (WAVE_X1 - WAVE_X0) / 2 * draw, cx = (WAVE_X0 + WAVE_X1) / 2;
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  WAVES.forEach((w, wi) => {
+    ctx.beginPath();
+    for (let x = cx - half; x <= cx + half; x += 4) {
+      let u = ((x - WAVE_X0) / (WAVE_X1 - WAVE_X0)) * 4 - 2;
+      const att = (4 / (4 + u ** 4)) ** 4;
+      const y = WAVE_Y + Math.sin(u * w.f * Math.PI + t * w.sp + w.ph) * w.a * att * amp;
+      x === cx - half ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = `rgba(${w.c},${0.85 * fadeOut})`;
+    ctx.lineWidth = wi === 0 ? 3.5 + build * 3 : 2.5;
+    ctx.shadowColor = `rgba(${w.c},1)`;
+    ctx.shadowBlur = 24 + build * 30;
+    ctx.stroke();
+  });
+  // 中心高光核
+  const core = ctx.createRadialGradient(cx, WAVE_Y, 0, cx, WAVE_Y, 260 + build * 200);
+  core.addColorStop(0, `rgba(255,220,200,${(0.25 + build * 0.5) * fadeOut * draw})`);
+  core.addColorStop(1, "rgba(255,220,200,0)");
+  ctx.fillStyle = core;
+  ctx.fillRect(0, 0, 1920, 1080);
+  ctx.restore();
+}
+
+/* ═════════════ B：字粒子落成转写 ═════════════ */
+const FONT = COPY.font;
+const ENTRIES = COPY.entries.map((e, i) => ({ ...e, color: ["#5cc08f", "#a78bfa", "#6b9ef0"][i], time: ["01:00", "03:00", "06:00"][i], y: [268, 488, 708][i] }));
+const SUMS = COPY.sums;
+const TX = 170, TW = 800, ROW = 54;
+let glyphs = [], dust = [], hlRects = [];
+/** 相邻两字开始落下的间隔：字多（英文）时压缩，保证整段约 2.2 秒落完。 */
+let STEP = 0.024;
+function layoutGlyphs() {
+  ctx.font = FONT;
+  const rand = rng(7);
+  let order = 0;
+  ENTRIES.forEach((en, ei) => {
+    let x = TX, row = 0;
+    const chs = [...en.text];
+    const hlStart = en.text.indexOf(en.hl), hlEnd = hlStart + en.hl.length;
+    const hlG = [];
+    chs.forEach((ch, ci) => {
+      const w = ctx.measureText(ch).width;
+      if (LANG === "en") {
+        // 英文按词换行：词首判断整词放不放得下；行首的空格不占位
+        const wordStart = ch !== " " && (ci === 0 || chs[ci - 1] === " ");
+        if (wordStart) {
+          const word = en.text.slice(ci).split(" ")[0];
+          if (x + ctx.measureText(word).width > TX + TW) { x = TX; row++; }
+        }
+        if (ch === " " && x === TX) return;
+      } else if (x + w > TX + TW && !"，。、：；！？".includes(ch)) {
+        // 标点不另起一行（避头尾）
+        x = TX; row++;
+      }
+      const g = {
+        ch, x, y: en.y + 86 + row * ROW, w, ei, order: order++,
+        sx: L(WAVE_X0 + 100, WAVE_X1 - 100, rand()), vx: (rand() - 0.5) * 1500, vy: (rand() - 0.5) * 1100,
+        rot: (rand() - 0.5) * 3, hl: ci >= hlStart && ci < hlEnd
+      };
+      g.sy = WAVE_Y + (rand() - 0.5) * 120;
+      glyphs.push(g);
+      if (g.hl) hlG.push(g);
+      x += w;
+    });
+    const a = hlG[0], b = hlG[hlG.length - 1];
+    if (a.y !== b.y) console.warn("高亮短语跨行了，请改短：", en.hl);
+    hlRects.push({ x: a.x - 8, y: a.y - 38, w: b.x + b.w - a.x + 16, h: 50 });
+  });
+  STEP = Math.min(0.024, 2.2 / (glyphs.length - 1));
+  const pool = ENTRIES.map((e) => e.text).join("").replace(/\s/g, "");
+  for (let i = 0; i < 150; i++) {
+    dust.push({
+      ch: pool[Math.floor(rand() * pool.length)], sx: L(WAVE_X0, WAVE_X1, rand()), sy: WAVE_Y + (rand() - 0.5) * 160,
+      vx: (rand() - 0.5) * 2600, vy: (rand() - 0.5) * 1800, rot: (rand() - 0.5) * 6, s: 0.4 + rand() * 0.9, life: 0.8 + rand() * 1.2
+    });
+  }
+}
+const landTime = (g) => TB + 0.42 + g.order * STEP + 0.85;
+function drawGlyphs(t) {
+  if (t < TB) return;
+  const dt = t - TB;
+  const k = 2.6, drag = (1 - Math.exp(-k * dt)) / k;
+  ctx.save();
+  ctx.font = FONT;
+  ctx.textBaseline = "alphabetic";
+  // 尘埃：飞散后淡去
+  for (const d of dust) {
+    const a = (1 - R(dt, 0, d.life)) * R(dt, 0, 0.08);
+    if (a <= 0) continue;
+    ctx.save();
+    ctx.globalAlpha = a * 0.8;
+    ctx.translate(d.sx + d.vx * drag, d.sy + d.vy * drag + dt * dt * 40);
+    ctx.rotate(d.rot * dt);
+    ctx.scale(d.s, d.s);
+    ctx.fillStyle = "#ef7f61";
+    ctx.shadowColor = "#ef7f61"; ctx.shadowBlur = 10;
+    ctx.fillText(d.ch, 0, 0);
+    ctx.restore();
+  }
+  // 重点高亮（C 段）
+  hlRects.forEach((r, i) => {
+    const p = E.inOutCubic(R(t, 12.7 + i * 0.32, 13.15 + i * 0.32));
+    if (p <= 0) return;
+    ctx.fillStyle = `rgba(239,127,97,${0.34 - 0.14 * R(t, 13.6 + i * 0.45, 14.4 + i * 0.45)})`;
+    ctx.beginPath();
+    ctx.roundRect(r.x, r.y, r.w * p, r.h, 8);
+    ctx.fill();
+  });
+  // 正文字
+  for (const g of glyphs) {
+    const t0 = TB + 0.42 + g.order * STEP;
+    const p = E.inOutCubic(R(t, t0, t0 + 0.85));
+    const ex = g.sx + g.vx * drag * 0.55, ey = g.sy + g.vy * drag * 0.55 + Math.sin(dt * 3 + g.order) * 30 * (1 - p);
+    const x = L(ex, g.x, p), y = L(ey, g.y, p);
+    const settle = R(t, t0 + 0.85, t0 + 1.25);
+    ctx.save();
+    ctx.globalAlpha = R(dt, 0, 0.12);
+    ctx.translate(x, y);
+    ctx.rotate(g.rot * (1 - p));
+    const s = L(0.55, 1, p);
+    ctx.scale(s, s);
+    const hlOn = g.hl && t > 12.7;
+    ctx.fillStyle = hlOn ? "#ffffff" : settle >= 1 ? "#e9e2da" : mixColor("ef7f61", "e9e2da", settle);
+    if (p < 1) { ctx.shadowColor = "#ef7f61"; ctx.shadowBlur = 18 * (1 - p); }
+    ctx.fillText(g.ch, 0, 0);
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+/* B/C 的 DOM 部件 */
+const hdrEls = ENTRIES.map((en) => {
+  const d = document.createElement("div");
+  d.className = "abs hdr";
+  d.style.left = TX + "px"; d.style.top = en.y + "px";
+  d.innerHTML = `<div class="av" style="background:${en.color}">${en.ini}</div><span class="nm">${en.who}</span><span class="tm">${en.time}</span>`;
+  $("hdrs").appendChild(d);
+  return d;
+});
+const cardEls = SUMS.map((s, i) => {
+  const d = document.createElement("div");
+  d.className = "abs card";
+  d.innerHTML = `<div class="ph">${ENTRIES[i].hl}</div><div class="ct"><div class="num">${i + 1}</div><span>${s}</span></div>`;
+  $("cards").appendChild(d);
+  return d;
+});
+const cap1 = chars($("cap1"), COPY.cap1);
+const cap2 = chars($("cap2"), COPY.cap2);
+const a1 = chars($("a1"), COPY.a1);
+const a2 = chars($("a2"), COPY.a2);
+// 录音胶囊紧跟在标题后面（英文标题长短不同）
+$("pill").style.left = 170 + Math.max($("cap1").offsetWidth, $("cap2").offsetWidth, 520) + 52 + "px";
+
+function sceneStage(t) {
+  const on = t < 20.2;
+  vis($("stage"), on);
+  if (!on) return;
+  // 开场字
+  charsIn(a1, t, 1.5, 0.07, 0.6, 2.75, 0.35);
+  charsIn(a2, t, 2.95, 0.06, 0.6, 4.45, 0.4);
+  // 标题槽：同一个位置“翻”到下一句
+  const roll = spring(t - 12.9, 13, 0.78);
+  $("cap1").style.transform = `translateY(${-84 * roll}px)`;
+  $("cap2").style.transform = `translateY(${-84 * roll}px)`;
+  charsIn(cap1, t, 6.2, 0.05, 0.55);
+  cap2.forEach((s) => { s.style.opacity = R(t, 12.9, 13.2); });
+  // 录音胶囊与计时
+  const pp = E.outCubic(R(t, 5.9, 6.5));
+  css($("pill"), { opacity: pp, transform: `translateY(${(1 - pp) * 16}px)`, filter: `blur(${(1 - pp) * 8}px)` });
+  const secs = Math.floor(L(0, 372, R(t, 6, 9.3)) + Math.max(0, t - 9.3));
+  $("timer").textContent = `${String(Math.floor(secs / 60)).padStart(2, "0")}:${String(secs % 60).padStart(2, "0")}`;
+  $("pill").querySelector("i").style.opacity = 0.45 + 0.55 * (Math.sin(t * 6) * 0.5 + 0.5);
+  // 发言人
+  hdrEls.forEach((el, i) => {
+    const first = glyphs.find((g) => g.ei === i);
+    const p = E.outCubic(R(t, landTime(first) - 0.5, landTime(first) - 0.05));
+    css(el, { opacity: p, transform: `translateX(${(1 - p) * -24}px)`, filter: `blur(${(1 - p) * 6}px)` });
+  });
+  // 纪要列
+  const sh = E.outCubic(R(t, 12.95, 13.5));
+  css($("sumHead"), { opacity: sh, transform: `translateY(${(1 - sh) * 20}px)`, filter: `blur(${(1 - sh) * 8}px)` });
+  let tagX = 1060;
+  [0, 1, 2].forEach((i) => {
+    const el = $("tag" + i);
+    const p = spring(t - 13.2 - i * 0.09, 16, 0.6);
+    el.style.left = tagX + "px";
+    tagX += el.offsetWidth + 12;
+    css(el, { opacity: C(p * 1.5), transform: `scale(${L(0.6, 1, p)})` });
+  });
+  // 共享元素：高亮短语原地“抽出”，划弧飞到右栏变成纪要卡
+  cardEls.forEach((el, i) => {
+    const ts = 13.45 + i * 0.42;
+    const p = spring(t - ts, 9.5, 0.74);
+    const lin = R(t, ts, ts + 0.8);
+    if (t < ts) { el.style.display = "none"; return; }
+    el.style.display = "block";
+    const a = hlRects[i], b = { x: 1060, y: 372 + i * 106, w: 690, h: 90 };
+    const x = L(a.x, b.x, p), y = L(a.y, b.y, p) - Math.sin(Math.PI * C(lin)) * 110, w = L(a.w, b.w, C(p)), h = L(a.h, b.h, C(p));
+    const lift = Math.sin(Math.PI * C(lin));
+    css(el, {
+      left: x + "px", top: y + "px", width: w + "px", height: h + "px",
+      background: `rgba(${Math.round(L(239, 29, C(p)))},${Math.round(L(127, 25, C(p)))},${Math.round(L(97, 22, C(p)))},${L(0.55, 1, C(p))})`,
+      border: `1px solid rgba(255,255,255,${L(0, 0.08, C(p))})`,
+      boxShadow: `0 ${20 * lift}px ${60 * lift}px rgba(0,0,0,${0.5 * lift}), 0 0 ${40 * lift}px rgba(239,127,97,${0.35 * lift})`,
+      transform: `scale(${1 + lift * 0.05})`
+    });
+    el.querySelector(".ph").style.opacity = 1 - R(lin, 0.1, 0.45);
+    const ct = el.querySelector(".ct");
+    ct.style.opacity = R(lin, 0.4, 0.8);
+    ct.style.filter = `blur(${(1 - R(lin, 0.4, 0.8)) * 6}px)`;
+  });
+  const al = E.outCubic(R(t, 15.0, 15.5));
+  css($("actLabel"), { opacity: al, transform: `translateY(${(1 - al) * 14}px)` });
+  const ac = spring(t - 15.25, 12, 0.62);
+  css($("actCard"), { opacity: C(ac * 2), transform: `translateX(${(1 - ac) * 60}px) scale(${L(0.92, 1, ac)})` });
+
+  // 舞台整体：轻推 → D 段被“拉远”进窗口
+  const drift = R(t, 12.5, 18.6); // 剪辑点之后才开始推，避免跳帧
+  const pull = E.inOutCubic(R(t, 18.5, 20.0));
+  const s = L(1, 1.035, drift) * L(1, 0.44, pull);
+  css($("stage"), {
+    transform: `translateY(${pull * -30}px) scale(${s})`,
+    opacity: 1 - E.inCubic(R(t, 18.9, 20.0)),
+    filter: pull > 0 ? `blur(${pull * 6}px)` : "none"
+  });
+
+  ctx.clearRect(0, 0, 1920, 1080);
+  drawWave(t);
+  drawGlyphs(t);
+}
+
+/* ═════════════ D：实机窗口 ═════════════ */
+const capD = chars($("capD"), COPY.capD);
+// 录音条中心在窗口内的位置（1440×900 坐标）
+const REC = { x: 546, y: 851 };
+function sceneD(t) {
+  const on = t > 18.4 && t < 26.0;
+  vis($("sceneD"), on);
+  if (!on) return;
+  const inP = E.outCubic(R(t, 18.5, 20.1));
+  const tilt = E.inOutCubic(R(t, 19.7, 22.2));
+  const swing = E.inOutSine(R(t, 22.0, 23.7));
+  const level = E.inOutCubic(R(t, 23.4, 24.4));
+  const dive = R(t, 23.8, 25.45);
+  let rx = L(0, 16, tilt) + L(0, -4, swing), ry = L(0, -20, tilt) + L(0, 32, swing), rz = L(0, 3, tilt) - L(0, 4, swing);
+  rx *= 1 - level; ry *= 1 - level; rz *= 1 - level;
+  const ds = L(1, 7.5, E.inExpo(dive) * 0.9 + E.inOutCubic(dive) * 0.1);
+  const center = E.inOutCubic(R(t, 23.5, 24.6));
+  const dx = (REC.x - 720) * ds * center, dy = (REC.y - 450) * ds * center;
+  const s = L(2.25, 1, inP) * L(1, 0.86, tilt) * L(1, 1 / 0.86, level) * ds;
+  css($("win"), {
+    opacity: E.outCubic(R(t, 18.5, 19.4)),
+    transform: `translate(${-dx}px, ${-dy + L(0, -12, tilt)}px) rotateX(${rx}deg) rotateY(${ry}deg) rotateZ(${rz}deg) scale(${s})`,
+    filter: `blur(${((1 - inP) * 16 + E.inExpo(dive) * 10).toFixed(2)}px) brightness(${1 + E.inExpo(dive) * 0.8})`
+  });
+  $("refl").style.opacity = 0.16 * (1 - level);
+  const g = R(t, 20.2, 21.6);
+  $("glareBar").style.left = `${L(-40, 120, E.inOutSine(g))}%`;
+  $("glareBar").style.opacity = g > 0 && g < 1 ? 1 : 0;
+  charsIn(capD, t, 20.7, 0.04, 0.5, 23.2, 0.4);
+  $("sceneD").style.opacity = 1 - R(t, 25.3, 25.8);
+}
+
+/* ═════════════ E：能力快切 ═════════════ */
+const EB = [25.5, 27.85, 30.2, 32.55, 34.9, 37.2];
+const ET = COPY.et;
+const ES = COPY.es;
+ET.forEach((s, i) => {
+  const d = document.createElement("div"); d.textContent = s; $("eInner").appendChild(d);
+  const n = document.createElement("div"); n.textContent = `0${i + 1} / 05`; $("eNumInner").appendChild(n);
+});
+const eSubEls = ES.map((s) => { const d = document.createElement("div"); d.className = "abs eSub"; d.textContent = s; $("eSubs").appendChild(d); return d; });
+const rollPos = (t) => [1, 2, 3, 4].reduce((acc, i) => acc + spring(t - EB[i], 15, 0.68), 0);
+
+// E1：双轨波形与 8 秒块
+const cE = $("cvE").getContext("2d");
+function drawE1(t) {
+  const lt = t - EB[0];
+  cE.clearRect(0, 0, 820, 580);
+  const head = 700, speed = 260, barW = 10;
+  const off = Math.max(0, lt) * speed;
+  const lanes = [{ y: 130, c: "239,127,97", label: COPY.lanes[0], seed: 1 }, { y: 320, c: "107,158,240", label: COPY.lanes[1], seed: 9 }];
+  cE.font = LANG === "en" ? "600 24px system-ui" : '600 24px "PingFang SC"';
+  for (const ln of lanes) {
+    cE.fillStyle = "rgba(243,237,230,.9)";
+    cE.fillText(ln.label, 0, ln.y - 78);
+    cE.fillStyle = "rgba(255,255,255,.05)";
+    cE.beginPath(); cE.roundRect(0, ln.y - 60, 820, 120, 16); cE.fill();
+    for (let x = head; x > -barW; x -= barW) {
+      const idx = Math.floor((x - head + off) / barW) + 4000;
+      const age = (head - x) / speed;
+      if (age > lt + 0.4) continue;
+      const env = Math.abs(Math.sin(idx * 0.21 + ln.seed) * Math.sin(idx * 0.057 + ln.seed * 2));
+      const h = 8 + env * 92 * (0.4 + 0.6 * hash(idx + ln.seed * 99));
+      const fresh = C(1 - (head - x) / 120);
+      cE.fillStyle = `rgba(${ln.c},${0.45 + 0.55 * fresh})`;
+      cE.beginPath(); cE.roundRect(x, ln.y - h / 2, barW - 4, h, 3); cE.fill();
+    }
+    // 8 秒块分隔线
+    cE.strokeStyle = "rgba(255,255,255,.22)";
+    cE.setLineDash([4, 6]);
+    for (let k = 1; k < 40; k++) {
+      const x = head - (off - k * 130);
+      if (x > head || x < 0) continue;
+      cE.beginPath(); cE.moveTo(x, ln.y - 56); cE.lineTo(x, ln.y + 56); cE.stroke();
+    }
+    cE.setLineDash([]);
+  }
+  // 写入头
+  const pulse = 0.6 + 0.4 * Math.sin(lt * 8);
+  cE.fillStyle = `rgba(255,255,255,${0.7 * pulse + 0.3})`;
+  cE.shadowColor = "#fff"; cE.shadowBlur = 18;
+  cE.fillRect(head + 4, 50, 3, 340);
+  cE.shadowBlur = 0;
+  // 落盘的块：每完成一块，掉进下面的架子
+  const done = Math.floor(off / 130);
+  for (let k = 0; k < Math.min(done, 11); k++) {
+    const tk = EB[0] + ((k + 1) * 130) / speed;
+    const p = spring(t - tk, 16, 0.55);
+    const x = 10 + k * 72, y = L(380, 470, p);
+    cE.globalAlpha = C(p * 2);
+    cE.fillStyle = "#231d19"; cE.strokeStyle = "rgba(239,127,97,.6)"; cE.lineWidth = 1.5;
+    cE.beginPath(); cE.roundRect(x, y, 60, 60, 12); cE.fill(); cE.stroke();
+    cE.fillStyle = "rgba(239,127,97,.95)"; cE.fillRect(x + 14, y + 22, 32, 5);
+    cE.fillStyle = "rgba(107,158,240,.95)"; cE.fillRect(x + 14, y + 33, 24, 5);
+    cE.globalAlpha = 1;
+  }
+}
+
+// E2：本地引擎芯片
+const SVGNS = "http://www.w3.org/2000/svg";
+const chipPulses = [];
+(function buildChip() {
+  const svg = $("chipSvg");
+  const mk = (tag, attrs, parent = svg) => { const e = document.createElementNS(SVGNS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); parent.appendChild(e); return e; };
+  const cx = 410, cy = 260;
+  for (let i = 0; i < 6; i++) {
+    const yIn = cy - 75 + i * 30;
+    const yl = 90 + i * 66, yr = 70 + i * 74;
+    const dl = `M0 ${yl} C 160 ${yl}, 170 ${yIn}, ${cx - 110} ${yIn}`;
+    const dr = `M${cx + 110} ${yIn} C 650 ${yIn}, 660 ${yr}, 820 ${yr}`;
+    for (const [d, col, dir] of [[dl, "#ef7f61", 1], [dr, "#f3ede6", 1]]) {
+      mk("path", { d, stroke: "rgba(255,255,255,.08)", "stroke-width": 2, fill: "none" });
+      const p = mk("path", { d, stroke: col, "stroke-width": 3, fill: "none", "stroke-linecap": "round", style: `filter:drop-shadow(0 0 6px ${col})` });
+      chipPulses.push({ p, len: p.getTotalLength(), i, side: col === "#ef7f61" ? 0 : 1 });
+    }
+  }
+  mk("rect", { x: cx - 110, y: cy - 110, width: 220, height: 220, rx: 34, fill: "#1c1714", stroke: "#ef7f61", "stroke-width": 3, id: "chipBody" });
+  for (let i = 0; i < 5; i++) {
+    for (const [x, y, w, h] of [[cx - 70 + i * 32, cy - 124, 12, 14], [cx - 70 + i * 32, cy + 110, 12, 14]]) mk("rect", { x, y, width: w, height: h, rx: 3, fill: "#5a463d" });
+  }
+  const bars = [26, 52, 80, 52, 26];
+  bars.forEach((h, i) => mk("rect", { x: cx - 52 + i * 22, y: cy - 20 - h / 2, width: 12, height: h, rx: 6, fill: "#ef7f61", class: "chipBar" }));
+  mk("text", { x: cx, y: cy + 74, "text-anchor": "middle", "font-size": 30, "font-weight": 600, fill: "#f3ede6", "font-family": LANG === "en" ? "system-ui" : "PingFang SC" }).textContent = COPY.chip;
+  const pills = [["whisper.cpp", cx - 250], ["FunASR Paraformer", cx + 30]];
+  pills.forEach(([label, x], i) => {
+    const g = mk("g", { class: "chipPill", transform: `translate(${x} 450)` });
+    mk("rect", { width: i ? 260 : 210, height: 52, rx: 26, fill: "#221d19", stroke: "#4a3c34" }, g);
+    mk("text", { x: (i ? 260 : 210) / 2, y: 34, "text-anchor": "middle", "font-size": 24, "font-weight": 600, fill: "#f3ede6", "font-family": "SF Mono, Menlo" }, g).textContent = label;
+  });
+})();
+function drawE2(t) {
+  const lt = t - EB[1];
+  for (const c of chipPulses) {
+    const seg = 70, speed = 520;
+    const phase = (lt * speed + c.i * 97 + c.side * 40) % (c.len + 300);
+    c.p.setAttribute("stroke-dasharray", `${seg} ${c.len + 400}`);
+    c.p.setAttribute("stroke-dashoffset", `${-(phase - seg)}`);
+    c.p.style.opacity = c.side ? R(lt, 0.35, 0.6) : 1;
+  }
+  document.querySelectorAll(".chipBar").forEach((b, i) => {
+    const s = 0.55 + 0.45 * Math.abs(Math.sin(lt * 7 + i * 1.3));
+    b.style.transform = `scaleY(${s})`; b.style.transformBox = "fill-box"; b.style.transformOrigin = "center";
+  });
+  document.querySelectorAll(".chipPill").forEach((g, i) => {
+    const p = spring(lt - 0.25 - i * 0.12, 14, 0.6);
+    g.style.opacity = C(p * 1.6);
+    g.firstChild.setAttribute("stroke", (Math.floor(lt * 1.4) % 2 === i) ? "#ef7f61" : "#4a3c34");
+  });
+  const glow = 0.5 + 0.5 * Math.sin(lt * 5);
+  $("chipBody").style.filter = `drop-shadow(0 0 ${10 + glow * 18}px rgba(239,127,97,.6))`;
+}
+
+// E3：声纹时间线
+const SPK = [
+  { c: "#5cc08f", segs: [[0.02, 0.2], [0.52, 0.68]] },
+  { c: "#a78bfa", segs: [[0.22, 0.37], [0.7, 0.84]] },
+  { c: "#6b9ef0", segs: [[0.39, 0.5], [0.86, 0.98]] }
+].map((s, k) => ({ ...s, n: COPY.entries[k].who, i: COPY.entries[k].ini }));
+const spkEls = SPK.map((s, r) => {
+  const row = document.createElement("div");
+  row.className = "trackRow"; row.style.top = 100 + r * 140 + "px";
+  row.innerHTML = `<div class="av" style="background:${s.c}">${s.i}</div><div class="nm">${s.n}</div><div class="track">${s.segs.map(() => `<div class="seg" style="background:${s.c};box-shadow:0 0 18px ${s.c}"></div>`).join("")}</div>`;
+  $("tracks").appendChild(row);
+  return row;
+});
+function drawE3(t) {
+  const p = E.inOutSine(R(t, EB[2] + 0.15, EB[3] - 0.05));
+  $("playhead").style.left = 200 + 600 * p + "px";
+  SPK.forEach((s, r) => {
+    const row = spkEls[r];
+    const segEls = row.querySelectorAll(".seg");
+    let active = 0;
+    s.segs.forEach(([a, b], k) => {
+      const w = C((p - a) / (b - a));
+      segEls[k].style.left = a * 600 + "px";
+      segEls[k].style.width = (b - a) * 600 * w + "px";
+      if (p >= a && p <= b + 0.02) active = 1;
+    });
+    const firstT = EB[2] + 0.15 + s.segs[0][0] * 2.2;
+    const pop = spring(t - firstT + 0.25, 15, 0.55);
+    const av = row.querySelector(".av");
+    av.style.transform = `scale(${L(0.3, 1, pop) * (1 + active * 0.1)})`;
+    av.style.opacity = C(pop * 2);
+    av.style.boxShadow = active ? `0 0 0 6px ${s.c}33, 0 0 30px ${s.c}` : "none";
+    row.querySelector(".nm").style.opacity = 0.55 + 0.45 * active;
+  });
+}
+
+// E4：事实核验
+function drawE4(t) {
+  const lt = t - EB[3];
+  const c = E.outCubic(R(lt, 0, 0.6));
+  $("mCard").style.transform = `rotateY(${L(-18, -6, c)}deg) rotateX(${L(8, 3, c)}deg)`;
+  const st = lt - 0.75;
+  const p = spring(st, 18, 0.45);
+  css($("stamp"), { opacity: C(st * 8), transform: `rotate(-9deg) scale(${L(2.6, 1, p)})`, filter: `blur(${(1 - C(p)) * 6}px)` });
+  const sh = R(st, 0.05, 0.75);
+  css($("shock"), { opacity: sh > 0 ? (1 - sh) * 0.9 : 0, transform: `scale(${L(0.4, 2.6, E.outCubic(sh))})` });
+}
+
+// E5：视觉海报 + 导出格式迸出
+const FMTS = ["Markdown", "PDF", "DOCX", "SRT", "VTT", "JSON", "ZIP"];
+const fmtEls = FMTS.map((f) => { const d = document.createElement("div"); d.className = "abs fmt"; d.innerHTML = `<b>↗</b>${f}`; $("fmts").appendChild(d); return d; });
+function drawE5(t) {
+  const lt = t - EB[4];
+  const c = E.outCubic(R(lt, 0, 0.7));
+  $("poster").style.transform = `rotateY(${L(28, 10, c) - R(lt, 0.7, 2.4) * 6}deg) rotateX(${L(10, 4, c)}deg) scale(${L(0.85, 1, c)})`;
+  fmtEls.forEach((el, i) => {
+    const p = spring(lt - 0.55 - i * 0.07, 12, 0.6);
+    const ang = -Math.PI * 0.95 + (i / (FMTS.length - 1)) * Math.PI * 1.9;
+    const tx = 410 + Math.cos(ang) * 400, ty = 290 + Math.sin(ang) * 250;
+    const x = L(410, tx, p), y = L(290, ty, p) + Math.sin(lt * 2 + i) * 6 * C(p);
+    css(el, { left: x + "px", top: y + "px", transform: `translate(-50%,-50%) scale(${L(0.2, 1, C(p))})`, opacity: C(p * 2) });
+  });
+}
+const E_DRAW = [drawE1, drawE2, drawE3, drawE4, drawE5];
+
+function sceneE(t) {
+  const on = t > 25.0 && t < 37.8;
+  vis($("sceneE"), on);
+  if (!on) return;
+  // 进出
+  const ein = E.outCubic(R(t, 25.25, 25.95));
+  const eout = E.inCubic(R(t, 36.95, 37.55));
+  const pos = rollPos(t);
+  const vel = Math.abs(rollPos(t + 0.01) - pos) / 0.01;
+  css($("eInner"), { transform: `translateY(${-150 * pos}px)`, filter: `blur(${Math.min(9, vel * 1.6)}px)` });
+  css($("eNumInner"), { transform: `translateY(${-44 * pos}px)` });
+  for (const id of ["eRoll", "eNumRoll"]) css($(id), { opacity: ein * (1 - eout), transform: `translateX(${(1 - ein) * -60 - eout * 80}px)`, filter: `blur(${(1 - ein) * 10 + eout * 12}px)` });
+  eSubEls.forEach((el, i) => {
+    const a = E.outCubic(R(t, EB[i] + 0.2, EB[i] + 0.6)), b = R(t, EB[i + 1] - 0.15, EB[i + 1] + 0.1);
+    const o = Math.max(0, a - b) * (i === 0 ? ein : 1) * (1 - eout);
+    css(el, { opacity: o, transform: `translateY(${(1 - a) * 18 - b * 10}px)`, filter: `blur(${(1 - a) * 6 + b * 6}px)` });
+  });
+  for (let i = 0; i < 5; i++) {
+    const el = $("v" + i);
+    const a = E.outCubic(R(t, EB[i] - 0.05, EB[i] + 0.5));
+    const b = i < 4 ? E.inCubic(R(t, EB[i + 1] - 0.25, EB[i + 1] + 0.05)) : eout;
+    const o = Math.max(0, a - b);
+    el.style.display = o > 0.001 ? "block" : "none";
+    if (o <= 0.001) continue;
+    css(el, { opacity: o, transform: `translateY(${(1 - a) * 50}px) scale(${L(0.9, 1, a) * L(1, 1.06, b)})`, filter: `blur(${(1 - a) * 14 + b * 12}px)` });
+    E_DRAW[i](t);
+  }
+}
+
+/* ═════════════ F：3D 视图环 ═════════════ */
+const PANELS = ["product-workspace-dark", "product-minutes", "product-transcript-dark", "product-visual-summary", "product-workspace", "product-minutes-dark", "product-transcript", "product-visual-summary-dark"];
+const panelEls = PANELS.map((n) => {
+  const d = document.createElement("div"); d.className = "panel";
+  d.innerHTML = `<img src="../src/assets/${n}.webp" alt="">`;
+  $("ring").appendChild(d); return d;
+});
+const RING_R = 1130;
+function sceneF(t) {
+  const on = t > 36.9 && t < 42.5;
+  vis($("sceneF"), on);
+  if (!on) return;
+  const inP = E.outQuint(R(t, 36.95, 38.6));
+  const spin = -300 * (1 - E.outCubic(R(t, 36.95, 40.0))) - (t - 37) * 9;
+  const collapse = E.inExpo(R(t, 40.9, 42.15));
+  const z = L(-6200, -1500, inP);
+  const r = RING_R * (1 - collapse);
+  css($("ring"), { transform: `translateZ(${z}px) rotateX(${L(-14, -7, inP)}deg) rotateY(${spin - collapse * 220}deg) scale(${1 - collapse * 0.9})` });
+  panelEls.forEach((el, i) => {
+    const ang = i * 45;
+    const world = ((ang + spin) % 360 + 540) % 360 - 180;
+    const face = Math.cos((world * Math.PI) / 180);
+    el.style.transform = `rotateY(${ang}deg) translateZ(${r}px)`;
+    el.style.filter = `brightness(${(0.3 + 0.7 * C(face)).toFixed(3)})`;
+  });
+  $("sceneF").style.opacity = E.outCubic(R(t, 36.95, 37.5)) * (1 - R(t, 41.9, 42.3));
+}
+
+/* ═════════════ G：隐私边界 ═════════════ */
+const cG = $("cvG").getContext("2d");
+const BOX = { x0: 478, x1: 1442, y0: 188, y1: 752 };
+const dots = [];
+(() => { const r = rng(42); for (let i = 0; i < 90; i++) dots.push({ a: r() * Math.PI * 2, v: 280 + r() * 520, s: 2 + r() * 5, c: r() < 0.6 ? "239,127,97" : r() < 0.5 ? "243,237,230" : "107,158,240" }); })();
+/** 在 [a, b] 间来回反射：确定性的弹边。 */
+function fold(v, a, b) { const w = b - a; let u = ((v - a) % (2 * w) + 2 * w) % (2 * w); return a + (u > w ? 2 * w - u : u); }
+const capG = chars($("capG"), COPY.capG);
+function sceneG(t) {
+  const on = t > 41.9 && t < 47.4;
+  vis($("sceneG"), on);
+  if (!on) return;
+  const draw = E.inOutCubic(R(t, 42.15, 43.1));
+  const morphStart = 46.25;
+  const boxOn = t < morphStart + 0.02 ? 1 : 0;
+  for (const id of ["box", "boxGlow"]) {
+    $(id).setAttribute("stroke-dasharray", `${draw} 1`);
+    $(id).style.opacity = boxOn * (id === "boxGlow" ? 0.35 + 0.25 * Math.sin(t * 4) : 1);
+  }
+  // 点：从中心炸开，在边界内来回弹；末尾被吸回中心
+  const lt = t - 42.05;
+  const gather = E.inCubic(R(t, 45.4, 46.3));
+  cG.clearRect(0, 0, 1920, 1080);
+  cG.save();
+  cG.globalCompositeOperation = "lighter";
+  for (const d of dots) {
+    if (lt < 0) break;
+    const dist = d.v * (1 - Math.exp(-0.9 * lt)) / 0.9 + lt * 120;
+    let x = fold(960 + Math.cos(d.a) * dist, BOX.x0, BOX.x1), y = fold(470 + Math.sin(d.a) * dist, BOX.y0, BOX.y1);
+    x = L(x, 960, gather); y = L(y, 470, gather);
+    const a = R(lt, 0, 0.15) * (1 - gather * 0.6);
+    cG.fillStyle = `rgba(${d.c},${0.85 * a})`;
+    cG.shadowColor = `rgba(${d.c},1)`; cG.shadowBlur = 14;
+    cG.beginPath(); cG.arc(x, y, d.s * L(1, 0.4, gather), 0, Math.PI * 2); cG.fill();
+  }
+  cG.restore();
+  // 锁：落下扣合
+  const lk = spring(t - 43.0, 12, 0.6);
+  const shut = spring(t - 43.75, 22, 0.45);
+  const lockOut = E.inCubic(R(t, 45.6, 46.2));
+  $("lock").setAttribute("transform", `translate(960 470) scale(${L(0.4, 1.2, lk) * (1 - lockOut)})`);
+  $("lock").style.opacity = C(lk * 2) * (1 - lockOut);
+  $("shackle").setAttribute("transform", `translate(0 ${L(-22, 0, shut)})`);
+  const ring = R(t, 43.8, 44.7);
+  $("lockRing").setAttribute("r", L(120, 220, E.outCubic(ring)));
+  $("lockRing").style.opacity = ring > 0 && ring < 1 ? 1 - ring : 0;
+  charsIn(capG, t, 43.5, 0.03, 0.5, 45.7, 0.4);
+}
+
+/* ═════════════ H：收成 App 图标 ═════════════ */
+const word = chars($("word"), "MinuteFlow");
+const tagH = chars($("tagH"), COPY.tagH);
+function sceneH(t) {
+  const on = t > 46.2;
+  vis($("sceneH"), on);
+  if (!on) return;
+  // 隐私边框原样接手，再形变成图标外形
+  const p = spring(t - 46.3, 9.5, 0.7);
+  const a = { x: 460, y: 170, w: 1000, h: 600, r: 40 }, b = { x: 835, y: 295, w: 250, h: 250, r: 58 };
+  const w = L(a.w, b.w, p), h = L(a.h, b.h, p);
+  const cx = 960, cy = L(470, 420, p);
+  css($("morph"), { left: cx - w / 2 + "px", top: cy - h / 2 + "px", width: w + "px", height: h + "px", borderRadius: L(a.r, b.r, C(p)) + "px", opacity: 1 - R(t, 47.15, 47.4) });
+  $("morphFill").style.opacity = E.inOutCubic(R(t, 46.55, 47.05));
+  const ic = R(t, 46.95, 47.25);
+  const bump = spring(t - 47.05, 11, 0.38);
+  const breath = 1 + 0.012 * Math.sin((t - 47) * 2.2) * R(t, 48, 49);
+  css($("icon"), { opacity: ic, transform: `translateY(${-R(t, 47.6, 48.6) * 0 }px) scale(${(0.97 + 0.03 * bump) * breath})` });
+  const gl = $("g3");
+  css(gl, { transform: `translate(960px, 420px) scale(${L(0.2, 0.75, E.outCubic(R(t, 46.6, 47.8)))})`, opacity: 0.85 * R(t, 46.6, 47.3) });
+  charsIn(word, t, 47.45, 0.05, 0.65);
+  charsIn(tagH, t, 48.35, 0.045, 0.6);
+  const f = E.outCubic(R(t, 49.4, 50.1));
+  css($("footH"), { opacity: f, transform: `translateY(${(1 - f) * 16}px)`, filter: `blur(${(1 - f) * 6}px)` });
+}
+
+/* ═════════════ 主循环 ═════════════ */
+function seek(filmT) {
+  const t = storyTime(C(filmT, 0, DURATION));
+  drawGlows(t);
+  sceneStage(t);
+  sceneD(t);
+  sceneE(t);
+  sceneF(t);
+  sceneG(t);
+  sceneH(t);
+  $("bgLayer").style.opacity = 1 - E.inCubic(R(t, 51.6, 53)) * 0.6;
+  $("fade").style.opacity = Math.max(1 - R(t, 0, 0.35), E.inOutSine(R(t, 51.9, 53)));
+}
+window.seek = seek;
+window.DURATION = DURATION;
+window.filmReady = (async () => {
+  await document.fonts.load(FONT);
+  await Promise.all([...document.images].map((im) => im.decode().catch(() => {})));
+  layoutGlyphs();
+  seek(0);
+  return true;
+})();
+
+/* 预览模式：浏览器里直接播放 */
+const RENDER = new URLSearchParams(location.search).has("render");
+if (!RENDER) {
+  const film = $("film");
+  const fit = () => { const s = Math.min(innerWidth / 1920, (innerHeight - 36) / 1080); film.style.transform = `scale(${s})`; film.style.marginBottom = "36px"; };
+  addEventListener("resize", fit); fit();
+  const hud = document.createElement("div");
+  hud.id = "hud"; hud.innerHTML = `<span id="tc">0.00</span><div id="bar"><i></i></div><span>空格 播放/暂停 · ←/→ ±1s</span>`;
+  document.body.appendChild(hud);
+  let t = Number(new URLSearchParams(location.search).get("t") || 0), playing = true, last = performance.now();
+  const bar = $("bar");
+  bar.addEventListener("pointerdown", (e) => {
+    const set = (ev) => { const r = bar.getBoundingClientRect(); t = C((ev.clientX - r.left) / r.width) * DURATION; };
+    set(e); bar.setPointerCapture(e.pointerId); bar.onpointermove = set; bar.onpointerup = () => (bar.onpointermove = null);
+  });
+  addEventListener("keydown", (e) => {
+    if (e.code === "Space") playing = !playing;
+    if (e.code === "ArrowRight") t += 1;
+    if (e.code === "ArrowLeft") t -= 1;
+    t = C(t, 0, DURATION);
+  });
+  window.filmReady.then(() => {
+    const loop = (now) => {
+      if (playing) { t += (now - last) / 1000; if (t > DURATION) t = 0; }
+      last = now;
+      seek(t);
+      $("tc").textContent = t.toFixed(2);
+      bar.firstChild.style.width = (t / DURATION) * 100 + "%";
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  });
+}
+</script>
+</body>
+</html>

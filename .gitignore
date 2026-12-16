@@ -43,3 +43,6 @@ resources/bin/
 eval/asr/.cache/
 eval/asr/private/
 eval/asr/reports/
+
+# 宣传片导出产物（源码在 promo/，网页版在 src/assets/film/）
+/promo/out/

@@ -1,7 +1,7 @@
 /**
  * 官网首页：一条从「声音」到「交付」的滚动叙事。
  *
- * Hero（声波带 → 产品窗随滚动从倾斜放平）→ 置顶滚动演示（转写 → 声纹与校对 → 核验纪要）
+ * Hero（声波带 → 产品窗随滚动从倾斜放平；「观看宣传片」从按钮展开播放器）→ 置顶滚动演示（转写 → 声纹与校对 → 核验纪要）
  * → 四视图实机截图 → 能力 Bento（每格一个可运行的小演示）→ 可拨动的隐私数据流 → 平台 → 结尾 CTA。
  * 动效只表达来处、因果与层级；减弱动态效果时全部落在可读终态。
  */
@@ -32,6 +32,7 @@ import { LiveCaption } from "./fx/LiveCaption";
 import { StoryScroll } from "./fx/StoryScroll";
 import { Bento } from "./fx/Bento";
 import { PrivacyFlow } from "./fx/PrivacyFlow";
+import { FilmTrigger } from "./fx/FilmPlayer";
 
 const headline = ["会议在流动，", "好想法不再溜走。"];
 
@@ -133,6 +134,7 @@ export function LandingPage() {
             <a className="site-button site-button--ghost" href={siteHref("/pricing/")}>
               查看定价 <ArrowRight size={15} />
             </a>
+            <FilmTrigger />
           </div>
           <div className="hero__meta fx-rise" style={{ "--d": `${headlineDone - 60}ms` } as CSSProperties} aria-label="平台与隐私特性">
             <span><AppleLogo size={16} weight="fill" /> macOS 14.2+ 已公证</span>
