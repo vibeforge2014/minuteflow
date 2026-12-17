@@ -167,12 +167,12 @@ const SITE_STATES = [
 
 const APP_STATES = [
   // 先切到别的会议再切回：强制在 1440 宽度重新应用默认布局，消除上一次运行留下的面板状态。
-  { name: "review-minutes", steps: [closeOverlays, setSearch(""), click("button.meeting-row", 1), click("button.meeting-row", 0), click("[role=tab]", 0)] },
+  { name: "review-minutes", steps: [closeOverlays, setSearch(""), click("button.lib-row", 1), click("button.lib-row", 0), click("[role=tab]", 0)] },
   { name: "review-transcript", steps: [click("[role=tab]", 1)] },
   { name: "more-menu", steps: [click("[role=tab]", 0), click("[aria-label='更多会议操作']")] },
   { name: "export-dialog", steps: [closeOverlays, click(".export-wrap button", 0)] },
-  { name: "meeting-2", steps: [closeOverlays, closeOverlays, click("button.meeting-row", 1)] },
-  { name: "meeting-3", steps: [click("button.meeting-row", 2)] },
+  { name: "meeting-2", steps: [closeOverlays, closeOverlays, click("button.lib-row", 1)] },
+  { name: "meeting-3", steps: [click("button.lib-row", 2)] },
   { name: "settings-general", steps: [click("[aria-label='打开设置']"), click(".settings-nav button", 0)] },
   { name: "settings-transcription", steps: [click(".settings-nav button", 1)] },
   { name: "settings-llm", steps: [click(".settings-nav button", 2)] },
@@ -181,7 +181,7 @@ const APP_STATES = [
   { name: "trash-dialog", steps: [closeOverlays, clickText(".sidebar button", "最近删除")] },
   { name: "new-meeting", steps: [closeOverlays, click(".new-meeting-more")] },
   { name: "search-empty", steps: [closeOverlays, setSearch("zz-no-such-meeting-zz")] },
-  { name: "narrow-review", viewport: [900, 760], steps: [setSearch(""), click("button.meeting-row", 0)] }
+  { name: "narrow-review", viewport: [900, 760], steps: [setSearch(""), click("button.lib-row", 0)] }
 ];
 const STATES = SITE ? SITE_STATES : APP_STATES;
 
@@ -216,9 +216,9 @@ await evaluate(closeOverlays);
 await evaluate(closeOverlays);
 await send("Emulation.clearDeviceMetricsOverride");
 await setViewport(1440, 900);
-await evaluate(click("button.meeting-row", 1));
+await evaluate(click("button.lib-row", 1));
 await sleep(300);
-await evaluate(click("button.meeting-row", 0));
+await evaluate(click("button.lib-row", 0));
 await sleep(300);
 await send("Emulation.clearDeviceMetricsOverride");
 await send("Emulation.setEmulatedMedia", { features: [] });

@@ -1,6 +1,18 @@
-import { useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { ArrowLeft, FolderSimple, ListBullets, MagnifyingGlass, PencilSimple, Plus, SquaresFour, Trash } from "@phosphor-icons/react";
+/**
+ * 会议库的主题轨道：「全部 + 各主题」排成最多两行的胶囊，选中态是同一块弹簧滑块，
+ * 在胶囊之间滑动并随主题换色（对象连续性），而不是各自亮灭。
+ *
+ * - 两行放不下时，右侧的展开按钮把轨道就地长高成主题墙（高度弹簧形变），主题超过 8 个时墙顶出现筛选框；
+ *   收起时若选中的主题落在两行之外，它会从原位置滑到「全部」旁边（FLIP），选中项始终可见。
+ * - 会议拖到胶囊上即改主题：拖拽开始时整条轨道「醒来」，悬停的胶囊放大接住，放下后胶囊吞咽一下、计数滚动。
+ * - 重命名 / 换色、移入会议、删除主题收在选中胶囊的 ⋯ 和右键菜单里；新建主题是轨道尾部的 +。
+ */
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
+import { ArrowSquareIn, CaretDown, DotsThree, MagnifyingGlass, PencilSimple, Plus, SquaresFour, Trash } from "@phosphor-icons/react";
 import type { Meeting, MeetingTopic, TopicColor } from "../types";
+import { useListFlip } from "../hooks/useLibraryMotion";
+import { prefersReducedMotion, springToken } from "../lib/motion";
+import { LibraryMenu, menuAnchorFrom, type MenuAnchor, type MenuEntry } from "./LibraryMenu";
 import "./library-topic-shelf.css";
 
 export const MEETING_DRAG_MIME = "application/x-minuteflow-meeting";
@@ -13,6 +25,10 @@ const colors: ReadonlyArray<{ id: TopicColor; label: string }> = [
   { id: "violet", label: "丁香紫" },
   { id: "slate", label: "岩灰" }
 ];
+
+const FILTER_THRESHOLD = 8;
+/** 收起时最多露出的行数。 */
+const COLLAPSED_ROWS = 2;
 
 type TopicDraft = { name: string; color: TopicColor };
 
@@ -32,18 +48,23 @@ interface LibraryTopicShelfProps {
 export function LibraryTopicShelf({
   topics, meetings, selectedTopic, draggingMeetingId, onSelect, onCreate, onUpdate, onDelete, onAssign, onNotify
 }: LibraryTopicShelfProps) {
-  const [directoryOpen, setDirectoryOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [overflowing, setOverflowing] = useState(false);
+  const [promoted, setPromoted] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [panel, setPanel] = useState<"create" | "edit" | "move" | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [absorbing, setAbsorbing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [menu, setMenu] = useState<{ topic: MeetingTopic; anchor: MenuAnchor; returnFocus: HTMLElement | null } | null>(null);
+  const railRef = useRef<HTMLDivElement>(null);
+  const thumbRef = useRef<HTMLSpanElement>(null);
   const createButton = useRef<HTMLButtonElement>(null);
-  const directoryButton = useRef<HTMLButtonElement>(null);
-  const editButton = useRef<HTMLButtonElement>(null);
-  const moveButton = useRef<HTMLButtonElement>(null);
-  const selectedButton = useRef<HTMLButtonElement>(null);
-  const directorySearch = useRef<HTMLInputElement>(null);
-  const focusSelection = useRef(false);
+  const filterInput = useRef<HTMLInputElement>(null);
+  const railHeightBefore = useRef<number | null>(null);
+  const previousCounts = useRef(new Map<string, number>());
+  const flip = useListFlip(railRef, "topics");
+
   const folderCount = useMemo(() => {
     const counts = new Map<string, number>();
     for (const meeting of meetings) {
@@ -52,45 +73,90 @@ export function LibraryTopicShelf({
     return counts;
   }, [meetings]);
   const topicById = useMemo(() => new Map(topics.map((topic) => [topic.id, topic])), [topics]);
-  const firstTopics = topics.slice(0, 3);
-  const quickTopics = selectedTopic && !firstTopics.some((topic) => topic.id === selectedTopic.id)
-    ? [...firstTopics.slice(0, 2), selectedTopic]
-    : firstTopics;
-  const filter = query.trim().toLocaleLowerCase();
-  const directoryTopics = topics.filter((topic) => topic.name.toLocaleLowerCase().includes(filter));
+  const filter = expanded ? query.trim().toLocaleLowerCase() : "";
+  const promotedTopic = !expanded && promoted ? topics.find((topic) => topic.id === promoted) : undefined;
+  const orderedTopics = promotedTopic ? [promotedTopic, ...topics.filter((topic) => topic !== promotedTopic)] : topics;
+  const visibleTopics = filter ? topics.filter((topic) => topic.name.toLocaleLowerCase().includes(filter)) : orderedTopics;
+  const selectedKey = selectedTopic?.id ?? "all";
+  const showFilter = expanded && topics.length > FILTER_THRESHOLD;
+
+  // 滑块：量出选中胶囊在轨道内的位置与尺寸；首次出现直接落位再淡入。
+  useLayoutEffect(() => {
+    const rail = railRef.current;
+    const thumb = thumbRef.current;
+    if (!rail || !thumb) return;
+    const place = () => {
+      const chip = rail.querySelector<HTMLElement>(`[data-chip="${CSS.escape(selectedKey)}"]`);
+      const track = rail.querySelector<HTMLElement>(".topic-rail__track");
+      const rowHeight = rail.querySelector<HTMLElement>(".rail-chip")?.offsetHeight ?? 28;
+      const limit = rowHeight * COLLAPSED_ROWS + 4 * (COLLAPSED_ROWS - 1);
+      if (track) setOverflowing(track.scrollHeight > limit + 1);
+      // 选中的主题被挤到两行之外：把它提到「全部」旁边（FLIP 会让它从原位置滑过来）。
+      if (!expanded && chip && selectedTopic && chip.offsetTop >= limit) setPromoted(selectedTopic.id);
+      if (!chip) {
+        thumb.dataset.state = "hidden";
+        return;
+      }
+      const shown = thumb.dataset.state === "shown";
+      if (!shown) thumb.dataset.state = "placing";
+      thumb.style.transform = `translate3d(${chip.offsetLeft}px, ${chip.offsetTop}px, 0)`;
+      thumb.style.width = `${chip.offsetWidth}px`;
+      thumb.style.height = `${chip.offsetHeight}px`;
+      thumb.dataset.color = chip.dataset.color;
+      if (!shown) requestAnimationFrame(() => {
+        if (thumb.dataset.state === "placing") thumb.dataset.state = "shown";
+      });
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(rail);
+    rail.querySelectorAll("[data-chip]").forEach((chip) => observer.observe(chip));
+    return () => observer.disconnect();
+  });
+
+  // 展开 / 收起：轨道高度弹簧形变，下方会议列表跟着平滑让位。
+  useLayoutEffect(() => {
+    const rail = railRef.current;
+    const from = railHeightBefore.current;
+    railHeightBefore.current = null;
+    if (!rail || from === null || prefersReducedMotion()) return;
+    const to = rail.offsetHeight;
+    if (Math.abs(to - from) < 1) return;
+    const spring = springToken("smooth");
+    rail.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: spring.duration, easing: spring.easing });
+  }, [expanded]);
 
   useLayoutEffect(() => {
-    if (directoryOpen && !draggingMeetingId) directorySearch.current?.focus();
-  }, [directoryOpen, draggingMeetingId]);
+    if (showFilter) filterInput.current?.focus();
+  }, [showFilter]);
 
-  useLayoutEffect(() => {
-    if (!focusSelection.current || directoryOpen) return;
-    focusSelection.current = false;
-    selectedButton.current?.focus();
-  }, [directoryOpen, panel, selectedTopic?.id]);
+  useEffect(() => {
+    for (const topic of topics) previousCounts.current.set(topic.id, folderCount.get(topic.id) ?? 0);
+    previousCounts.current.set("all", meetings.length);
+  });
 
-  function showDirectory(open: boolean) {
-    setDirectoryOpen(open);
+  function toggleExpanded(next = !expanded) {
+    if (next === expanded) return;
+    railHeightBefore.current = railRef.current?.offsetHeight ?? null;
+    flip.prime();
+    setExpanded(next);
+    setPromoted(null);
     setQuery("");
     setPanel(null);
-    if (!open) directoryButton.current?.focus();
   }
 
   function selectTopic(id: string | null) {
-    focusSelection.current = directoryOpen;
-    setDirectoryOpen(false);
     setPanel(null);
     onSelect(id);
   }
 
   function showPanel(next: NonNullable<typeof panel>) {
-    setDirectoryOpen(false);
-    setPanel(panel === next ? null : next);
+    setPanel((current) => current === next ? null : next);
   }
 
   function closePanel() {
-    const trigger = panel === "create" ? createButton : panel === "edit" ? editButton : moveButton;
-    trigger.current?.focus();
+    if (panel === "create") createButton.current?.focus();
+    else railRef.current?.querySelector<HTMLElement>(`[data-chip="${CSS.escape(selectedKey)}"] .rail-chip__main`)?.focus();
     setPanel(null);
   }
 
@@ -109,6 +175,9 @@ export function LibraryTopicShelf({
     setBusy(true);
     try {
       await onAssign(id, topicId);
+      const key = topicId ?? "all";
+      setAbsorbing(key);
+      window.setTimeout(() => setAbsorbing((current) => current === key ? null : current), 700);
       const topic = topicId ? topicById.get(topicId) : undefined;
       onNotify(topic ? `已移入「${topic.name}」` : "已移出主题");
     } catch (error) {
@@ -132,46 +201,119 @@ export function LibraryTopicShelf({
     }
   }
 
-  function renderFolder(topic: MeetingTopic | null): ReactNode {
+  function openTopicMenu(topic: MeetingTopic, anchor: MenuAnchor, returnFocus: HTMLElement | null) {
+    if (busy) return;
+    setMenu({ topic, anchor, returnFocus });
+  }
+
+  function topicMenuItems(topic: MeetingTopic): MenuEntry[] {
+    const focusTopic = () => {
+      if (selectedTopic?.id !== topic.id) onSelect(topic.id);
+    };
+    return [
+      { kind: "item", id: "edit", label: "重命名与颜色", icon: <PencilSimple size={15} />, onSelect: () => { focusTopic(); setPanel("edit"); } },
+      { kind: "item", id: "move", label: "移入会议…", icon: <ArrowSquareIn size={15} />, onSelect: () => { focusTopic(); setPanel("move"); } },
+      { kind: "separator", id: "sep" },
+      { kind: "item", id: "delete", label: "删除主题", icon: <Trash size={15} />, tone: "danger", onSelect: () => void removeTopic(topic) }
+    ];
+  }
+
+  function handleChipKeyDown(event: KeyboardEvent<HTMLButtonElement>, topic: MeetingTopic | null) {
+    if (topic && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
+      event.preventDefault();
+      const rect = event.currentTarget.getBoundingClientRect();
+      openTopicMenu(topic, { x: rect.left + 8, y: rect.bottom + 4 }, event.currentTarget);
+      return;
+    }
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    const chips = Array.from(railRef.current?.querySelectorAll<HTMLButtonElement>(".rail-chip__main") ?? []);
+    const index = chips.indexOf(event.currentTarget);
+    if (index < 0 || !chips.length) return;
+    event.preventDefault();
+    const next = event.key === "Home" ? 0
+      : event.key === "End" ? chips.length - 1
+        : event.key === "ArrowRight" ? Math.min(chips.length - 1, index + 1) : Math.max(0, index - 1);
+    if (!expanded && next > 0 && chips[next].offsetTop >= (chips[0].offsetHeight + 4) * COLLAPSED_ROWS) {
+      toggleExpanded(true);
+      requestAnimationFrame(() => chips[next]?.focus());
+      return;
+    }
+    chips[next]?.focus();
+  }
+
+  function renderChip(topic: MeetingTopic | null, index: number) {
     const id = topic?.id ?? null;
     const key = id ?? "all";
-    const Icon = topic ? FolderSimple : SquaresFour;
-    const selected = (selectedTopic?.id ?? null) === id;
-    const target = draggingMeetingId && dropTarget === key;
+    const selected = selectedKey === key;
+    const target = Boolean(draggingMeetingId) && dropTarget === key;
     const dragMeeting = target ? meetings.find((meeting) => meeting.id === draggingMeetingId) : undefined;
-    const name = topic?.name ?? "全部会议";
+    const name = topic?.name ?? "全部";
+    const count = topic ? folderCount.get(topic.id) ?? 0 : meetings.length;
+    const before = previousCounts.current.get(key);
+    const roll = before === undefined || before === count ? undefined : count > before ? "up" : "down";
+    const badge = dragMeeting ? ((dragMeeting.topicId ?? null) === id ? "已在此" : id ? "移入" : "移出") : count;
     return (
-      <button
+      <div
         key={key}
-        ref={selected && !directoryOpen ? selectedButton : undefined}
-        type="button"
-        className={directoryOpen ? "topic-shelf__directory-row" : "topic-shelf__folder"}
-        data-color={topic?.color}
-        data-drop-target={Boolean(target)}
-        aria-pressed={selected}
-        title={name}
-        disabled={busy}
-        onClick={() => selectTopic(id)}
-        onDragOver={(event) => {
-          if (busy || !isMeetingDrag(event)) return;
-          event.preventDefault();
-          event.stopPropagation();
-          event.dataTransfer.dropEffect = "move";
-          setDropTarget(key);
-        }}
-        onDragLeave={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-            setDropTarget((current) => current === key ? null : current);
-          }
-        }}
-        onDrop={(event) => { if (!busy) void assignDroppedMeeting(event, id); }}
+        className="rail-chip"
+        data-chip={key}
+        data-flip-key={key}
+        data-color={topic?.color ?? "all"}
+        data-selected={selected}
+        data-drop-target={target}
+        data-absorbing={absorbing === key}
+        style={{ "--i": index } as CSSProperties}
       >
-        <Icon size={16} weight="duotone" aria-hidden="true" />
-        <span className="topic-shelf__folder-name">{name}</span>
-        <span className="topic-shelf__count">
-          {dragMeeting ? ((dragMeeting.topicId ?? null) === id ? "已归类" : id ? "移入" : "移出") : topic ? folderCount.get(topic.id) ?? 0 : meetings.length}
-        </span>
-      </button>
+        <button
+          type="button"
+          className="rail-chip__main"
+          aria-pressed={selected}
+          aria-label={`${topic ? topic.name : "全部会议"}，${count} 场`}
+          title={topic?.name}
+          disabled={busy}
+          onClick={() => selectTopic(id)}
+          onKeyDown={(event) => handleChipKeyDown(event, topic)}
+          onContextMenu={topic ? (event: MouseEvent<HTMLButtonElement>) => {
+            event.preventDefault();
+            openTopicMenu(topic, menuAnchorFrom(event, event.currentTarget), event.currentTarget);
+          } : undefined}
+          onDragOver={(event) => {
+            if (busy || !isMeetingDrag(event)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            event.dataTransfer.dropEffect = "move";
+            setDropTarget(key);
+          }}
+          onDragLeave={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              setDropTarget((current) => current === key ? null : current);
+            }
+          }}
+          onDrop={(event) => { if (!busy) void assignDroppedMeeting(event, id); }}
+        >
+          {topic ? <i className="rail-chip__dot" aria-hidden="true" /> : <SquaresFour size={13} weight="bold" aria-hidden="true" />}
+          <span className="rail-chip__name">{name}</span>
+          <span className="rail-chip__count" aria-hidden="true">
+            <span key={String(badge)} data-roll={dragMeeting ? "swap" : roll}>{badge}</span>
+          </span>
+        </button>
+        {topic && selected && (
+          <button
+            type="button"
+            className="rail-chip__more"
+            aria-label={`主题操作：${topic.name}`}
+            aria-haspopup="menu"
+            aria-expanded={menu?.topic.id === topic.id}
+            disabled={busy}
+            onClick={(event) => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              openTopicMenu(topic, { x: rect.left - 4, y: rect.bottom + 6 }, event.currentTarget);
+            }}
+          >
+            <DotsThree size={15} weight="bold" />
+          </button>
+        )}
+      </div>
     );
   }
 
@@ -187,7 +329,6 @@ export function LibraryTopicShelf({
         try {
           if (editing) await onUpdate(editing.id, draft);
           else await onCreate(draft);
-          focusSelection.current = true;
           setPanel(null);
         } finally {
           setBusy(false);
@@ -197,82 +338,74 @@ export function LibraryTopicShelf({
   );
 
   return (
-    <section className="topic-shelf" aria-label="主题">
-      <div className="topic-shelf__heading">
-        <h2>主题</h2>
-        {topics.length > 3 && (
+    <section className="topic-shelf topic-rail" data-expanded={expanded} aria-label="主题">
+      <div className="topic-rail__bar">
+        <div ref={railRef} className="topic-rail__scroller">
+          {showFilter && (
+            <div className="topic-rail__filter">
+              <MagnifyingGlass size={13} aria-hidden="true" />
+              <input
+                ref={filterInput}
+                type="search"
+                aria-label="筛选主题"
+                placeholder="筛选主题"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                    event.stopPropagation();
+                    if (query) setQuery("");
+                    else toggleExpanded(false);
+                  }
+                  if (event.key === "Enter" && !event.nativeEvent.isComposing && visibleTopics.length === 1) {
+                    selectTopic(visibleTopics[0].id);
+                    toggleExpanded(false);
+                  }
+                }}
+              />
+            </div>
+          )}
+          <nav className="topic-rail__track" aria-label="按主题筛选">
+            <span ref={thumbRef} className="topic-rail__thumb" data-state="hidden" aria-hidden="true" />
+            {!filter && renderChip(null, 0)}
+            {visibleTopics.map((topic, index) => renderChip(topic, index + 1))}
+            {filter && visibleTopics.length === 0 && <p className="topic-shelf__empty">没有匹配的主题</p>}
+          </nav>
+        </div>
+        <div className="topic-rail__tools">
+        <button
+          ref={createButton}
+          type="button"
+          className="topic-rail__tool topic-rail__new"
+          aria-label="新建主题"
+          title="新建主题"
+          aria-expanded={panel === "create"}
+          disabled={busy}
+          onClick={() => showPanel("create")}
+        >
+          <Plus size={14} weight="bold" />
+        </button>
+        {(overflowing || expanded) && (
           <button
-            ref={directoryButton}
             type="button"
-            className="topic-shelf__switch"
-            aria-label={directoryOpen ? "返回书架" : `打开主题目录，${topics.length} 个主题`}
+            className="topic-rail__tool topic-rail__expand"
+            aria-label={expanded ? "收起主题" : `展开全部 ${topics.length} 个主题`}
+            title={expanded ? "收起" : "全部主题"}
+            aria-expanded={expanded}
             disabled={busy}
-            onClick={() => showDirectory(!directoryOpen)}
+            onClick={() => toggleExpanded()}
             onDragOver={(event) => {
-              if (busy || directoryOpen || !isMeetingDrag(event)) return;
+              if (busy || expanded || !isMeetingDrag(event)) return;
               event.preventDefault();
-              showDirectory(true);
+              toggleExpanded(true);
             }}
           >
-            {directoryOpen ? <ArrowLeft size={13} /> : <ListBullets size={14} />}
-            {directoryOpen ? "返回书架" : <>目录 <span>{topics.length}</span></>}
+            <CaretDown size={13} weight="bold" />
           </button>
         )}
-        <button ref={createButton} type="button" className="topic-shelf__new" aria-expanded={panel === "create"} disabled={busy} onClick={() => showPanel("create")}>
-          <Plus size={13} weight="bold" /> 新建主题
-        </button>
-      </div>
-      {panel === "create" && editor}
-      {directoryOpen ? (
-        <nav className="topic-shelf__directory" aria-label="主题目录" onKeyDown={(event) => {
-          if (event.key === "Escape" && !event.nativeEvent.isComposing) {
-            event.stopPropagation();
-            showDirectory(false);
-          }
-        }}>
-          <div className="topic-shelf__search">
-            <MagnifyingGlass size={14} aria-hidden="true" />
-            <input
-              ref={directorySearch}
-              type="search"
-              aria-label="搜索主题"
-              placeholder="搜索主题"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.nativeEvent.isComposing && directoryTopics.length === 1) {
-                  selectTopic(directoryTopics[0].id);
-                }
-              }}
-            />
-          </div>
-          <div className="topic-shelf__directory-rows">
-            {!filter && renderFolder(null)}
-            {directoryTopics.map(renderFolder)}
-            {directoryTopics.length === 0 && <p className="topic-shelf__empty">没有匹配的主题</p>}
-          </div>
-        </nav>
-      ) : (
-        <nav className="topic-shelf__folders" aria-label="按主题筛选">
-          {renderFolder(null)}
-          {quickTopics.map(renderFolder)}
-        </nav>
-      )}
-      {selectedTopic && (
-        <div className="topic-shelf__actions">
-          <h3 title={selectedTopic.name}>{selectedTopic.name}</h3>
-          <button ref={editButton} type="button" title="重命名或换色" aria-label="编辑主题" aria-expanded={panel === "edit"} disabled={busy} onClick={() => showPanel("edit")}>
-            <PencilSimple size={14} />
-          </button>
-          <button type="button" title="删除主题并保留会议" aria-label="删除主题" disabled={busy} onClick={() => void removeTopic(selectedTopic)}>
-            <Trash size={14} />
-          </button>
-          <button ref={moveButton} type="button" aria-expanded={panel === "move"} disabled={busy} onClick={() => showPanel("move")}>
-            <Plus size={13} /> 移入会议
-          </button>
         </div>
-      )}
-      {editing && editor}
+      </div>
+      {editor}
       {panel === "move" && selectedTopic && (
         <TopicMeetingPicker
           key={selectedTopic.id}
@@ -291,12 +424,25 @@ export function LibraryTopicShelf({
                 }
               }
               const moved = ids.size - failed.size;
-              if (moved > 0) onNotify(`已将 ${moved} 场会议移入「${selectedTopic.name}」`);
+              if (moved > 0) {
+                setAbsorbing(selectedTopic.id);
+                window.setTimeout(() => setAbsorbing(null), 700);
+                onNotify(`已将 ${moved} 场会议移入「${selectedTopic.name}」`);
+              }
               return failed;
             } finally {
               setBusy(false);
             }
           }}
+        />
+      )}
+      {menu && (
+        <LibraryMenu
+          label={`主题「${menu.topic.name}」`}
+          anchor={menu.anchor}
+          items={topicMenuItems(menu.topic)}
+          returnFocus={menu.returnFocus}
+          onClose={() => setMenu(null)}
         />
       )}
     </section>

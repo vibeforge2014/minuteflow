@@ -107,7 +107,7 @@ await go(`${origin}/?preview=desktop`);
 
 // 先拍会后视图（录音会改动演示会议，纪要会被标记为待更新），最后拍现场录音。
 // 1. 会后 AI 纪要（右侧 AI 问答展开）
-await clickText("button.meeting-row", "项目复盘");
+await clickText("button.lib-row", "项目复盘");
 await sleep(1200);
 await run(`(() => { document.querySelector("[aria-label='打开 AI 问答侧栏']")?.click(); return true; })()`);
 await sleep(800);
@@ -119,7 +119,7 @@ await sleep(1200);
 await shot("transcript");
 
 // 3. 视觉纪要
-await clickText("button.meeting-row", "产品团队周会");
+await clickText("button.lib-row", "产品团队周会");
 await sleep(1200);
 await run(`document.getElementById("summary-view-tab")?.click(), true`);
 await sleep(600);
@@ -130,9 +130,9 @@ await shot("visual-summary");
 
 // 4. 现场录音工作台：左侧实时转写 + 右侧实时总结 + 悬浮录音条。
 //    浏览器预览的转写是占位实现，首个 8 秒音频块返回前拍摄，画面只含演示转写。
-await clickText("button.meeting-row", "项目复盘");
+await clickText("button.lib-row", "项目复盘");
 await sleep(800);
-await clickText("button.meeting-row", "产品团队周会");
+await clickText("button.lib-row", "产品团队周会");
 await sleep(1200);
 // 会议已结束：经「会议操作 → 继续录音」进入现场录音。
 await run(`document.querySelector("[aria-label='更多会议操作']")?.click(), true`);

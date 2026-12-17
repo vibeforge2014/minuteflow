@@ -587,7 +587,7 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
           const from = sidebarMeetings.findIndex((item) => item.id === selectedId);
           const to = sidebarMeetings.findIndex((item) => item.id === id);
           // 共享元素：被点中的会议标题从列表里「飞」到文档标题位，交代新内容的来处。
-          const sourceTitle = document.querySelector(`.meeting-row[data-meeting-id="${CSS.escape(id)}"] .meeting-row__title`);
+          const sourceTitle = document.querySelector(`.lib-row[data-meeting-id="${CSS.escape(id)}"] .lib-row__title`);
           withViewTransition(() => selectMeeting(id), ["meeting", to > from ? "forward" : "backward"], {
             name: "meeting-title",
             from: sourceTitle,
