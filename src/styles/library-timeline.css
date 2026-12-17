@@ -220,63 +220,6 @@
 
 .library-timeline__cards { display: grid; gap: 5px; min-width: 0; }
 
-.sidebar--timeline .meeting-row-wrap { margin: 0; min-width: 0; }
-.sidebar--timeline .meeting-groups:not(.library-timeline) .meeting-row-wrap + .meeting-row-wrap { margin-top: 4px; }
-.sidebar--timeline .meeting-row-wrap .meeting-row {
-  display: block;
-  overflow: hidden;
-  min-height: 54px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--surface) 78%, transparent);
-  box-shadow: inset 0 0 0 1px var(--line-soft);
-  transition: scale 180ms var(--ease-emphasized), background-color 170ms ease, box-shadow 170ms ease;
-}
-
-.sidebar--timeline .meeting-row-wrap:is(:hover, :focus-within) > .meeting-row:not(.is-selected) {
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--border-strong);
-}
-
-.sidebar--timeline .meeting-row-wrap .meeting-row:active { scale: .985; }
-
-.sidebar--timeline .meeting-row-wrap .meeting-row.is-selected {
-  background:
-    radial-gradient(ellipse at 100% 0, var(--accent-tint), transparent 82%),
-    var(--accent-soft);
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--accent) 33%, transparent),
-    inset 2px 0 0 var(--accent),
-    0 10px 20px -16px var(--accent);
-}
-
-.sidebar--timeline .meeting-row__title {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  line-height: 1.42;
-  text-wrap: pretty;
-}
-
-.sidebar--timeline .meeting-row__title > i {
-  display: inline-block;
-  width: 5px;
-  height: 5px;
-  margin: 0 5px 2px 0;
-}
-
-.sidebar--timeline .meeting-row__meta {
-  justify-content: flex-start;
-  flex-wrap: wrap;
-  column-gap: 7px;
-  row-gap: 2px;
-  color: var(--ink-muted);
-  font-size: 11px;
-}
-
-.sidebar--timeline .meeting-row__meta > time { white-space: nowrap; }
 .library-timeline-duration::before { content: "·"; margin-right: 7px; }
 
 .library-timeline-overview {
@@ -291,30 +234,6 @@
   font-size: 11.5px;
   line-height: 1.45;
   animation: library-reveal 300ms var(--ease-emphasized) both;
-}
-
-.sidebar--timeline .meeting-row-delete,
-.sidebar--timeline .meeting-row-fav {
-  top: auto;
-  bottom: 3px;
-  width: 22px;
-  height: 22px;
-  background: var(--surface);
-}
-
-.sidebar--timeline .meeting-row-delete { right: 27px; }
-.sidebar--timeline .meeting-row-fav { right: 4px; }
-.sidebar--timeline .meeting-row-fav.is-favorited { background: var(--surface); }
-
-.sidebar--timeline .meeting-row-wrap:has(.meeting-row-fav.is-favorited) .meeting-row__meta { padding-right: 20px; }
-
-.sidebar--timeline .meeting-row-wrap:has(.library-timeline-overview) .meeting-row__meta { padding-right: 0; }
-.sidebar--timeline .meeting-row-wrap:has(.meeting-row-fav.is-favorited) .library-timeline-overview { padding-right: 20px; }
-
-/* The actions reveal over the trailing edge without reflowing the card. */
-.sidebar--timeline .meeting-row-wrap:is(:hover, :focus-within) .meeting-row__meta:last-child,
-.sidebar--timeline .meeting-row-wrap:is(:hover, :focus-within) .library-timeline-overview {
-  mask-image: linear-gradient(to right, black calc(100% - 52px), transparent calc(100% - 37px));
 }
 
 .sidebar--timeline .sidebar-actions {
@@ -353,6 +272,5 @@
     transition-duration: .01ms !important;
   }
 
-  .sidebar--timeline .meeting-row-wrap .meeting-row:active,
   .library-calendar__navigation button:active:not(:disabled) { scale: none; }
 }

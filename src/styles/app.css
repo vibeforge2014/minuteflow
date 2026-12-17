@@ -293,133 +293,12 @@ button {
   font-weight: 560;
 }
 
-.meeting-row {
-  width: 100%;
-  min-height: 59px;
-  padding: 9px 11px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  text-align: left;
-  transition: 130ms ease;
-}
-
-.meeting-row.is-selected {
-  background: var(--blue-soft);
-}
-
-.meeting-row__title {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--ink-soft);
-  font-size: 13px;
-  font-weight: 550;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.meeting-row__title i {
-  flex: 0 0 auto;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--blue);
-}
-
-.meeting-row__meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 6px;
-  color: var(--ink-muted);
-  font-size: var(--text-data);
-}
-
-.meeting-row__meta strong {
-  color: var(--green);
-  font-weight: 600;
-}
-
 /* 收藏置顶组：组头带星标并用暖色，与时间分组区分。 */
 .meeting-group--favorites h2 {
   display: flex;
   align-items: center;
   gap: 4px;
   color: var(--accent-text);
-}
-
-/* 以整行作为悬浮区域，指针移到行内操作时保留背景和操作。 */
-.meeting-row-wrap {
-  position: relative;
-}
-
-.meeting-row-fav,
-.meeting-row-delete {
-  position: absolute;
-  bottom: 5px;
-  width: 22px;
-  height: 22px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--r-sm);
-  color: var(--ink-muted);
-  background: transparent;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
-}
-
-.meeting-row-fav { right: 5px; }
-.meeting-row-delete { right: 29px; }
-
-.meeting-row-wrap:is(:hover, :focus-within) > :is(.meeting-row-fav, .meeting-row-delete),
-.meeting-row-fav.is-favorited {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.meeting-row-fav:hover {
-  color: var(--accent-text);
-  background: var(--accent-soft);
-}
-
-.meeting-row-fav.is-favorited {
-  color: var(--accent-text);
-}
-
-.meeting-row-delete:hover {
-  color: var(--red);
-  background: light-dark(rgba(229, 64, 67, 0.1), rgb(239 92 90 / 0.1));
-}
-
-/* 搜索命中片段：淡暖色底，不改变字号行高，避免行高跳动。 */
-.meeting-row__title mark,
-.meeting-row__snippet mark {
-  padding: 0 1px;
-  border-radius: 3px;
-  color: inherit;
-  background: var(--accent-soft);
-}
-
-.meeting-row__snippet {
-  display: block;
-  margin-top: 3px;
-  font-size: 11.5px;
-  line-height: 1.4;
-  color: var(--ink-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.meeting-row__snippet mark {
-  color: var(--ink);
-  font-weight: 550;
 }
 
 .sidebar-actions {
@@ -1862,7 +1741,6 @@ button {
 .new-meeting:active,
 .new-meeting-more:active,
 .readiness-item ~ .preparation-start:active,
-.meeting-row:active:not(.is-selected),
 .import-subsection-heading button:active {
   transform: scale(0.97);
 }
@@ -7675,8 +7553,7 @@ html[data-surface="permission-helper"] #root {
   .model-catalog__row-main:active,
   .model-switch:active:not(:disabled),
   .model-picker__trigger:active,
-  .new-meeting:active,
-  .meeting-row:active:not(.is-selected) {
+  .new-meeting:active {
     transform: none !important;
   }
 }
@@ -8070,8 +7947,7 @@ html[data-surface="permission-helper"] #root {
 .text-button,
 .new-meeting,
 .new-meeting-more,
-.sidebar-actions button,
-.meeting-row {
+.sidebar-actions button {
   transition:
     color var(--motion-fast) var(--ease-out-ui),
     background-color var(--motion-fast) var(--ease-out-ui),
@@ -8103,26 +7979,6 @@ html[data-surface="permission-helper"] #root {
 .search-box:focus-within { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent); background: var(--surface); }
 .meeting-group { margin-bottom: 18px; }
 .meeting-group h2 { margin-bottom: 7px; font-size: var(--text-state); font-weight: 650; letter-spacing: .04em; }
-.meeting-row-wrap { margin: 2px 0; }
-.meeting-row { position: relative; min-height: 61px; border: 1px solid transparent; border-radius: 9px; }
-.meeting-row.is-selected {
-  border-color: color-mix(in srgb, var(--accent) 16%, var(--line-soft));
-  background: var(--accent-soft);
-  box-shadow: var(--shadow-xs);
-}
-.meeting-row.is-selected::before {
-  content: "";
-  position: absolute;
-  left: 4px;
-  top: 13px;
-  bottom: 13px;
-  width: 3px;
-  border-radius: 999px;
-  background: var(--accent);
-}
-.meeting-row.is-selected .meeting-row__title { color: var(--ink); font-weight: 650; }
-.meeting-row__title { line-height: 1.45; }
-.meeting-row__meta { font-variant-numeric: tabular-nums; }
 .sidebar-actions { border-top-color: var(--line-soft); }
 .sidebar-actions button { border-radius: 8px; }
 .sidebar-actions button:hover { background: var(--surface-hover); }
@@ -9507,28 +9363,6 @@ select {
 }
 .meeting-group--favorites h2 { color: var(--ink-faint); }
 .meeting-group--favorites h2 svg { color: var(--accent); }
-
-.meeting-row-wrap { margin: 1px 0; }
-.meeting-row {
-  min-height: 54px;
-  padding: 9px 10px;
-  border: 0;
-  border-radius: var(--r-md);
-  background: transparent;
-}
-.meeting-row-wrap:is(:hover, :focus-within) > .meeting-row:not(.is-selected) {
-  background: color-mix(in srgb, var(--ink) 4%, transparent);
-}
-.meeting-row.is-selected {
-  border: 0;
-  background: var(--surface);
-  box-shadow: var(--ring), 0 1px 3px light-dark(rgba(45, 33, 22, .06), rgb(0 0 0 / 0.224)), 0 4px 10px -6px light-dark(rgba(45, 33, 22, .12), rgb(0 0 0 / 0.368));
-}
-.meeting-row.is-selected::before { display: none; }
-.meeting-row__title { color: var(--ink-soft); font-size: 13px; font-weight: 560; }
-.meeting-row.is-selected .meeting-row__title { color: var(--ink); font-weight: 650; }
-.meeting-row__meta { margin-top: 3px; color: var(--ink-faint); font-size: 11.5px; }
-.meeting-row__meta strong { color: var(--green); font-weight: 600; }
 
 .sidebar-actions {
   gap: 1px;
@@ -12156,50 +11990,12 @@ select {
 .topic-dot--violet { background: light-dark(#8768b8, #aa8dd9); }
 .topic-dot--slate { background: light-dark(#78746f, #9c9791); }
 
-/* 会议行拖拽态 + 全部会议视图下的迷你主题徽标 */
-.meeting-row-wrap[draggable="true"] {
-  transition: opacity 160ms ease, transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-
-.meeting-row-wrap.is-dragging {
-  opacity: 0.42;
-  transform: scale(0.98);
-}
-
-.meeting-row__topic {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 96px;
-  padding: 1px 6px 1px 5px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--ink) 5.5%, transparent);
-  color: var(--ink-soft);
-  font-size: 10.5px;
-  font-weight: 540;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.meeting-row__topic .topic-dot {
-  width: 6px;
-  height: 6px;
-}
-
 .sidebar-empty--topic span {
   display: block;
   margin-top: 4px;
   color: var(--ink-faint);
   font-size: 11.5px;
   line-height: 1.5;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .meeting-row-wrap[draggable="true"] {
-    animation: none !important;
-    transition: none !important;
-  }
 }
 
 /* 会后精修：未装模型时的下载行，与上下的开关行同一套排版。 */
