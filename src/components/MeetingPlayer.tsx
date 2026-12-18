@@ -1,6 +1,6 @@
 /**
  * 会议音频播放器：位于会议文档上方的回放条。
- * 加载主进程提供的第一个播放资产，支持自定义进度条拖动、悬停时间预览、±15 秒跳转；
+ * 优先加载混音资产（线上会议双轨混音 / 导入音频），否则回退第一个资产；支持自定义进度条拖动、悬停时间预览、±15 秒跳转；
  * onTimeChange 把当前播放毫秒持续上报给工作区，驱动转写面板的「歌词式」同步高亮，
  * seekToMs 则反向接收来自转写时间戳的点击跳转。
  * 回放易用性：倍速循环切换（会话内记忆，切会议不重置）与空格/左右方向键操作。
@@ -48,6 +48,8 @@ export function MeetingPlayer({
   const [scrubbing, setScrubbing] = useState(false);
   const [hoverPreview, setHoverPreview] = useState<{ ratio: number; seconds: number } | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
+  /** 换源（如混音生成完毕）时要恢复的进度与播放状态，在新源 loadedmetadata 后应用。 */
+  const resumeRef = useRef<{ time: number; play: boolean } | null>(null);
 
   useEffect(() => {
     onPlayingChange(open && playing);
@@ -67,6 +69,7 @@ export function MeetingPlayer({
   // 会议切换时重新拉取播放资产；先清空 url 让播放器隐藏（无录音的会议不显示）。
   useEffect(() => {
     setUrl("");
+    resumeRef.current = null;
     setPlaying(false);
     setCurrent(0);
     setDuration(durationSeconds);
@@ -82,6 +85,31 @@ export function MeetingPlayer({
     }).catch(() => onAvailabilityChange(false));
     return () => { cancelled = true; };
   }, [meetingId, durationSeconds, onAvailabilityChange]);
+
+  // 线上会议录音结束后，双轨混音在后台生成；就绪后原地换源，进度和播放状态保持不变，
+  // 用户不会察觉切换，只是开始能听到远端的声音。
+  useEffect(() => {
+    if (!meetingId) return;
+    let cancelled = false;
+    const unsubscribe = api.recordings.onAssetsUpdated((payload) => {
+      if (payload.meetingId !== meetingId) return;
+      void api.recordings.assets(meetingId).then((assets) => {
+        if (cancelled) return;
+        const mixed = assets.find((item) => item.track === "mixed");
+        if (!mixed) return;
+        const audio = audioRef.current;
+        const previous = audio?.getAttribute("src") ?? "";
+        if (previous === mixed.url) return;
+        resumeRef.current = audio && previous ? { time: audio.currentTime, play: !audio.paused } : null;
+        setUrl(mixed.url);
+        onAvailabilityChange(true);
+      }).catch(() => {});
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [meetingId, onAvailabilityChange]);
 
   // 倍速应用到媒体元素并记忆；同时写 defaultPlaybackRate，避免换源/重新加载后回退到 1x。
   useEffect(() => {
@@ -190,8 +218,15 @@ export function MeetingPlayer({
               onError(message);
             }}
             onLoadedMetadata={(event) => {
-              const value = event.currentTarget.duration;
+              const audio = event.currentTarget;
+              const value = audio.duration;
               if (Number.isFinite(value) && value > 0) setDuration(value);
+              const resume = resumeRef.current;
+              resumeRef.current = null;
+              if (resume) {
+                audio.currentTime = resume.time;
+                if (resume.play) void audio.play().catch(() => {});
+              }
             }}
             onTimeUpdate={(event) => {
               if (scrubbing) return;

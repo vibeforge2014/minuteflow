@@ -424,7 +424,9 @@ export async function enqueueRetranscription(meetingId, options = {}) {
   // live 录音按轨归档为 microphone/system，导入产物才是 mixed——优先 mixed，
   // 否则按 轨优先级 回退（与人声纹提取、回放选择同一口径），并确认文件仍可读——
   // 超过保留期被清理的录音会走到明确的「无法重新转录」提示，而不是排进队列后失败。
-  const assets = listMeetingAudioAssets(meetingId).filter((candidate) => candidate.track && candidate.path);
+  // 回放混音（sourceType mixdown）只供播放，重新转录仍用原始分轨。
+  const assets = listMeetingAudioAssets(meetingId)
+    .filter((candidate) => candidate.track && candidate.path && candidate.sourceType !== "mixdown");
   const newest = (left, right) => String(right.createdAt).localeCompare(String(left.createdAt));
   const asset = assets.find((candidate) => candidate.track === "mixed")
     || assets.find((candidate) => candidate.track === "microphone")

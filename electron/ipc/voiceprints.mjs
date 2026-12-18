@@ -53,7 +53,8 @@ export function registerVoiceprintsIpc() {
     const modelKey = voiceprintModelKey(profile);
     if (!modelKey) throw new Error("说话人分离档案缺少 3D-Speaker 模型。");
 
-    const assets = listMeetingAudioAssets(meeting.id);
+    // 声纹只从原始分轨提取：混音里叠着另一方的声音。
+    const assets = listMeetingAudioAssets(meeting.id).filter((candidate) => candidate.sourceType !== "mixdown");
     const preferredTrack = meeting.transcript.find((segment) => segment.speakerId === speakerId)?.track;
     const asset = assets.find((candidate) => candidate.sourceType === "import" && candidate.track === "mixed")
       || assets.find((candidate) => candidate.track === preferredTrack)

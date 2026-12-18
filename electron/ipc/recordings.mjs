@@ -19,6 +19,8 @@ import { requireLicense } from "../services/licensing.mjs";
 import { enqueueRecordingBackfill } from "../services/import-queue.mjs";
 import { applyTrackDiarization, diarizeWithSherpa, labelTrackTurns } from "../services/diarization.mjs";
 import { startLiveDiarization, stopLiveDiarization } from "../services/live-diarization-runtime.mjs";
+import { createRecordingMixdown } from "../services/recording-mixdown.mjs";
+import { managedFfmpegPath } from "../services/local-models.mjs";
 import { groupTranscriptSegments } from "../services/transcript-grouping.mjs";
 import { recordingFiles, activePostRecordingDiarizations, runtime } from "../app/state.mjs";
 import { cancelPostMeetingRefine, enqueuePostMeetingRefine, isRefineAvailable, refineStatus } from "../app/post-meeting-refine.mjs";
@@ -107,6 +109,61 @@ async function runPostRecordingDiarization(meetingId, { track, audioPath, offset
       activePostRecordingDiarizations.delete(meetingId);
     }
   }
+}
+
+/** 混音串行执行：与会后精修/分离同时抢 CPU 时，回放副本排在后面慢慢做即可。 */
+let mixdownQueue = Promise.resolve();
+
+/**
+ * 线上会议回放混音：麦克风（我）与系统音频（远端）分轨归档，播放器只放一条会丢掉一方。
+ * 两轨时间轴都连续时，后台按各自偏移混成一条 m4a，登记为 mixed 回放资产后通知播放器换源。
+ * 任一轨中途断开/关闭过（偏移不可信）就不混，播放器继续回退麦克风轨。失败只记日志。
+ */
+function enqueueRecordingMixdown(meetingId, sessionId, output, timelines) {
+  const microphone = timelines.find((item) => item?.track === "microphone");
+  const system = timelines.find((item) => item?.track === "system");
+  const microphoneOffsetMs = Number(microphone?.offsetMs);
+  const systemOffsetMs = Number(system?.offsetMs);
+  if (!output.microphone || !output.system) return;
+  if (![microphoneOffsetMs, systemOffsetMs].every((value) => Number.isFinite(value) && value >= 0)) return;
+  mixdownQueue = mixdownQueue.then(async () => {
+    const ffmpegPath = await managedFfmpegPath();
+    if (!ffmpegPath) return;
+    const outputPath = path.join(path.dirname(output.microphone), `${sessionId}-mixed.m4a`);
+    try {
+      const mix = await createRecordingMixdown({
+        ffmpegPath,
+        outputPath,
+        microphonePath: output.microphone,
+        systemPath: output.system,
+        microphoneOffsetMs,
+        systemOffsetMs
+      });
+      const meeting = loadMeeting(meetingId);
+      if (!meeting) {
+        await unlink(mix.path).catch(() => {});
+        return;
+      }
+      saveAudioAsset({
+        id: `${sessionId}:mixed`,
+        meetingId,
+        path: mix.path,
+        playbackPath: mix.path,
+        track: "mixed",
+        // 回放专用副本：重新转录、导出仍使用原始分轨（见 import-queue / library）。
+        sourceType: "mixdown",
+        originalName: "混音回放",
+        mimeType: "audio/mp4",
+        byteLength: mix.byteLength,
+        durationMs: Math.round((Number(meeting.durationSeconds) || 0) * 1000)
+      });
+      if (runtime.mainWindow && !runtime.mainWindow.isDestroyed()) {
+        runtime.mainWindow.webContents.send("recordings:assets-updated", { meetingId });
+      }
+    } catch (error) {
+      console.log(`[mixdown] 会议 ${meetingId} 回放混音跳过：${error?.message ?? error}`);
+    }
+  });
 }
 
 export function registerRecordingsIpc() {
@@ -281,6 +338,7 @@ export function registerRecordingsIpc() {
       if (Array.isArray(payload.transcriptionBackfill?.ranges)) {
         enqueueRecordingBackfill(payload.meetingId, payload.sessionId, payload.transcriptionBackfill, output);
       }
+      enqueueRecordingMixdown(payload.meetingId, payload.sessionId, output, payload.refineTracks ?? []);
       // 会后精修：只替换本次录到、时间轴连续的音轨；未装 Whisper turbo 或关闭时直接跳过。
       const refineTracks = (payload.refineTracks ?? []).filter((item) => output[item.track]);
       const refining = refineTracks.length > 0 && meeting.transcript?.length > 0 && await isRefineAvailable();

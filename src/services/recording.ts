@@ -280,12 +280,12 @@ export class MeetingRecorder {
           audio: {
             // 线上会议开启回声消除，避免扬声器里的远端声音被麦克风重复录到。
             echoCancellation: this.meeting.mode === "online",
-            // 线下会议关闭 WebRTC 降噪/自动增益：实测远场多人 + 背景媒体音频
-            // 会被降噪压制变形，pyannote 漏检大部分语音、声纹聚类塌缩成 1 人
-            // （转写引擎反而能识别）。与导入链路「Whisper 级前端不加滤镜」同口径；
-            // 线上模式保留全套处理（回声消除必须开）。
-            noiseSuppression: this.meeting.mode === "online",
-            autoGainControl: this.meeting.mode === "online",
+            // 两种模式都关闭 WebRTC 降噪/自动增益：实测远场多人 + 背景媒体音频
+            // 会被降噪压制变形，pyannote 漏检大部分语音、声纹聚类塌缩成 1 人，
+            // 转写也会吞字。与导入链路「Whisper 级前端不加滤镜」同口径；
+            // 音量差异由主进程转写前的统一音质增强（响度归一）处理。
+            noiseSuppression: false,
+            autoGainControl: false,
             channelCount: 1
           }
         }, 30_000, "等待麦克风授权超时，请在系统设置中允许录音后重试。");

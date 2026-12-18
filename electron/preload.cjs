@@ -56,6 +56,11 @@ contextBridge.exposeInMainWorld("meetingAPI", {
       const listener = (_event, payload) => callback(payload);
       ipcRenderer.on("recordings:write-error", listener);
       return () => ipcRenderer.removeListener("recordings:write-error", listener);
+    },
+    onAssetsUpdated: (callback) => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on("recordings:assets-updated", listener);
+      return () => ipcRenderer.removeListener("recordings:assets-updated", listener);
     }
   },
   transcription: {

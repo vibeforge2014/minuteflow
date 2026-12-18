@@ -46,7 +46,9 @@ export function notifyImportOutcome(job) {
  */
 export function meetingExportAudioFiles(meetingId) {
   const trackLabel = { microphone: "麦克风", system: "系统声音", mixed: "混音" };
+  // 回放混音是由两条分轨派生的副本，导出只给原始分轨。
   const assets = listMeetingAudioAssets(meetingId)
+    .filter((asset) => asset.sourceType !== "mixdown")
     .map((asset) => ({ path: asset.path, label: trackLabel[asset.track] ?? "" }))
     .filter((file) => Boolean(file.path));
   const source = assets.length

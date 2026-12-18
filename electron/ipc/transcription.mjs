@@ -290,7 +290,7 @@ export function registerTranscriptionIpc() {
       selectedDomains: preferences.hotwordDomains ?? []
     });
     const ffmpegPath = await managedFfmpegPath();
-    const assets = listMeetingAudioAssets(meetingId);
+    const assets = listMeetingAudioAssets(meetingId).filter((asset) => asset.sourceType !== "mixdown");
     const outcome = await retranscribeSingleSegment({
       meeting,
       segmentId,

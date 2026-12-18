@@ -926,6 +926,8 @@ export interface MeetingAPI {
     refineStatus(meetingId: string): Promise<{ status: "queued" | "running"; progress: number } | null>;
     /** 主进程推送的会后精修状态；完成时附带精修结果，渲染层据此与最新编辑合并。 */
     onRefineState(callback: (payload: RefineStatePayload) => void): () => void;
+    /** 会议的回放资产有变化（如线上会议的双轨混音生成完毕），播放器据此换源。 */
+    onAssetsUpdated(callback: (payload: { meetingId: string }) => void): () => void;
   }
   /** 转写：把一个音频传输块交给所选 stt 档案处理，返回其中的原子识别片段。 */
   transcription: {

@@ -385,7 +385,8 @@ const browserApi: MeetingAPI = {
     async assets() { return []; },
     onWriteError() { return () => {}; },
     async refineStatus() { return null; },
-    onRefineState() { return () => {}; }
+    onRefineState() { return () => {}; },
+    onAssetsUpdated() { return () => {}; }
   },
   transcription: {
     // 模拟 700ms 转写延迟后返回原子片段：本地麦克风轨记为“我”，其余记为远端发言人。
