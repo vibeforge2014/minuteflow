@@ -1,14 +1,26 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.67",
+  "version": "0.1.68",
   "platform": "win32",
   "architectures": [
     "x64"
   ],
-  "publishedAt": "2026-12-18T05:56:22Z",
+  "publishedAt": "2026-12-18T07:37:09Z",
   "minimumSystemVersion": "10.0.19045",
-  "notes": "【新增】线上会议可以区分远端的不同发言人：对方有几个人，转写里就分成「远端发言人」「远端发言人2」等；声纹簿里记住过的人会直接显示名字。录音时就会实时区分，录音结束后再整场校准一遍。需要在设置里配好说话人分离模型。\n【优化】线上会议的回放现在能同时听到你和对方的声音。录音结束后稍等片刻自动切换，正在播放也不会打断。\n【优化】线上会议的麦克风不再做降噪和自动增益，转写更少吞字。",
+  "notes": "【优化】以前录的线上会议也能在回放里听到对方的声音了：打开会议后稍等片刻会自动补上，正在播放也不会打断。录音中途关过系统声音的会议无法准确对齐，回放保持原样。",
   "changelog": [
+    {
+      "version": "0.1.68",
+      "date": "2026-12-17",
+      "sections": [
+        {
+          "title": "优化",
+          "items": [
+            "以前录的线上会议也能在回放里听到对方的声音了：打开会议后稍等片刻会自动补上，正在播放也不会打断。录音中途关过系统声音的会议无法准确对齐，回放保持原样。"
+          ]
+        }
+      ]
+    },
     {
       "version": "0.1.67",
       "date": "2026-12-17",
@@ -191,22 +203,10 @@
           ]
         }
       ]
-    },
-    {
-      "version": "0.1.56",
-      "date": "2026-12-07",
-      "sections": [
-        {
-          "title": "修复",
-          "items": [
-            "修复启用说话人分离 GPU 加速并导入 MP3 / M4A 等非 16kHz 音频时，临时转码 WAV 在声纹簿匹配完成前被提前清理，导致无法自动匹配已记住发言人姓名的问题。"
-          ]
-        }
-      ]
     }
   ],
   "downloadUrl": "../downloads/windows/latest/",
-  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.67",
-  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.67/MinuteFlow-Setup-0.1.67-Windows-x64.exe",
-  "sha256": "9f1d1e77a93f1850c85e0bf1b71fda21a81ecd7e521fedd357800b811e52a16d"
+  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.68",
+  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.68/MinuteFlow-Setup-0.1.68-Windows-x64.exe",
+  "sha256": "350d86b78518948963ced8b0b4de026df2ce0fb46c81926f9b4b3e2462ffe5bc"
 }

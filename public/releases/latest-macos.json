@@ -5,7 +5,7 @@
   "architectures": [
     "arm64"
   ],
-  "publishedAt": "2026-12-18T07:35:59Z",
+  "publishedAt": "2026-12-18T07:37:09Z",
   "minimumSystemVersion": "14.2",
   "notes": "【优化】以前录的线上会议也能在回放里听到对方的声音了：打开会议后稍等片刻会自动补上，正在播放也不会打断。录音中途关过系统声音的会议无法准确对齐，回放保持原样。",
   "changelog": [
