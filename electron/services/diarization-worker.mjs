@@ -196,8 +196,8 @@ process.parentPort.on("message", (event) => {
   const run = async () => {
     if (request.live) {
       const { labelLiveSegments } = await import("./live-diarization.mjs");
-      const { sessionKey, audio, segments, embeddingModelPath } = request.live;
-      return labelLiveSegments(sessionKey, Buffer.from(audio), segments, { embeddingModelPath });
+      const { sessionKey, audio, segments, embeddingModelPath, track } = request.live;
+      return labelLiveSegments(sessionKey, Buffer.from(audio), segments, { embeddingModelPath, track });
     }
     if (request.calibration) {
       const { turns, centroids } = request.calibration;

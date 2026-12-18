@@ -16,7 +16,7 @@
 import { normalizeGlossary } from "./transcription-prompt.mjs";
 import { collectDomainHotwords, detectHotwordDomains, parseGlossaryEntry } from "../../shared/hotword-domains.mjs";
 
-const PLACEHOLDER_PARTICIPANT = /^(?:我|待识别|远端发言人|未分离|发言人\d*(?:\s*·\s*待校准)?)$/;
+const PLACEHOLDER_PARTICIPANT = /^(?:我|待识别|远端发言人\d*|未分离|发言人\d*(?:\s*·\s*待校准)?)$/;
 
 /** 高频泛词，不作为热词注入（避免诱导 ASR 偏置）。 */
 const STOP_PHRASES = new Set([

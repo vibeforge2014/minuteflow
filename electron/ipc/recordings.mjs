@@ -17,7 +17,7 @@ import {
 import { resolveProfile } from "../services/import-profiles.mjs";
 import { requireLicense } from "../services/licensing.mjs";
 import { enqueueRecordingBackfill } from "../services/import-queue.mjs";
-import { applyDiarization, diarizeWithSherpa } from "../services/diarization.mjs";
+import { applyTrackDiarization, diarizeWithSherpa, labelTrackTurns } from "../services/diarization.mjs";
 import { startLiveDiarization, stopLiveDiarization } from "../services/live-diarization-runtime.mjs";
 import { groupTranscriptSegments } from "../services/transcript-grouping.mjs";
 import { recordingFiles, activePostRecordingDiarizations, runtime } from "../app/state.mjs";
@@ -33,35 +33,43 @@ function cancelPostRecordingDiarization(meetingId) {
 }
 
 /**
- * 录音结束后的本地说话人分离（线下多人会议）：整段麦克风音频过分离模型，
- * 高置信聚类按声纹簿套真实姓名，其余标「发言人N」，用户在转写里改名即注册声纹。
- * 全程本地、后台执行，不阻塞 recordings:stop 返回；失败只记日志，录音本身不受影响。
- * 单聚类（全场只有一人说话）保留原「我」标签，不给独白换占位名。
+ * 录音结束后的本地说话人分离：整条音轨过分离模型，高置信聚类按声纹簿套真实姓名，
+ * 其余标「发言人N」，用户在转写里改名即注册声纹。
+ * 线下会议分麦克风轨（房间里所有人）；线上会议分系统音频轨（远端所有人），
+ * 本机「我」轨保持不动。全程本地、后台执行，不阻塞 recordings:stop 返回；
+ * 失败只记日志，录音本身不受影响。
  * 若用户期间继续录音（多段音频/状态回到 recording），自动中止或放弃本次回填，
  * 避免用单段音频的时间轴去错贴跨会话的新段落；用户已手工改名的段落同样保留。
+ * @param {{track: "microphone"|"system", audioPath: string, offsetMs?: number}} target
  */
-async function runPostRecordingDiarization(meetingId, microphonePath) {
+async function runPostRecordingDiarization(meetingId, { track, audioPath, offsetMs = 0 }) {
   cancelPostRecordingDiarization(meetingId);
   const controller = new AbortController();
   activePostRecordingDiarizations.set(meetingId, controller);
+  // 线下会议沿用整场重贴（麦克风轨就是全部段落）；线上只重贴远端轨。
+  const scopedTrack = track === "system" ? "system" : undefined;
+  const trackAssetCount = () => listMeetingAudioAssets(meetingId)
+    .filter((asset) => asset.track === track && asset.sourceType === "recording").length;
   try {
     const meeting = loadMeeting(meetingId);
     if (!meeting?.transcript?.length) return;
     // 续录产生的多份录音文件时间轴各自从 0 开始，与累计转写时间轴不对齐，
     // 此时不做单文件整场重贴，避免把旧段落和新段落互相错标。
-    const micAssets = listMeetingAudioAssets(meetingId)
-      .filter((asset) => asset.track === "microphone" && asset.sourceType === "recording");
-    if (micAssets.length > 1) return;
+    if (trackAssetCount() > 1) return;
     const profile = resolveProfile(listModelProfiles(), "diarization");
     if (!profile) return; // 未配置分离模型：保留按轨标签，不额外打扰。
     // 转写引擎识别出语音的区间就是最可靠的 VAD：pyannote 在 WebRTC NS/AGC
     // 处理过的直播麦克风音频上会漏检大部分语音（实测 452s 里只检出 24s），
     // 碎片声纹不可靠、聚类塌缩成 1 人。窗口化路径以转写区间为准。
-    const transcriptSpans = meeting.transcript
-      .filter((segment) => segment?.endMs > segment?.startMs)
-      .map((segment) => ({ startMs: segment.startMs, endMs: segment.endMs }));
-    const maxSpanEndMs = transcriptSpans.reduce((max, span) => Math.max(max, span.endMs), 0);
-    const turns = await diarizeWithSherpa(profile, microphonePath, {
+    // 区间换算到音轨文件自身的时间轴（系统音轨可能晚于会议起点才接入）。
+    const ownSegments = meeting.transcript
+      .filter((segment) => segment?.endMs > segment?.startMs && (!scopedTrack || segment.track === scopedTrack));
+    if (!ownSegments.length) return;
+    const transcriptSpans = ownSegments
+      .map((segment) => ({ startMs: Math.max(0, segment.startMs - offsetMs), endMs: segment.endMs - offsetMs }))
+      .filter((span) => span.endMs > span.startMs);
+    const maxSpanEndMs = ownSegments.reduce((max, segment) => Math.max(max, segment.endMs), 0);
+    const turns = await diarizeWithSherpa(profile, audioPath, {
       expectedSpeakers: -1,
       voiceprints: listVoiceprintSamples(),
       transcriptSpans,
@@ -69,26 +77,28 @@ async function runPostRecordingDiarization(meetingId, microphonePath) {
     });
     if (controller.signal.aborted) return;
     if (!turns.length) return;
-    const speakerCount = new Set(turns.map((turn) => turn.speakerId)).size;
-    const labels = speakerCount === 1
-      ? turns.map((turn) => ({ ...turn, speakerId: "me", speakerName: "我" }))
-      : turns;
+    const labels = labelTrackTurns(turns, track);
     // 分离可能跑几分钟。必须重新读取会议，用最新快照承载说话人标签，
     // 否则整场 UPSERT 会把这段时间内用户改过的标题、笔记和逐字稿全部回滚。
     const latest = loadMeeting(meetingId);
     if (!latest || latest.deletedAt || latest.status === "recording" || !latest.transcript?.length) return;
     // 若后台运行期间用户继续录音并写入了更晚的新段落，放弃本次过期回填。
     const hasNewerRecording = latest.transcript.some((segment) => segment.startMs > maxSpanEndMs + 1_000)
-      || listMeetingAudioAssets(meetingId).filter((asset) => asset.track === "microphone" && asset.sourceType === "recording").length > 1;
+      || trackAssetCount() > 1;
     if (hasNewerRecording) return;
     const updated = saveMeeting({
       ...latest,
-      transcript: groupTranscriptSegments(applyDiarization(latest.transcript, labels, { preserveManualLabels: true }))
+      transcript: groupTranscriptSegments(applyTrackDiarization(latest.transcript, labels, {
+        track: scopedTrack,
+        offsetMs,
+        preserveManualLabels: true
+      }))
     });
     if (runtime.mainWindow && !runtime.mainWindow.isDestroyed()) {
       runtime.mainWindow.webContents.send("imports:meeting-updated", updated);
     }
-    console.log(`[diarization] 会议 ${meetingId} 录音后分离完成：${speakerCount} 位说话人。`);
+    const speakerCount = new Set(labels.map((turn) => turn.speakerId)).size;
+    console.log(`[diarization] 会议 ${meetingId} ${track} 轨录音后分离完成：${speakerCount} 位说话人。`);
   } catch (error) {
     if (controller.signal.aborted) return;
     console.log(`[diarization] 会议 ${meetingId} 录音后分离跳过：${error?.message ?? error}`);
@@ -275,11 +285,18 @@ export function registerRecordingsIpc() {
       const refineTracks = (payload.refineTracks ?? []).filter((item) => output[item.track]);
       const refining = refineTracks.length > 0 && meeting.transcript?.length > 0 && await isRefineAvailable();
       const refined = refining ? enqueuePostMeetingRefine(payload.meetingId, refineTracks) : Promise.resolve();
-      // 线下多人会议：录音安全落盘后，后台跑本地说话人分离并按声纹簿命名。
-      // 线上会议保持按轨「我/远端」标签——双轨已天然区分本机与远端，再分离反而容易误标。
+      // 录音安全落盘后，后台跑本地说话人分离并按声纹簿命名：
+      // 线下会议分麦克风轨（房间里所有人）；线上会议「我」已由麦克风轨天然区分，
+      // 只分系统音频轨里的远端多人。系统轨须时间轴连续（中途断开/关闭过则偏移不可信，跳过）。
       // 精修会整体替换段落，分离排在精修之后，按精修后的时间轴贴标签。
-      if (meeting.mode === "offline" && output.microphone) {
-        void refined.then(() => runPostRecordingDiarization(payload.meetingId, output.microphone));
+      const systemTimeline = (payload.refineTracks ?? []).find((item) => item?.track === "system");
+      const systemOffsetMs = Number(systemTimeline?.offsetMs);
+      const diarizationTarget = meeting.mode === "offline"
+        ? output.microphone && { track: "microphone", audioPath: output.microphone }
+        : output.system && Number.isFinite(systemOffsetMs) && systemOffsetMs >= 0
+          && { track: "system", audioPath: output.system, offsetMs: systemOffsetMs };
+      if (diarizationTarget) {
+        void refined.then(() => runPostRecordingDiarization(payload.meetingId, diarizationTarget));
       }
       if (refining) return { ...output, refine: "queued" };
     }

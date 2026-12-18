@@ -41,9 +41,12 @@ import { loadPreferences } from "../app/preferences.mjs";
 
 export function registerTranscriptionIpc() {
   // transcription:chunk — 对一小段音频执行转录（付费功能）：本地 transport 先做就绪
-  // 检查再分派本地运行时，远程走 transcribeRemote；说话人按轨粗分为"我/远端发言人"。
+  // 检查再分派本地运行时，远程走 transcribeRemote；说话人先按轨粗分为"我/远端发言人"，
+  // 配置了分离模型时再对多人音轨（线下麦克风/线上系统音频）逐块聚类细分。
   trustedHandle("transcription:chunk", async (_event, payload) => {
-    const speakerSession = payload.track === "microphone" ? getLiveDiarizationSession(payload.meetingId) : undefined;
+    const speakerSession = payload.track === "microphone" || payload.track === "system"
+      ? getLiveDiarizationSession(payload.meetingId)
+      : undefined;
     await requireLicense();
     const profiles = listModelProfiles();
     const profile = profiles.find((item) => item.id === payload.profileId && item.kind === "stt");
@@ -174,7 +177,8 @@ export function registerTranscriptionIpc() {
       }));
     }).filter((segment) => segment.text.trim());
 
-    // 直播说话人标注：线下会议的麦克风轨上坐着房间里所有人。
+    // 直播说话人标注：线下会议的麦克风轨上坐着房间里所有人，线上会议的系统音频轨
+    // 上是远端所有人（本机「我」由麦克风轨天然区分，不参与聚类）。
     // 按 2.2s 子窗检测块内是否有人突然插话，单人块沿用整块高置信聚类，
     // 混合插话块按子窗轮次切分贴标且不污染原质心；任何失败都回退按轨标签。
     let labeledRelative = relativeSegments;
@@ -182,8 +186,9 @@ export function registerTranscriptionIpc() {
       try {
         const diarizationProfile = resolveProfile(listModelProfiles(), "diarization");
         const meetingForLabel = diarizationProfile ? loadMeeting(payload.meetingId) : null;
-        if (diarizationProfile?.options?.embeddingModelPath && meetingForLabel?.mode === "offline") {
-          const labeled = await speakerSession.label(prepared.audio, relativeSegments, diarizationProfile.options.embeddingModelPath);
+        const diarizedTrack = meetingForLabel?.mode === "offline" ? "microphone" : "system";
+        if (diarizationProfile?.options?.embeddingModelPath && meetingForLabel && payload.track === diarizedTrack) {
+          const labeled = await speakerSession.label(prepared.audio, relativeSegments, diarizationProfile.options.embeddingModelPath, payload.track);
           if (labeled?.length) labeledRelative = labeled;
         }
       } catch (error) {

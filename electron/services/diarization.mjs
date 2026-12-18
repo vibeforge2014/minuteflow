@@ -555,7 +555,7 @@ function hasMultipleSignificantSpeakers(startMs, endMs, turns) {
   return sorted[1] >= minSecondaryOverlap;
 }
 
-const PLACEHOLDER_SPEAKER_NAME = /^(?:我|远端发言人|未分离|发言人\d*(?:\s*·\s*待校准)?)$/;
+const PLACEHOLDER_SPEAKER_NAME = /^(?:我|远端发言人\d*|未分离|发言人\d*(?:\s*·\s*待校准)?)$/;
 
 /** 判断一条段落的发言人名是否是用户手工改名（非系统默认/占位标签）。 */
 export function isManualSpeakerName(name) {
@@ -574,6 +574,50 @@ export function isManualSpeakerName(name) {
  * @param {Array<{startMs,endMs,speakerId}>} turns diarizeWithSherpa 的轮次
  * @returns {Array} 更新说话人标签后的转录段
  */
+/**
+ * 录音后整轨分离结果 → 该轨最终标签。
+ * 麦克风轨（线下会议）：只聚出一人时保留「我」，不给独白换占位名。
+ * 系统音频轨（线上会议远端）：ID 加 remote- 前缀、占位名「远端发言人N」，与本机「我」
+ * 和麦克风簇互不冲突；只聚出一人且未匹配声纹时保留「远端发言人」。
+ */
+export function labelTrackTurns(turns, track) {
+  const speakerCount = new Set(turns.map((turn) => turn.speakerId)).size;
+  if (track !== "system") {
+    return speakerCount === 1
+      ? turns.map((turn) => ({ ...turn, speakerId: "me", speakerName: "我" }))
+      : turns;
+  }
+  return turns.map((turn) => {
+    if (speakerCount === 1 && !turn.speakerName) {
+      return { ...turn, speakerId: "remote", speakerName: "远端发言人" };
+    }
+    const speakerNumber = turn.speakerId.replace(/\D/g, "") || "1";
+    return {
+      ...turn,
+      speakerId: `remote-${turn.speakerId}`,
+      speakerName: turn.speakerName || `远端发言人${speakerNumber}`
+    };
+  });
+}
+
+/**
+ * 把单条录音音轨的分离结果贴回会议转写。
+ * 轮次来自该音轨文件自身的时间轴，按 offsetMs（音轨相对会议起点）平移到会议时间轴；
+ * 指定 track 时只重贴该轨段落，其他轨（如线上会议里的「我」）原样保留。
+ */
+export function applyTrackDiarization(transcript, turns, { track, offsetMs = 0, preserveManualLabels = false } = {}) {
+  if (!turns.length) return transcript;
+  const shifted = offsetMs
+    ? turns.map((turn) => ({ ...turn, startMs: turn.startMs + offsetMs, endMs: turn.endMs + offsetMs }))
+    : turns;
+  if (!track) return applyDiarization(transcript, shifted, { preserveManualLabels });
+  const own = transcript.filter((segment) => segment.track === track);
+  if (!own.length) return transcript;
+  const others = transcript.filter((segment) => segment.track !== track);
+  return [...others, ...applyDiarization(own, shifted, { preserveManualLabels })]
+    .sort((left, right) => left.startMs - right.startMs);
+}
+
 export function applyDiarization(transcript, turns, { requireOverlap = false, preserveManualLabels = false } = {}) {
   if (!turns.length) return transcript;
   const turnsNear = indexTurnRanges(turns);

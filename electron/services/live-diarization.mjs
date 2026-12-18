@@ -76,6 +76,19 @@ function labelForCluster(clusterIndex) {
   return { speakerId: `live-speaker-${clusterIndex + 1}`, speakerName: `发言人${clusterIndex + 1}` };
 }
 
+/**
+ * 系统音频轨（线上会议远端）里没有「我」：簇 1 保持「远端发言人」（一对一通话零变化），
+ * 后续簇「远端发言人N」；ID 统一 remote-speaker-N，与录音后分离的 remote- 前缀口径一致。
+ */
+export function toRemoteLiveLabel(label) {
+  const clusterNumber = label.speakerId === "me" ? 1 : Number(label.speakerId.replace(/\D/g, "")) || 1;
+  return {
+    ...label,
+    speakerId: `remote-speaker-${clusterNumber}`,
+    speakerName: clusterNumber === 1 ? "远端发言人" : `远端发言人${clusterNumber}`
+  };
+}
+
 /** 归一化运行质心：成员块等权平均后重新归一，避免质心范数随簇增长漂移。 */
 function blendCentroid(centroid, embedding) {
   const weight = 1 / (centroid.chunks + 1);
@@ -292,6 +305,7 @@ export function labelLiveChunk(sessionKey, wavBuffer, speechIntervalsMs, options
  * 给一个 8 秒直播块内的转写片段逐段/逐子窗打说话人标签；若块内发生突然插话，
  * 会按检测到的说话人轮次拆段并分别贴标，而不再整块强行合并成同一人。
  * 失败或语音过短时返回 null，调用方回退按轨默认标签。
+ * options.track 为 "system" 时按远端口径贴标（没有「我」）。
  */
 export function labelLiveSegments(sessionKey, wavBuffer, segments, options = {}) {
   try {
@@ -333,7 +347,7 @@ export function labelLiveSegments(sessionKey, wavBuffer, segments, options = {})
 
     const turns = classifyLiveChunkWindows(sessionKey, fullEmbedding, subWindows, options);
     if (!turns?.length) return null;
-    return applyDiarization(segments, turns);
+    return applyDiarization(segments, options.track === "system" ? turns.map(toRemoteLiveLabel) : turns);
   } catch {
     return null;
   }

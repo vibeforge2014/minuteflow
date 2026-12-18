@@ -44,7 +44,8 @@ export function startLiveDiarization(meetingId, recordingId) {
 
   sessions.set(meetingId, {
     recordingId,
-    label(audio, segments, embeddingModelPath) {
+    /** 每条音轨各自积累质心：线上会议的远端簇不会和本机麦克风互相污染。 */
+    label(audio, segments, embeddingModelPath, track = "microphone") {
       if (stopped) return Promise.resolve(null);
       const worker = ensureWorker();
       const id = ++nextId;
@@ -52,7 +53,7 @@ export function startLiveDiarization(meetingId, recordingId) {
         const timer = setTimeout(() => release(worker), LABEL_TIMEOUT_MS);
         pending.set(id, { timer, resolve });
         try {
-          worker.postMessage({ id, live: { sessionKey: meetingId, audio, segments, embeddingModelPath } });
+          worker.postMessage({ id, live: { sessionKey: `${meetingId}:${track}`, audio, segments, embeddingModelPath, track } });
         } catch {
           release(worker);
         }
