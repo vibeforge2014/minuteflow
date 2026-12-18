@@ -9,7 +9,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import ffmpegInstaller from "@ffmpeg-installer/ffmpeg";
-import { buildMixdownArgs, createRecordingMixdown } from "../electron/services/recording-mixdown.mjs";
+import {
+  buildMixdownArgs,
+  createRecordingMixdown,
+  estimateLegacySystemOffsetMs,
+  parseDecodedDurationMs,
+  probeDecodedDurationMs
+} from "../electron/services/recording-mixdown.mjs";
 
 describe("buildMixdownArgs", () => {
   it("系统轨晚接入时按偏移延迟，麦克风轨从 0 开始", () => {
@@ -37,6 +43,35 @@ describe("buildMixdownArgs", () => {
     const filter = args[args.indexOf("-filter_complex") + 1];
     expect(filter).toContain("[0:a]aformat=channel_layouts=mono,apad[mic]");
     expect(filter).toContain("[1:a]aformat=channel_layouts=mono,apad[sys]");
+  });
+});
+
+describe("旧会议补混音：偏移推算", () => {
+  it("偏移 = 麦克风时长 − 系统音轨时长", () => {
+    expect(estimateLegacySystemOffsetMs({ microphoneDurationMs: 600_000, systemDurationMs: 597_600, firstSystemSegmentStartMs: 4_000 })).toBe(2_400);
+  });
+
+  it("系统轨略长（编码帧边界）按 0 处理，明显更长则不可信", () => {
+    expect(estimateLegacySystemOffsetMs({ microphoneDurationMs: 600_000, systemDurationMs: 600_400, firstSystemSegmentStartMs: 0 })).toBe(0);
+    expect(estimateLegacySystemOffsetMs({ microphoneDurationMs: 600_000, systemDurationMs: 610_000, firstSystemSegmentStartMs: 0 })).toBeNull();
+  });
+
+  it("系统音频中途关过：推算偏移晚于最早的远端转写，判为不可信", () => {
+    // 真实 2 秒接入，中途关了 60 秒 → 文件短 62 秒，但远端第 5 秒就有转写。
+    expect(estimateLegacySystemOffsetMs({ microphoneDurationMs: 600_000, systemDurationMs: 538_000, firstSystemSegmentStartMs: 5_000 })).toBeNull();
+  });
+
+  it("没有远端转写时只靠时长差", () => {
+    expect(estimateLegacySystemOffsetMs({ microphoneDurationMs: 600_000, systemDurationMs: 590_000, firstSystemSegmentStartMs: Number.POSITIVE_INFINITY })).toBe(10_000);
+  });
+
+  it("时长缺失返回 null", () => {
+    expect(estimateLegacySystemOffsetMs({ microphoneDurationMs: null, systemDurationMs: 1000, firstSystemSegmentStartMs: 0 })).toBeNull();
+  });
+
+  it("解析解码日志里最后一个 time=", () => {
+    expect(parseDecodedDurationMs("size=N/A time=00:00:01.00 bitrate\rsize=N/A time=01:02:03.45 bitrate=N/A")).toBe(3_723_450);
+    expect(parseDecodedDurationMs("no progress")).toBeNull();
   });
 });
 
@@ -76,6 +111,20 @@ describe.skipIf(!existsSync(ffmpeg))("createRecordingMixdown（真实 FFmpeg）"
       expect(seconds).toBeGreaterThan(4.8);
       expect(seconds).toBeLessThan(5.3);
       expect(probe).toContain("mono");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("解码探测 WebM 真实时长", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "mixdown-"));
+    try {
+      const file = path.join(dir, "track.webm");
+      execFileSync(ffmpeg, ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=440:d=4.2", "-c:a", "libopus", file]);
+      const ms = await probeDecodedDurationMs(ffmpeg, file);
+      expect(ms).toBeGreaterThan(4_000);
+      expect(ms).toBeLessThan(4_400);
+      expect(await probeDecodedDurationMs(ffmpeg, path.join(dir, "missing.webm"))).toBeNull();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

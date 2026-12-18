@@ -87,3 +87,57 @@ export async function createRecordingMixdown({ ffmpegPath, outputPath, signal, .
     throw error;
   }
 }
+
+// MARK: 旧会议补混音 —— 0.1.67 之前录的会议没有记下系统音轨的接入偏移。
+
+/** 推算偏移允许的误差：MediaRecorder 收尾 flush、编码帧边界带来的毫秒级出入。 */
+const OFFSET_TOLERANCE_MS = 1_500;
+
+/** 从 FFmpeg 解码日志里取最后一个 time=（WebM 录音没有时长元数据，只能解码一遍）。 */
+export function parseDecodedDurationMs(stderr) {
+  const matches = [...String(stderr).matchAll(/time=(\d+):(\d{2}):(\d{2}(?:\.\d+)?)/g)];
+  const last = matches.at(-1);
+  if (!last) return null;
+  const ms = Math.round((Number(last[1]) * 3600 + Number(last[2]) * 60 + Number(last[3])) * 1000);
+  return Number.isFinite(ms) && ms > 0 ? ms : null;
+}
+
+/** 完整解码一遍取真实时长（毫秒）；失败返回 null。 */
+export async function probeDecodedDurationMs(ffmpegPath, filePath, signal) {
+  return new Promise((resolve) => {
+    const child = spawn(ffmpegPath, ["-hide_banner", "-nostdin", "-i", filePath, "-vn", "-f", "null", "-"], {
+      stdio: ["ignore", "ignore", "pipe"]
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+      if (stderr.length > 200_000) stderr = stderr.slice(-100_000);
+    });
+    const abort = () => child.kill("SIGKILL");
+    signal?.addEventListener("abort", abort, { once: true });
+    child.on("error", () => resolve(null));
+    child.on("close", (code) => {
+      signal?.removeEventListener("abort", abort);
+      resolve(code === 0 && !signal?.aborted ? parseDecodedDurationMs(stderr) : null);
+    });
+  });
+}
+
+/**
+ * 旧会议推算系统音轨的接入偏移（纯函数，便于单测）。
+ * 两条音轨都在点「停止」那一刻结束、麦克风轨从会议 0 秒开始，
+ * 所以 偏移 = 麦克风时长 − 系统音轨时长。
+ * 系统音频中途关过或断过时，文件比真实时间轴短，推算出的偏移会偏大；
+ * 用系统轨最早一段转写的开始时间校验：它不可能早于系统音轨开始录音的时刻。
+ * @returns {number|null} 可信时返回偏移毫秒，否则 null（不补混音，避免错位）
+ */
+export function estimateLegacySystemOffsetMs({ microphoneDurationMs, systemDurationMs, firstSystemSegmentStartMs }) {
+  if (!(microphoneDurationMs > 0) || !(systemDurationMs > 0)) return null;
+  const raw = microphoneDurationMs - systemDurationMs;
+  if (raw < -OFFSET_TOLERANCE_MS) return null;
+  const offsetMs = Math.max(0, raw);
+  if (Number.isFinite(firstSystemSegmentStartMs) && firstSystemSegmentStartMs < offsetMs - OFFSET_TOLERANCE_MS) {
+    return null;
+  }
+  return offsetMs;
+}
