@@ -18,12 +18,16 @@ describe("buildMixdownArgs", () => {
       systemPath: "/a/sys.webm",
       microphoneOffsetMs: 0,
       systemOffsetMs: 2350.4,
+      durationMs: 61_250,
       outputPath: "/a/out.m4a"
     });
     const filter = args[args.indexOf("-filter_complex") + 1];
-    expect(filter).toContain("[0:a]anull[mic]");
-    expect(filter).toContain("[1:a]adelay=delays=2350:all=1[sys]");
-    expect(filter).toContain("amix=inputs=2:duration=longest:normalize=0");
+    expect(filter).toContain("[0:a]aformat=channel_layouts=mono,apad[mic]");
+    expect(filter).toContain("[1:a]aformat=channel_layouts=mono,adelay=2350,apad[sys]");
+    expect(filter).toContain("amix=inputs=2:duration=shortest,volume=2");
+    // 只用 FFmpeg 4.1 已有的选项（Windows/Linux 打包的是 4.1）。
+    expect(filter).not.toMatch(/all=|normalize=|weights=|whole_dur|pad_dur/);
+    expect(args[args.indexOf("-t") + 1]).toBe("61.250");
     expect(args.slice(-3)).toEqual(["-f", "mp4", "/a/out.m4a"]);
     expect(args).toEqual(expect.arrayContaining(["-i", "/a/mic.webm", "-i", "/a/sys.webm", "-map", "[mix]"]));
   });
@@ -31,8 +35,8 @@ describe("buildMixdownArgs", () => {
   it("负数或非法偏移按 0 处理", () => {
     const args = buildMixdownArgs({ microphonePath: "m", systemPath: "s", microphoneOffsetMs: -5, systemOffsetMs: Number.NaN, outputPath: "o" });
     const filter = args[args.indexOf("-filter_complex") + 1];
-    expect(filter).toContain("[0:a]anull[mic]");
-    expect(filter).toContain("[1:a]anull[sys]");
+    expect(filter).toContain("[0:a]aformat=channel_layouts=mono,apad[mic]");
+    expect(filter).toContain("[1:a]aformat=channel_layouts=mono,apad[sys]");
   });
 });
 
@@ -53,7 +57,8 @@ describe.skipIf(!existsSync(ffmpeg))("createRecordingMixdown（真实 FFmpeg）"
         microphonePath: mic,
         systemPath: sys,
         microphoneOffsetMs: 0,
-        systemOffsetMs: 2000
+        systemOffsetMs: 2000,
+        durationMs: 5000
       });
       expect(result.byteLength).toBeGreaterThan(0);
       expect(await readdir(dir)).not.toContain("mixed.m4a.partial");
@@ -85,7 +90,8 @@ describe.skipIf(!existsSync(ffmpeg))("createRecordingMixdown（真实 FFmpeg）"
         microphonePath: path.join(dir, "missing-mic.webm"),
         systemPath: path.join(dir, "missing-sys.webm"),
         microphoneOffsetMs: 0,
-        systemOffsetMs: 0
+        systemOffsetMs: 0,
+        durationMs: 1000
       })).rejects.toThrow(/FFmpeg/);
       expect(await readdir(dir)).toEqual([]);
     } finally {

@@ -119,12 +119,13 @@ let mixdownQueue = Promise.resolve();
  * 两轨时间轴都连续时，后台按各自偏移混成一条 m4a，登记为 mixed 回放资产后通知播放器换源。
  * 任一轨中途断开/关闭过（偏移不可信）就不混，播放器继续回退麦克风轨。失败只记日志。
  */
-function enqueueRecordingMixdown(meetingId, sessionId, output, timelines) {
+function enqueueRecordingMixdown(meetingId, sessionId, output, timelines, durationSeconds) {
   const microphone = timelines.find((item) => item?.track === "microphone");
   const system = timelines.find((item) => item?.track === "system");
   const microphoneOffsetMs = Number(microphone?.offsetMs);
   const systemOffsetMs = Number(system?.offsetMs);
-  if (!output.microphone || !output.system) return;
+  const durationMs = Math.round((Number(durationSeconds) || 0) * 1000);
+  if (!output.microphone || !output.system || durationMs <= 0) return;
   if (![microphoneOffsetMs, systemOffsetMs].every((value) => Number.isFinite(value) && value >= 0)) return;
   mixdownQueue = mixdownQueue.then(async () => {
     const ffmpegPath = await managedFfmpegPath();
@@ -137,7 +138,8 @@ function enqueueRecordingMixdown(meetingId, sessionId, output, timelines) {
         microphonePath: output.microphone,
         systemPath: output.system,
         microphoneOffsetMs,
-        systemOffsetMs
+        systemOffsetMs,
+        durationMs
       });
       const meeting = loadMeeting(meetingId);
       if (!meeting) {
@@ -155,7 +157,7 @@ function enqueueRecordingMixdown(meetingId, sessionId, output, timelines) {
         originalName: "混音回放",
         mimeType: "audio/mp4",
         byteLength: mix.byteLength,
-        durationMs: Math.round((Number(meeting.durationSeconds) || 0) * 1000)
+        durationMs
       });
       if (runtime.mainWindow && !runtime.mainWindow.isDestroyed()) {
         runtime.mainWindow.webContents.send("recordings:assets-updated", { meetingId });
@@ -338,7 +340,7 @@ export function registerRecordingsIpc() {
       if (Array.isArray(payload.transcriptionBackfill?.ranges)) {
         enqueueRecordingBackfill(payload.meetingId, payload.sessionId, payload.transcriptionBackfill, output);
       }
-      enqueueRecordingMixdown(payload.meetingId, payload.sessionId, output, payload.refineTracks ?? []);
+      enqueueRecordingMixdown(payload.meetingId, payload.sessionId, output, payload.refineTracks ?? [], payload.durationSeconds);
       // 会后精修：只替换本次录到、时间轴连续的音轨；未装 Whisper turbo 或关闭时直接跳过。
       const refineTracks = (payload.refineTracks ?? []).filter((item) => output[item.track]);
       const refining = refineTracks.length > 0 && meeting.transcript?.length > 0 && await isRefineAvailable();

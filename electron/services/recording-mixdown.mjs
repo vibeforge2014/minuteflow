@@ -8,14 +8,19 @@
 import { spawn } from "node:child_process";
 import { rename, stat, unlink } from "node:fs/promises";
 
-/** 两轨均为人声，混音不做 1/N 衰减（否则整体音量减半），交给限幅器防削波。 */
-const MIX_FILTER_TAIL = "amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[mix]";
+/*
+ * 滤镜只用 FFmpeg 4.1 就有的选项：Windows/Linux 打包的是 2018 年的 4.1 构建，
+ * 不支持 adelay 的 all=、amix 的 normalize= 等后来才加的参数。
+ * - 先转单声道再延迟，adelay 只需一个声道的延迟值；
+ * - 两轨都 apad 补静音成无限长，amix 全程按固定 1/2 缩放（不会在短轨结束时音量跳变），
+ *   再 volume=2 还原成两轨直接相加，限幅器防削波；最终时长由 -t（会议时长）截断。
+ */
+const MIX_FILTER_TAIL = "amix=inputs=2:duration=shortest,volume=2,alimiter=limit=0.95[mix]";
 
-function delayFilter(inputIndex, offsetMs, label) {
+function trackFilter(inputIndex, offsetMs, label) {
   const delay = Math.max(0, Math.round(Number(offsetMs) || 0));
-  return delay > 0
-    ? `[${inputIndex}:a]adelay=delays=${delay}:all=1[${label}]`
-    : `[${inputIndex}:a]anull[${label}]`;
+  const steps = ["aformat=channel_layouts=mono", ...(delay > 0 ? [`adelay=${delay}`] : []), "apad"];
+  return `[${inputIndex}:a]${steps.join(",")}[${label}]`;
 }
 
 /**
@@ -23,10 +28,11 @@ function delayFilter(inputIndex, offsetMs, label) {
  * 两轨各自按相对会议起点的偏移延迟，混音时间轴即会议时间轴，
  * 与转写时间戳、点击跳转保持一致。
  */
-export function buildMixdownArgs({ microphonePath, systemPath, microphoneOffsetMs = 0, systemOffsetMs = 0, outputPath }) {
+export function buildMixdownArgs({ microphonePath, systemPath, microphoneOffsetMs = 0, systemOffsetMs = 0, durationMs, outputPath }) {
+  const durationSeconds = Math.max(0.1, (Number(durationMs) || 0) / 1000);
   const filter = [
-    delayFilter(0, microphoneOffsetMs, "mic"),
-    delayFilter(1, systemOffsetMs, "sys"),
+    trackFilter(0, microphoneOffsetMs, "mic"),
+    trackFilter(1, systemOffsetMs, "sys"),
     `[mic][sys]${MIX_FILTER_TAIL}`
   ].join(";");
   return [
@@ -35,6 +41,7 @@ export function buildMixdownArgs({ microphonePath, systemPath, microphoneOffsetM
     "-i", systemPath,
     "-filter_complex", filter,
     "-map", "[mix]",
+    "-t", durationSeconds.toFixed(3),
     "-vn", "-ac", "1", "-ar", "48000",
     "-c:a", "aac", "-b:a", "96k",
     "-movflags", "+faststart",
