@@ -143,8 +143,29 @@ export function simplifySummary(summary = {}) {
     openQuestions: list(summary.openQuestions),
     risks: list(summary.risks),
     nextSteps: list(summary.nextSteps),
+    ...simplifyStructuredFields(summary),
     visualSummary
   };
+}
+
+/** metrics / 决策证据与正文同样走简体归一；决策证据按文本寻址，必须和 decisions 用同一转换。 */
+function simplifyStructuredFields(summary) {
+  const extras = {};
+  if (Array.isArray(summary.metrics)) {
+    const metrics = summary.metrics.filter((metric) => metric && typeof metric === "object").map((metric) => ({
+      ...metric,
+      entity: simplifyChinese(typeof metric.entity === "string" ? metric.entity : ""),
+      metric: simplifyChinese(typeof metric.metric === "string" ? metric.metric : ""),
+      raw: simplifyChinese(typeof metric.raw === "string" || typeof metric.raw === "number" ? String(metric.raw) : "")
+    })).filter((metric) => metric.raw && (metric.entity || metric.metric));
+    extras.metrics = metrics.length ? metrics : undefined;
+  }
+  if (Array.isArray(summary.decisionEvidence)) {
+    const pairs = summary.decisionEvidence.filter((pair) => typeof pair?.text === "string" && typeof pair?.segmentId === "string")
+      .map((pair) => ({ text: simplifyChinese(pair.text), segmentId: pair.segmentId }));
+    extras.decisionEvidence = pairs.length ? pairs : undefined;
+  }
+  return extras;
 }
 
 export function simplifyMeetingAiText(meeting) {

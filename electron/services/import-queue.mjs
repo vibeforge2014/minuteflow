@@ -42,6 +42,7 @@ import {
 import { extractMeetingVocabulary } from "./hotwords.mjs";
 import { correctTranscriptWithLLM } from "./transcript-correction.mjs";
 import { runSummaryPipeline } from "./summary-pipeline.mjs";
+import { mergeDecisionEvidence } from "../../shared/minutes-structure.mjs";
 import { decodeWithSherpaAsr, mapSenseVoiceLanguage } from "./asr-runtime.mjs";
 import { applyDiarization, diarizeWithSherpa, isManualSpeakerName } from "./diarization.mjs";
 import { transcribeWithAppleSpeech } from "./apple-speech.mjs";
@@ -259,6 +260,9 @@ function mergeSummaryPreservingLocks(current = {}, incoming = {}) {
     ...(incoming.actionItems ?? []).map((item) => lockedById.get(item.id) ?? item),
     ...lockedActions.filter((item) => !(incoming.actionItems ?? []).some((other) => other.id === item.id))
   ];
+  const decisionEvidence = mergeDecisionEvidence(current, incoming, merged.decisions);
+  if (decisionEvidence) merged.decisionEvidence = decisionEvidence;
+  else delete merged.decisionEvidence;
   merged.visualSummary = incoming.visualSummary
     ?? (current.visualSummary ? { ...current.visualSummary, stale: true } : undefined);
   return merged;

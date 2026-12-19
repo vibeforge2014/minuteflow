@@ -17,9 +17,11 @@
 import { randomUUID } from "node:crypto";
 import {
   requestStructuredJson,
+  resolveStructuredEvidence,
   summarizeWithOpenAICompatible,
   validateOnlineSummary
 } from "./providers.mjs";
+import { groundSummaryMetrics, normalizeSummaryMetrics } from "../../shared/minutes-structure.mjs";
 import { summaryTemplateById } from "../../shared/summary-templates.mjs";
 
 const LONG_MEETING_CHAR_THRESHOLD = 4_500;
@@ -223,6 +225,22 @@ export function segmentTranscriptSemantically(transcript = [], {
   return chapters;
 }
 
+/**
+ * 汇总分章抽取的 metrics：同一对象 + 指标 + 类型以后面章节为准（会中更正、最终口径），
+ * 再走与在线纪要相同的宽松归一。
+ */
+export function mergeChapterMetrics(chapterExtractions = []) {
+  const all = normalizeSummaryMetrics((Array.isArray(chapterExtractions) ? chapterExtractions : [])
+    .flatMap((chapter) => (Array.isArray(chapter?.metrics) ? chapter.metrics : [])));
+  const latest = new Map();
+  for (const metric of all) {
+    const key = `${metric.entity}|${metric.metric}|${metric.kind}`;
+    latest.delete(key);
+    latest.set(key, metric);
+  }
+  return [...latest.values()];
+}
+
 /** 限制最大并发数执行异步映射。 */
 async function mapWithConcurrency(items, limit, worker) {
   const results = new Array(items.length);
@@ -246,7 +264,7 @@ function buildChapterExtractionPrompt({ input, detected, chapter, totalChapters 
     "提取原则：",
     "1. 只提取本章转写中真实出现的信息，严禁推测或补齐未说出的数字、日期、负责人。",
     "2. 严格区分「已拍板确认的决定（confirmedDecisions）」与「仅提出/讨论中/未确认的建议（pendingSuggestions）」。",
-    "3. 保留关键数据指标（基线、现值、目标、缺口、单位、口径），多单位逐一汇报时分条列出不合并。",
+    "3. 保留关键数据指标（基线、现值、目标、缺口、单位、口径），多单位逐一汇报时分条列出不合并；metrics 一条只写一个数，value 照抄原文数字与单位，kind 标明 actual/target/forecast/baseline。",
     "4. 行动项（actionItems）只记录明确约定的工作，没说清负责人或期限填「待确认」，不得从发言人推定负责人。",
     "5. 每条尽量附带行首 S 编号（如 S12）作为证据溯源。",
     ...(chapter.contextLines.length
@@ -257,7 +275,7 @@ function buildChapterExtractionPrompt({ input, detected, chapter, totalChapters 
 {
   "chapterTitle": "4-16字议题标题",
   "facts": [{"heading": "对象/主题", "text": "完整事实句", "evidenceSegmentId": "S12", "evidenceTime": "mm:ss"}],
-  "metrics": [{"entity": "对象", "metric": "指标名", "value": "数值与口径", "evidenceSegmentId": "S12"}],
+  "metrics": [{"entity": "对象", "metric": "指标名", "value": "原文数值与单位", "kind": "actual", "evidenceSegmentId": "S12"}],
   "confirmedDecisions": [{"text": "明确达成的决定", "evidenceSegmentId": "S12"}],
   "pendingSuggestions": [{"text": "讨论建议或未拍板项", "evidenceSegmentId": "S12"}],
   "actionItems": [{"title": "动作+可验收交付物", "owner": "负责人或待确认", "dueDate": "期限或待确认", "evidenceSegmentIds": ["S12"]}],
@@ -278,7 +296,9 @@ function buildGlobalSynthesisPrompt({ input, detected, template, chapterExtracti
     "3. actionItems 必须写清动作+交付物，未明确负责人或期限一律填「待确认」，不得猜测年份或把发言人默认当负责人。",
     "4. discussionSections 保留有实质内容的章节与单位小结，并忠实传递证据编号（S 编号）与关键数字口径；只有不同对象确实共享同一组可比字段时才加可选 table。",
     '5. keyPoints 优先写 3–6 条关键结论，每项为 {"text":"事项短标题｜一句完整结论","evidenceTime":"mm:ss"}；overview 一到两句交代会议范围、整体结果与最重要限制。',
-    "6. 只输出一个 JSON 对象，结构包含：overview, topics, keyPoints, discussionSections, decisions, actionItems, openQuestions, risks, nextSteps。",
+    '6. decisions 每项写成 {"text":"已拍板的决定","evidenceSegmentId":"S12"}，证据编号沿用 confirmedDecisions。',
+    "7. metrics 汇总各章 metrics：同一对象、同一指标、同一 kind 以后出现的最终值为准去重，value 照抄原文数字、单位与口径，不换算、不合并；没有明确数字时输出空数组。",
+    "8. 只输出一个 JSON 对象，结构包含：overview, topics, keyPoints, discussionSections, decisions, actionItems, openQuestions, risks, nextSteps, metrics。",
     `当前会议主题：${input.title || "未命名会议"}`,
     `参会人：${(input.participants ?? []).join("、") || "未提供"}`,
     `会议目标：${(input.goals ?? []).join("；") || "未提供"}`,
@@ -454,6 +474,14 @@ export function applyVerificationPatch(summary, verificationPayload) {
     }
   }
 
+  // 决策证据按文本寻址：被核验移除的决策同时丢掉它的证据，避免残留。
+  if (Array.isArray(summary.decisionEvidence)) {
+    const normalize = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
+    const kept = new Set(next.decisions.map(normalize));
+    next.decisionEvidence = summary.decisionEvidence.filter((pair) => kept.has(normalize(pair.text)));
+    if (!next.decisionEvidence.length) delete next.decisionEvidence;
+  }
+
   return { summary: next, issuesFixed };
 }
 
@@ -561,6 +589,11 @@ export async function runSummaryPipeline(profile, apiKey, input, {
         label: "全局纪要综合失败"
       });
       summary = validateOnlineSummary(rawGlobal, allLines);
+      // 综合阶段漏掉 metrics 时，直接汇总各章已抽取的数字（不额外调用模型）。
+      if (!summary.metrics?.length) {
+        const fallback = mergeChapterMetrics(chapterExtractions);
+        if (fallback.length) summary = resolveStructuredEvidence({ ...summary, metrics: fallback }, allLines);
+      }
     }
   }
 
@@ -611,6 +644,11 @@ export async function runSummaryPipeline(profile, apiKey, input, {
         unverifiedNotes: ["事实核验步骤未完成，当前展示为综合初稿。"]
       };
     }
+  }
+
+  // 数字落地校验：模型写下的每个数字都要在（校对后的）转写原文里找得到，找不到的只标待核实、不画图。
+  if (Array.isArray(summary.metrics) && summary.metrics.length) {
+    summary = { ...summary, metrics: groundSummaryMetrics(summary.metrics, input.transcript) };
   }
 
   return {

@@ -4,8 +4,19 @@
  * 之所以放在 shared/：导出前的预览必须和最终写盘的文件说同一句话——
  * 如果预览自己再拼一遍 Markdown，参数一多就一定会和导出结果漂移。
  *
- * 主要导出：formatTime、markdown、subtitle、exportNameSuffix。
+ * 主要导出：formatTime、markdown、subtitle、exportNameSuffix、structuredExport。
  */
+import {
+  METRIC_KIND_LABELS,
+  decisionEvidenceFor,
+  deriveMetricViews,
+  deriveMindMap,
+  deriveSpeakerShare,
+  deriveTopicTimeline,
+  formatClock,
+  formatMetricNumber,
+  normalizeSummaryMetrics
+} from "./minutes-structure.mjs";
 
 /** 毫秒 → HH:mm:ss（会议时长与转录时间戳共用）。 */
 export const formatTime = (ms) => {
@@ -15,6 +26,73 @@ export const formatTime = (ms) => {
   const seconds = total % 60;
   return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 };
+
+/** 推导失败只丢这一块，导出其余内容照常进行。 */
+function attempt(build, fallback) {
+  try {
+    return build();
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * 纪要结构化元素的导出降级（Markdown 与 Word 共用）：
+ * - 议题脑图 → 两级缩进大纲；
+ * - 议题时间线 → 「时段 | 议题」表格，发言占比 → 一行百分比；
+ * - 关键数据图表 → 「对象 | 指标 | 数值 | 类型 | 原文时间」表格，完成度图 → 文字百分比；
+ * - 决策证据 → 决策后附原文时间。
+ * @param {object} meeting
+ */
+export function structuredExport(meeting) {
+  const summary = meeting?.summary ?? {};
+  const transcript = Array.isArray(meeting?.transcript) ? meeting.transcript : [];
+  const segments = new Map(transcript
+    .filter((segment) => segment?.id && segment.status !== "provisional" && Number.isFinite(segment.startMs))
+    .map((segment) => [segment.id, segment]));
+  const timeOf = (segmentId) => {
+    const segment = segmentId ? segments.get(segmentId) : undefined;
+    return segment ? formatClock(segment.startMs) : "";
+  };
+
+  const map = attempt(() => deriveMindMap(summary, meeting?.title), null);
+  const outline = map
+    ? map.branches.flatMap((branch) => [
+        { text: typeof branch.count === "number" ? `${branch.label}（${branch.count}）` : branch.label, level: 0 },
+        ...branch.children.filter((leaf) => !leaf.more).map((leaf) => ({ text: leaf.label, level: 1 }))
+      ])
+    : [];
+  const timeline = attempt(() => deriveTopicTimeline(summary, transcript), null);
+  const timelineRows = (timeline?.topics ?? [])
+    .slice()
+    .sort((a, b) => a.startMs - b.startMs)
+    .map((topic) => [`${formatClock(topic.startMs)}–${formatClock(topic.endMs)}`, topic.label]);
+  const share = attempt(() => deriveSpeakerShare(transcript), null);
+  const speakerShare = share ? share.speakers.map((speaker) => `${speaker.name} ${Math.round(speaker.share * 100)}%`).join(" · ") : "";
+
+  const metrics = attempt(() => normalizeSummaryMetrics(summary.metrics), []);
+  const metricRows = metrics.map((metric) => [
+    metric.entity || "—",
+    metric.metric || "—",
+    metric.unverified ? `${metric.raw}（待核实）` : metric.raw,
+    METRIC_KIND_LABELS[metric.kind] ?? "",
+    timeOf(metric.evidenceSegmentId) || "—"
+  ]);
+  const views = attempt(() => deriveMetricViews(metrics), null);
+  const progressNotes = (views?.progress ?? []).flatMap((group) => group.rows.map((row) => {
+    const name = group.metric && group.metric !== row.label ? `${row.label} ${group.metric}` : row.label;
+    return row.lowerIsBetter
+      ? `${name}达成度 ${Math.round(row.ratio * 100)}%（实际 ${row.current.raw}，目标 ≤ ${row.target.raw}，越低越好）`
+      : `${name}完成度 ${Math.round(row.ratio * 100)}%（${row.current.raw} / ${row.target.raw}）`;
+  }));
+
+  const decisions = (Array.isArray(summary.decisions) ? summary.decisions : []).map((decision) => {
+    const time = attempt(() => timeOf(decisionEvidenceFor(summary, decision)), "");
+    return time ? `${decision}（${time}）` : decision;
+  });
+
+  return { outline, timelineRows, speakerShare, metricRows, metricColumns: ["对象", "指标", "数值", "类型", "原文时间"], progressNotes, decisions };
+}
 
 /** 导出范围：all=纪要+转写，summary=只导出纪要，transcript=只导出逐字稿。 */
 const normalizeScope = (scope) => (scope === "summary" || scope === "transcript" ? scope : "all");
@@ -67,21 +145,43 @@ export function markdown(meeting, options = {}) {
   ];
 
   if (scope !== "transcript") {
+    const structured = structuredExport(meeting);
+    const table = (columns, rows) => [tableRow(columns), tableRow(columns.map(() => "---")), ...rows.map(tableRow)].join("\n");
     if (summary.overview) blocks.push(`## 会议概览\n\n${summary.overview}`);
+    if (structured.outline.length) {
+      blocks.push(["## 会议结构", ...structured.outline.map(({ text, level }) => `${"  ".repeat(level)}- ${text}`)].join("\n"));
+    }
+    if (structured.timelineRows.length) {
+      blocks.push([
+        "## 议题时间线",
+        table(["时段", "议题"], structured.timelineRows),
+        ...(structured.speakerShare ? [`发言占比：${structured.speakerShare}`] : [])
+      ].join("\n\n"));
+    } else if (structured.speakerShare) {
+      blocks.push(`## 发言占比\n\n${structured.speakerShare}`);
+    }
     if (summary.keyPoints?.length) blocks.push(["## 关键要点", list(summary.keyPoints)].join("\n"));
+    if (structured.metricRows.length) {
+      blocks.push([
+        "## 关键数据",
+        table(structured.metricColumns, structured.metricRows),
+        ...(structured.progressNotes.length ? [list(structured.progressNotes)] : [])
+      ].join("\n\n"));
+    }
     if (summary.discussionSections?.length) {
-      blocks.push("## 分议题纪要", ...summary.discussionSections.map(({ title, points, table }) => {
+      blocks.push("## 分议题纪要", ...summary.discussionSections.filter((item) => item && typeof item === "object").map(({ title, points: rawPoints, table }) => {
         const chapter = [`### ${title}`];
-        if (table) chapter.push([tableRow(table.columns), tableRow(table.columns.map(() => "---")), ...(table.rows ?? []).map(tableRow)].join("\n"));
+        const points = Array.isArray(rawPoints) ? rawPoints.filter((point) => point && typeof point === "object") : [];
+        if (Array.isArray(table?.columns) && Array.isArray(table?.rows)) chapter.push([tableRow(table.columns), tableRow(table.columns.map(() => "---")), ...table.rows.filter(Array.isArray).map(tableRow)].join("\n"));
         // 模型可能只给表格不给文字要点：缺省 points 时跳过这一段而不是抛错。
         if (points?.length) chapter.push(list(points.map(({ heading, text }) => heading ? `${heading}：${text}` : text)));
-        return chapter.join(table ? "\n\n" : "\n");
+        return chapter.join(chapter.length > 1 && !chapter[1].startsWith("- ") ? "\n\n" : "\n");
       }));
     }
     blocks.push(
       ...(summary.actionItems?.length ? [`## 行动项\n${actions}`] : []),
       ...[
-        ["已确认决策", summary.decisions], ["未决问题", summary.openQuestions],
+        ["已确认决策", structured.decisions], ["未决问题", summary.openQuestions],
         ["风险", summary.risks], ["下一步", summary.nextSteps],
         ["会议目标", meeting.goals], ["我的记录", meeting.notes]
       ].flatMap(([title, items]) => items?.length ? [`## ${title}\n${list(items)}`] : [])
@@ -98,6 +198,183 @@ export function markdown(meeting, options = {}) {
   }
 
   return `${blocks.join("\n\n")}\n`;
+}
+
+/* ---------------- PDF 打印页 ---------------- */
+
+const escapeHtml = (value) => String(value ?? "")
+  .replaceAll("&", "&amp;")
+  .replaceAll("<", "&lt;")
+  .replaceAll(">", "&gt;")
+  .replaceAll('"', "&quot;");
+
+/** 只认导出里实际出现的强调：转录行的「**发言人**：」。其余文字一律转义原样输出。 */
+const inlineHtml = (value) => escapeHtml(value).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+
+/** 按未转义的竖线切单元格，与 markdown() 里 tableRow 的「\|」转义对称。 */
+function splitTableRow(line) {
+  const body = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  const cells = [];
+  let current = "";
+  for (let index = 0; index < body.length; index += 1) {
+    if (body[index] === "\\" && body[index + 1] === "|") {
+      current += "|";
+      index += 1;
+    } else if (body[index] === "|") {
+      cells.push(current.trim());
+      current = "";
+    } else {
+      current += body[index];
+    }
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+const pct = (ratio) => `${Math.round(Math.max(0, Math.min(1, ratio)) * 1000) / 10}%`;
+const withUnit = (value, unit) => `${formatMetricNumber(value)}${unit && !["%", "‰"].includes(unit) ? " " : ""}${unit ?? ""}`;
+
+/** 「关键数据」的打印版图表：进度条与条形图，只用已通过解析/落地校验的数字。 */
+function metricChartsHtml(meeting) {
+  let views;
+  try {
+    views = deriveMetricViews(normalizeSummaryMetrics(meeting.summary?.metrics));
+  } catch {
+    return "";
+  }
+  const parts = [];
+  for (const group of views.progress) {
+    const rows = group.rows.map((row) => {
+      // 图表标题已是指标名，行内只写对象。
+      const name = row.label;
+      const caption = row.lowerIsBetter
+        ? `${row.current.raw}，目标 ≤ ${row.target.raw}`
+        : `${row.current.raw} / ${row.target.raw}`;
+      return `<div class="bar-row"><span class="bar-label">${escapeHtml(name)}</span><span class="bar-track"><span class="bar-fill" style="width:${pct(row.ratio)}"></span></span><span class="bar-value">${Math.round(row.ratio * 100)}%</span><span class="bar-note">${escapeHtml(caption)}</span></div>`;
+    }).join("");
+    parts.push(`<figure class="chart"><figcaption>${escapeHtml(group.metric || "完成度")}</figcaption>${rows}</figure>`);
+  }
+  for (const group of views.bars) {
+    const rows = group.items.map((item) => `<div class="bar-row"><span class="bar-label">${escapeHtml(item.entity || item.metric)}</span><span class="bar-track"><span class="bar-fill" style="width:${pct(group.max ? (item.value ?? 0) / group.max : 0)}"></span></span><span class="bar-value">${escapeHtml(withUnit(item.value, item.unit))}</span></div>`).join("");
+    const title = `${group.metric}${group.unit ? `（${group.unit}）` : ""}`;
+    parts.push(`<figure class="chart"><figcaption>${escapeHtml(title)}</figcaption>${rows}</figure>`);
+  }
+  return parts.join("");
+}
+
+const SHARE_COLORS = ["#c95e44", "#7a5bd3", "#2d7fc0", "#4f8a3a", "#b98512", "#9aa0a6"];
+
+function speakerShareHtml(meeting) {
+  let share;
+  try {
+    share = deriveSpeakerShare(meeting.transcript);
+  } catch {
+    return "";
+  }
+  if (!share) return "";
+  const segments = share.speakers.map((speaker, index) => `<span style="width:${pct(speaker.share)};background:${SHARE_COLORS[index % SHARE_COLORS.length]}"></span>`).join("");
+  const legend = share.speakers.map((speaker, index) => `<span><i style="background:${SHARE_COLORS[index % SHARE_COLORS.length]}"></i>${escapeHtml(speaker.name)} ${Math.round(speaker.share * 100)}%</span>`).join("");
+  return `<figure class="share" aria-label="发言占比"><div class="share-bar">${segments}</div><div class="share-legend">${legend}</div></figure>`;
+}
+
+/**
+ * 把 markdown() 的文本渲染成 A4 打印页：标题、表格、（嵌套/勾选）列表、段落按结构排版，
+ * 「关键数据」前插入图表，发言占比画成堆叠条。所有会议文字先转义，不解释任何其他 Markdown 语法，
+ * 模型输出里的尖括号、星号、竖线都原样显示，不会变成标签或撑乱表格。
+ * @param {object} meeting
+ * @param {{scope?: string, includeTimestamps?: boolean, includeSpeakers?: boolean}} [options]
+ */
+export function printDocumentHtml(meeting, options = {}) {
+  const lines = markdown(meeting, options).split("\n");
+  const charts = metricChartsHtml(meeting);
+  const share = speakerShareHtml(meeting);
+  const html = [];
+  let listDepth = 0;
+  const closeLists = (depth = 0) => {
+    while (listDepth > depth) {
+      html.push("</li></ul>");
+      listDepth -= 1;
+    }
+  };
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    const list = line.match(/^(\s*)- (\[[ x]\] )?(.*)$/);
+    if (list) {
+      const depth = Math.floor(list[1].length / 2) + 1;
+      if (depth > listDepth) {
+        while (listDepth < depth) {
+          html.push("<ul>");
+          listDepth += 1;
+          if (listDepth < depth) html.push("<li>");
+        }
+      } else {
+        closeLists(depth);
+        html.push("</li>");
+      }
+      const box = list[2] ? `<span class="check${list[2].includes("x") ? " is-done" : ""}" aria-hidden="true"></span>` : "";
+      html.push(`<li${list[2] ? ' class="task"' : ""}>${box}${inlineHtml(list[3])}`);
+      continue;
+    }
+    closeLists();
+    if (!line.trim()) continue;
+    const heading = line.match(/^(#{1,3}) (.*)$/);
+    if (heading) {
+      const level = heading[1].length;
+      html.push(`<h${level}>${inlineHtml(heading[2])}</h${level}>`);
+      if (level === 2 && heading[2] === "关键数据" && charts) html.push(charts);
+      if (level === 2 && heading[2] === "发言占比" && share) html.push(share);
+      continue;
+    }
+    if (line.startsWith("|") && lines[index + 1]?.startsWith("|") && /^\|\s*-{3}/.test(lines[index + 1])) {
+      const head = splitTableRow(line);
+      const rows = [];
+      index += 2;
+      while (index < lines.length && lines[index].startsWith("|")) {
+        rows.push(splitTableRow(lines[index]));
+        index += 1;
+      }
+      index -= 1;
+      html.push(`<table><thead><tr>${head.map((cell) => `<th>${inlineHtml(cell)}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${inlineHtml(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table>`);
+      continue;
+    }
+    if (line.startsWith("发言占比：") && share) {
+      html.push(share);
+      continue;
+    }
+    html.push(`<p>${inlineHtml(line)}</p>`);
+  }
+  closeLists();
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${escapeHtml(meeting.title)}</title><style>
+  @page { size: A4; margin: 18mm; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; color: #1b1d22; line-height: 1.7; font-size: 13px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .content { max-width: 760px; margin: auto; }
+  h1 { font-size: 26px; margin: 0 0 14px; line-height: 1.3; }
+  h2 { font-size: 17px; margin: 24px 0 10px; border-bottom: 1px solid #e8e9ed; padding-bottom: 5px; break-after: avoid; }
+  h3 { font-size: 14px; margin: 16px 0 6px; break-after: avoid; }
+  p { margin: 6px 0; white-space: pre-wrap; }
+  ul { margin: 4px 0; padding-left: 20px; }
+  li { margin: 2px 0; }
+  li.task { list-style: none; margin-left: -18px; }
+  .check { display: inline-block; width: 11px; height: 11px; margin-right: 7px; border: 1.2px solid #9aa0a6; border-radius: 3px; vertical-align: -1px; }
+  .check.is-done { background: #c95e44; border-color: #c95e44; }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 12px; break-inside: auto; }
+  tr { break-inside: avoid; }
+  th, td { padding: 6px 9px; border-bottom: 1px solid #ebecef; text-align: left; vertical-align: top; }
+  thead th { color: #5f646d; font-weight: 600; background: #f6f6f8; }
+  .chart, .share { margin: 10px 0 14px; break-inside: avoid; }
+  .chart figcaption { font-weight: 600; margin-bottom: 6px; }
+  .bar-row { display: grid; grid-template-columns: 9em 1fr 5.5em; gap: 4px 10px; align-items: center; margin: 4px 0; }
+  .bar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar-track { height: 8px; border-radius: 4px; background: #eeeff2; overflow: hidden; }
+  .bar-fill { display: block; height: 100%; border-radius: 4px; background: #c95e44; }
+  .bar-value { font-variant-numeric: tabular-nums; text-align: right; font-weight: 600; }
+  .bar-note { grid-column: 2 / 4; color: #6b7079; font-size: 11px; margin-top: -2px; }
+  .share-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: #eeeff2; }
+  .share-bar span { display: block; height: 100%; }
+  .share-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; color: #4a4f57; font-size: 12px; }
+  .share-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; }
+  </style></head><body><div class="content">${html.join("")}</div></body></html>`;
 }
 
 /**

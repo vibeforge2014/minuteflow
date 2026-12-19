@@ -56,7 +56,9 @@ import type { LiveTranscriptionFailure } from "../services/recording";
 import { useEnteringItemIds, useSummaryContentMotion } from "../hooks/useContentMotion";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import { SUMMARY_TEMPLATES } from "../../shared/summary-templates.mjs";
-import { rememberMorphOrigin, withViewTransition } from "../lib/motion";
+import { prefersReducedMotion, rememberMorphOrigin, withViewTransition } from "../lib/motion";
+import { ActionBoard, actionTransitionName, MinutesMetrics, MinutesStructure, MinutesVisualBoundary, type MinutesRevealTarget } from "./MinutesStructure";
+import { decisionEvidenceFor } from "../../shared/minutes-structure.mjs";
 
 interface DocumentWorkspaceProps {
   meeting: Meeting;
@@ -338,6 +340,7 @@ export function DocumentWorkspace({
 
   /** 关键结论折叠阈值：超过后收起为前 5 条 +「展开全部」；会议进行中始终全量展示。 */
   const [keyPointsExpanded, setKeyPointsExpanded] = useState(false);
+  const [actionLayout, setActionLayout] = useState<"list" | "board">("list");
   /** 刚通过「添加结论」插入的行索引：聚焦输入，失焦仍为空则自动移除。 */
   const [addingKeyPointIndex, setAddingKeyPointIndex] = useState<number | null>(null);
   /** Escape 回退用的行内旧值：记录 {index, value}，只回退当前聚焦行，
@@ -406,6 +409,29 @@ export function DocumentWorkspace({
     if (splitWorkspace) onCloseLiveDocument();
     else setWorkspaceView("transcript");
     onJumpToMinutesSource(ms, segmentId);
+  };
+
+  /** 结构视图 → 文字纪要：滚到对应位置并短暂高亮，让用户看清「这个节点就是这一段」。 */
+  const revealMinutes = (target: MinutesRevealTarget) => {
+    if (target.kind === "keyPoint" && target.index >= 5) setKeyPointsExpanded(true);
+    const selector = target.kind === "section" ? `[data-minutes-chapter="${target.index}"]`
+      : target.kind === "keyPoint" ? `[data-key-point="${target.index}"]`
+      : target.kind === "actions" ? ".document-section--actions"
+      : `[data-summary-detail="${target.kind}"]`;
+    requestAnimationFrame(() => {
+      const element = document.querySelector<HTMLElement>(`.meeting-document ${selector}`);
+      if (!element) return;
+      element.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
+      element.classList.remove("is-revealed");
+      void element.offsetWidth;
+      element.classList.add("is-revealed");
+      window.setTimeout(() => element.classList.remove("is-revealed"), 1600);
+    });
+  };
+  const decisionSource = (decision: string) => {
+    const segmentId = decisionEvidenceFor(meeting.summary, decision);
+    const segment = segmentId ? meeting.transcript.find((item) => item.id === segmentId && item.status === "final") : undefined;
+    return segment ? { ms: segment.startMs, segmentId: segment.id } : undefined;
   };
 
   /** 更新单个行动项字段；手动改动即锁定该行动项（`action:<id>`），防止 AI 重算时丢失。 */
@@ -714,6 +740,17 @@ export function DocumentWorkspace({
         {meeting.summary.overview && summaryView === "normal" && (
           <MinutesOverview text={meeting.summary.overview} />
         )}
+        {stage === "review" && summaryView === "normal" && hasOrdinarySummary && (
+          <MinutesVisualBoundary key={`structure-${meeting.summary.updatedAt ?? ""}`} label="会议结构">
+            <MinutesStructure
+              title={meeting.title}
+              summary={meeting.summary}
+              transcript={meeting.transcript}
+              onJump={jumpToTranscript}
+              onReveal={revealMinutes}
+            />
+          </MinutesVisualBoundary>
+        )}
         <DocumentSection
           kind="summary"
           icon={<FileText size={20} weight="duotone" />}
@@ -768,6 +805,7 @@ export function DocumentWorkspace({
                     return (
                       <div
                         key={`kp-${index}`}
+                        data-key-point={index}
                         className={`summary-point ${summaryMotion.lists.keyPoints[index] === "added" ? "is-new content-motion-enter" : summaryMotion.lists.keyPoints[index] === "updated" ? "content-motion-update" : ""}`}
                         style={{ animationDelay: `${Math.min(index, 3) * 30}ms` }}
                       >
@@ -881,6 +919,11 @@ export function DocumentWorkspace({
           )}
         </DocumentSection>
 
+        {stage === "review" && summaryView === "normal" && (
+          <MinutesVisualBoundary key={`metrics-${meeting.summary.updatedAt ?? ""}`} label="关键数据">
+            <MinutesMetrics metrics={meeting.summary.metrics} transcript={meeting.transcript} onJump={jumpToTranscript} />
+          </MinutesVisualBoundary>
+        )}
         {summaryView === "normal" && (
           <>
             {sectionRegenError && <p className="summary-stale" role="alert">{sectionRegenError}</p>}
@@ -893,8 +936,37 @@ export function DocumentWorkspace({
             />
           </>
         )}
-        {meeting.summary.actionItems.length > 0 ? <DocumentSection kind="actions" icon={<CheckSquare size={20} weight="duotone" />} title="行动项">
-          <div className="action-table">
+        {meeting.summary.actionItems.length > 0 ? <DocumentSection
+          kind="actions"
+          icon={<CheckSquare size={20} weight="duotone" />}
+          title="行动项"
+          action={stage === "review" && meeting.summary.actionItems.length > 1 ? (
+            <div className="minutes-segmented" role="group" aria-label="行动项显示方式">
+              {([["list", "列表"], ["board", "按负责人"]] as const).map(([layout, label]) => (
+                <button
+                  key={layout}
+                  aria-pressed={actionLayout === layout}
+                  className={actionLayout === layout ? "is-active" : ""}
+                  onClick={() => {
+                    if (actionLayout !== layout) withViewTransition(() => setActionLayout(layout), ["action-layout"]);
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          ) : undefined}
+        >
+          {stage === "review" && actionLayout === "board" && meeting.summary.actionItems.length > 1 ? (
+            <MinutesVisualBoundary label="待办看板">
+              <ActionBoard
+                items={meeting.summary.actionItems}
+                transcript={meeting.transcript}
+                onJump={jumpToTranscript}
+                onToggleDone={(item) => updateAction(item.id, { done: !item.done, status: !item.done ? "done" : "todo" })}
+              />
+            </MinutesVisualBoundary>
+          ) : <div className="action-table">
             <div className="action-table__head">
               <span>任务</span><span>负责人</span><span>截止时间</span><span>状态</span>
             </div>
@@ -903,6 +975,8 @@ export function DocumentWorkspace({
               const source = meeting.transcript.find((segment) => segment.status === "final" && item.evidenceSegmentIds?.includes(segment.id));
               return (
               <div
+                data-action-vt
+                style={{ viewTransitionName: actionTransitionName(item.id) }}
                 className={`action-row ${enteringActionIds.has(item.id) || summaryMotion.actions[item.id] === "added" ? "content-motion-enter" : summaryMotion.actions[item.id] === "updated" ? "content-motion-update" : ""}`}
                 key={item.id}
               >
@@ -957,14 +1031,15 @@ export function DocumentWorkspace({
             <button className="text-button action-add" onClick={addActionItem}>
               <Plus size={14} />添加行动项
             </button>
-          </div>
+          </div>}
         </DocumentSection> : null}
 
         {detailFields.some(([key]) => meeting.summary[key].length > 0) && (
           <DocumentSection kind="details" icon={<CheckSquare size={20} weight="duotone" />} title="决策、问题与下一步">
             <div className="summary-detail-grid">
               {detailFields.filter(([key]) => meeting.summary[key].length > 0).map(([key, label]) => (
-                <EditableSummaryList key={key} title={label} values={meeting.summary[key]}
+                <EditableSummaryList key={key} title={label} values={meeting.summary[key]} field={key}
+                  sourceFor={key === "decisions" ? decisionSource : undefined} onJump={jumpToTranscript}
                   motionKinds={summaryMotion.lists[key]} locks={meeting.summary.manualLocks} lockKey={key}
                   onToggleLock={(field) => onChange({ ...meeting, summary: toggleSummaryLock(meeting.summary, field) })}
                   onChange={(values, index) => setSummaryList(key, values, index)} />
@@ -1076,6 +1151,9 @@ export function DocumentWorkspace({
 function EditableSummaryList({
   title,
   values,
+  field,
+  sourceFor,
+  onJump,
   motionKinds,
   locks,
   lockKey,
@@ -1084,6 +1162,9 @@ function EditableSummaryList({
 }: {
   title: string;
   values: string[];
+  field: string;
+  sourceFor?(value: string): { ms: number; segmentId: string } | undefined;
+  onJump: MinutesSourceJump;
   motionKinds: ContentChangeKind[];
   locks?: string[];
   lockKey: "decisions" | "openQuestions" | "risks" | "nextSteps";
@@ -1092,7 +1173,7 @@ function EditableSummaryList({
 }) {
   const enteringRows = useEnteringItemIds(`summary-detail:${title}`, values.map((_, index) => String(index)));
   return (
-    <div className="summary-detail">
+    <div className="summary-detail" data-summary-detail={field}>
       <h3>{title}</h3>
       {values.length ? values.map((value, index) => {
         const locked = locks?.includes(`${lockKey}:${index}`) ?? false;
@@ -1111,6 +1192,10 @@ function EditableSummaryList({
                 index
               )}
             />
+            {sourceFor && (() => {
+              const source = sourceFor(value);
+              return source ? <MinutesSource ms={source.ms} segmentId={source.segmentId} onJump={onJump} /> : null;
+            })()}
             <button
               className={`icon-button summary-lock ${locked ? "is-locked" : ""}`}
               aria-label={locked ? `解除锁定这条${title}` : `锁定这条${title}`}

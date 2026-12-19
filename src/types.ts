@@ -8,6 +8,9 @@
 
 import type { TranscriptionComputeMode } from "../shared/transcription-options.mjs";
 import type { ChangelogRelease } from "../shared/changelog.mjs";
+import type { DecisionEvidence, SummaryMetric } from "../shared/minutes-structure.mjs";
+
+export type { DecisionEvidence, SummaryMetric, SummaryMetricKind } from "../shared/minutes-structure.mjs";
 
 /** 会议生命周期状态：草稿 / 录音中 / 已暂停 / 已完成 / 被中断（如系统睡眠导致）。 */
 export type MeetingStatus = "draft" | "recording" | "paused" | "complete" | "interrupted";
@@ -181,6 +184,10 @@ export interface MeetingSummary {
   risks: string[];
   /** 下一步计划。 */
   nextSteps: string[];
+  /** 会中提到的关键数字（会后终稿可选）；数值由规则从原文解析，渲染为图表或表格。 */
+  metrics?: SummaryMetric[];
+  /** 决策的证据段落（按决策文本寻址，改写或删除决策不会错位）。 */
+  decisionEvidence?: DecisionEvidence[];
   /** 本次纪要采用的模板（缺省视为通用会议），用于在界面上说明归纳视角。 */
   template?: SummaryTemplateId;
   /** 纪要最近一次生成/更新的时间。 */

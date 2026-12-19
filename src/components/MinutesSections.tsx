@@ -35,11 +35,15 @@ export function MinutesSections({ sections, transcript, onJump, onRegenerateSect
   regeneratingIndex?: number | null;
 }) {
   if (!sections?.length) return null;
+  // 章节来自模型输出：坏条目（null、非字符串文字）只跳过那一条，不能让整页纪要崩掉。
+  const plain = (value: unknown) => (typeof value === "string" || typeof value === "number" ? String(value) : "");
+  const pointsOf = (section: NonNullable<typeof sections>[number]) => (Array.isArray(section?.points) ? section.points : [])
+    .filter((point) => point && typeof point === "object" && (plain(point.text) || plain(point.heading)));
   const sources = new Map(transcript.filter(({ status }) => status === "final").map((segment) => [segment.id, segment]));
   return (
     <section className="minutes-discussion" aria-label="分议题纪要">
-      {sections.map((section, index) => (
-        <section className="minutes-chapter" key={`${index}:${section.title}`}>
+      {sections.map((section, index) => section && typeof section === "object" && (
+        <section className="minutes-chapter" data-minutes-chapter={index} key={`${index}:${section.title}`}>
           <div className="minutes-chapter__head">
             <h3>{section.title}</h3>
             {onRegenerateSection && (
@@ -56,25 +60,25 @@ export function MinutesSections({ sections, transcript, onJump, onRegenerateSect
             )}
           </div>
           <div className="minutes-chapter__body">
-          {section.table && (
+          {Array.isArray(section.table?.columns) && Array.isArray(section.table?.rows) && (
             <div className="minutes-chapter__table">
               <table aria-label={section.title}>
-                <thead><tr>{section.table.columns.map((column, columnIndex) => <th scope="col" key={columnIndex}>{column}</th>)}</tr></thead>
-                <tbody>{section.table.rows.map((row, rowIndex) => (
+                <thead><tr>{section.table.columns.map((column, columnIndex) => <th scope="col" key={columnIndex}>{plain(column)}</th>)}</tr></thead>
+                <tbody>{section.table.rows.filter(Array.isArray).map((row, rowIndex) => (
                   <tr key={rowIndex}>{row.map((cell, cellIndex) => cellIndex === 0
-                    ? <th scope="row" key={cellIndex}>{cell}</th>
-                    : <td key={cellIndex}>{cell || "—"}</td>)}</tr>
+                    ? <th scope="row" key={cellIndex}>{plain(cell)}</th>
+                    : <td key={cellIndex}>{plain(cell) || "—"}</td>)}</tr>
                 ))}</tbody>
               </table>
             </div>
           )}
-          {section.points.length > 0 && <ul>
-            {section.points.map((point, pointIndex) => {
+          {pointsOf(section).length > 0 && <ul>
+            {pointsOf(section).map((point, pointIndex) => {
               const source = point.evidenceSegmentId ? sources.get(point.evidenceSegmentId) : undefined;
               return (
                 <li key={pointIndex}>
-                  {point.heading && <strong>{point.heading}</strong>}
-                  <p>{point.text}</p>
+                  {plain(point.heading) && <strong>{plain(point.heading)}</strong>}
+                  <p>{plain(point.text)}</p>
                   <MinutesSource ms={source?.startMs} segmentId={source?.id} onJump={onJump} />
                 </li>
               );

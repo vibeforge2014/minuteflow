@@ -1,0 +1,435 @@
+/* ==========================================================================
+   纪要结构化视图：会议结构（脑图 / 时间线）、关键数据、待办看板。
+   颜色全部取自 tokens.css 的 light-dark() 变量，深色模式自动跟随；
+   图形没有装饰性入场动画，只保留「从结构跳到文字」的定位高亮和列表 ⇄ 看板的形变。
+   ========================================================================== */
+
+.mindmap-tone--accent { --tone: var(--accent); }
+.mindmap-tone--violet { --tone: light-dark(#7a5bd3, #a48cf0); }
+.mindmap-tone--sky { --tone: light-dark(#2d7fc0, #6bb3e8); }
+.mindmap-tone--green { --tone: var(--green); }
+.mindmap-tone--amber { --tone: var(--amber); }
+.mindmap-tone--red { --tone: var(--red); }
+
+/* 会后文档按 order 排版（见 app.css）：与概览、关键结论同属第一组，按 DOM 顺序跟在它们之后。 */
+.meeting-document--review .minutes-structure,
+.meeting-document--review .minutes-metrics { order: 1; }
+
+.minutes-structure,
+.minutes-metrics {
+  margin: 0 0 14px;
+  padding: 4px 0 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.minutes-structure__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.minutes-structure h3,
+.minutes-metrics h3 { margin: 0; font-size: 14px; font-weight: 680; }
+.minutes-metrics h3 { margin-bottom: 10px; }
+
+.minutes-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-raised);
+}
+
+.minutes-segmented button {
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 5px;
+  color: var(--ink-soft);
+  background: transparent;
+  font-size: var(--text-state);
+  cursor: pointer;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+
+.minutes-segmented button:hover { color: var(--ink); }
+.minutes-segmented button.is-active {
+  color: var(--accent-text);
+  background: light-dark(var(--surface), var(--surface-hover));
+  font-weight: 600;
+  box-shadow: 0 1px 3px light-dark(rgba(28, 34, 45, 0.09), rgb(0 0 0 / 0.3));
+}
+
+/* ---------------- 脑图 ---------------- */
+
+.minutes-mindmap {
+  overflow-x: auto;
+  padding: 2px 0 4px;
+  scrollbar-width: thin;
+}
+
+.minutes-mindmap svg { display: block; overflow: visible; font-family: inherit; }
+
+.mindmap-edge {
+  fill: none;
+  stroke: color-mix(in srgb, var(--tone) 55%, transparent);
+  stroke-width: 1.5;
+}
+.mindmap-edge--leaf { stroke: color-mix(in srgb, var(--tone) 32%, transparent); stroke-width: 1; }
+
+.mindmap-node text {
+  dominant-baseline: central;
+  fill: var(--ink);
+  font-size: 13px;
+}
+.mindmap-node rect { transition: fill var(--motion-fast) ease, stroke var(--motion-fast) ease; }
+
+.mindmap-node--root rect { fill: var(--ink); }
+.mindmap-node--root text { fill: var(--surface); font-size: 14px; font-weight: 650; text-anchor: middle; }
+
+.mindmap-node--branch rect {
+  fill: color-mix(in srgb, var(--tone) 12%, var(--surface));
+  stroke: color-mix(in srgb, var(--tone) 34%, transparent);
+}
+.mindmap-node--branch text { font-weight: 600; }
+.mindmap-count { fill: var(--tone); font-weight: 720; font-variant-numeric: tabular-nums; }
+
+.mindmap-node--leaf rect { fill: var(--surface-sunken); stroke: var(--line); }
+.mindmap-node--leaf text { fill: var(--ink-soft); font-size: 12px; }
+.mindmap-node--leaf.is-more text { fill: var(--ink-muted); }
+
+.mindmap-node.is-interactive { cursor: pointer; outline: none; }
+.mindmap-node--branch.is-interactive:hover rect,
+.mindmap-node--branch.is-interactive:focus-visible rect { fill: color-mix(in srgb, var(--tone) 22%, var(--surface)); stroke: var(--tone); }
+.mindmap-node--leaf.is-interactive:hover rect,
+.mindmap-node--leaf.is-interactive:focus-visible rect { stroke: var(--tone); }
+.mindmap-node--leaf.is-interactive:hover text { fill: var(--ink); }
+.mindmap-node.is-interactive:focus-visible rect { stroke-width: 2; }
+
+/* ---------------- 议题时间线 ---------------- */
+
+.minutes-timeline { display: grid; gap: 7px; }
+
+.minutes-timeline__row {
+  display: grid;
+  grid-template-columns: minmax(84px, 22%) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-height: 20px;
+}
+
+.minutes-timeline__label {
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.minutes-timeline__label--link {
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: start;
+  cursor: pointer;
+}
+.minutes-timeline__label--link:hover { color: var(--accent-text); }
+
+.minutes-timeline__track {
+  position: relative;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--surface-sunken);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+}
+
+.minutes-timeline__track--markers { height: 14px; background: none; box-shadow: none; }
+.minutes-timeline__track--markers::before {
+  content: "";
+  position: absolute;
+  inset: 6.5px 0 auto;
+  height: 1px;
+  background: var(--line);
+}
+
+.minutes-timeline__span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--tone) 78%, transparent);
+  cursor: pointer;
+  transition: background-color var(--motion-fast) ease;
+}
+.minutes-timeline__span:hover,
+.minutes-timeline__span:focus-visible { background: var(--tone); }
+
+.minutes-timeline__marker {
+  position: absolute;
+  top: 2px;
+  width: 10px;
+  height: 10px;
+  padding: 0;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent);
+  transform: translateX(-50%);
+  cursor: pointer;
+}
+.minutes-timeline__marker:hover,
+.minutes-timeline__marker:focus-visible { background: var(--accent-strong); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent); }
+
+.minutes-timeline__axis { position: relative; height: 14px; }
+.minutes-timeline__axis span {
+  position: absolute;
+  top: 0;
+  color: var(--ink-faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  transform: translateX(-50%);
+}
+.minutes-timeline__axis span:first-child { transform: none; }
+.minutes-timeline__axis span:last-child { transform: translateX(-100%); }
+
+/* ---------------- 发言占比 ---------------- */
+
+.minutes-share { margin: 16px 0 0; }
+.minutes-share figcaption { margin-bottom: 6px; color: var(--ink-muted); font-size: 12px; }
+.minutes-share__bar { display: flex; gap: 2px; height: 8px; overflow: hidden; border-radius: 4px; }
+.minutes-share__bar .minutes-share__part { flex-basis: 0; min-width: 3px; }
+.minutes-share__part--0 { background: var(--accent); }
+.minutes-share__part--1 { background: light-dark(#2d7fc0, #6bb3e8); }
+.minutes-share__part--2 { background: light-dark(#7a5bd3, #a48cf0); }
+.minutes-share__part--3 { background: var(--green); }
+.minutes-share__part--4 { background: var(--amber); }
+.minutes-share__part--other { background: var(--ink-faint); }
+
+.minutes-share__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+.minutes-share__legend li { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-soft); }
+.minutes-share__legend i { width: 8px; height: 8px; border-radius: 2px; }
+.minutes-share__legend strong { color: var(--ink); font-weight: 620; font-variant-numeric: tabular-nums; }
+
+/* ---------------- 关键数据 ---------------- */
+
+.minutes-metrics__stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.minutes-stat {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  padding: 11px 13px;
+  border-radius: var(--r-md);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-card);
+}
+
+.minutes-stat__label { overflow: hidden; color: var(--ink-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.minutes-stat strong {
+  color: var(--ink);
+  font-size: 24px;
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+}
+.minutes-stat strong small { margin: 0 2px; color: var(--ink-muted); font-size: 13px; font-weight: 560; letter-spacing: 0; }
+.minutes-stat strong small:first-child { margin-left: 0; }
+.minutes-stat__meta { display: flex; align-items: center; gap: 6px; min-height: 18px; }
+.minutes-stat__meta em,
+.minutes-chart figcaption span {
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  font-style: normal;
+}
+.minutes-stat--target .minutes-stat__meta em { color: var(--accent-text); }
+.minutes-stat--forecast .minutes-stat__meta em { color: var(--amber); }
+.minutes-stat .minutes-source { margin-top: 0; }
+
+.minutes-chart { margin: 14px 0 0; }
+.minutes-chart figcaption { margin-bottom: 6px; font-size: 13px; font-weight: 640; }
+.minutes-chart figcaption span { margin-left: 8px; font-weight: 500; }
+/* 同一张图的各行共用列宽（subgrid）：有无原文链接、数值长短都不改变条形起止位置。 */
+.minutes-chart ul {
+  display: grid;
+  grid-template-columns: minmax(72px, 20%) minmax(60px, 1fr) auto minmax(0, auto);
+  column-gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.minutes-chart__row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  padding: 4px 0;
+}
+
+.minutes-chart__label { overflow: hidden; color: var(--ink-soft); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
+
+.minutes-chart__track {
+  display: block;
+  height: 10px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: var(--surface-sunken);
+  box-shadow: inset 0 0 0 1px var(--line-soft);
+}
+.minutes-chart__track i { display: block; height: 100%; border-radius: 5px; background: var(--accent); }
+.minutes-chart__track--progress i { background: var(--green); }
+.minutes-chart__track--progress.is-over { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 50%, transparent); }
+
+.minutes-chart__value { color: var(--ink); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.minutes-chart__value span { color: var(--ink-muted); }
+.minutes-chart__row .minutes-source { margin-top: 0; }
+
+.minutes-metrics__table { margin-top: 14px; overflow-x: auto; }
+.minutes-metrics__table table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.minutes-metrics__table :is(th, td) {
+  padding: 6px 10px 6px 0;
+  border-bottom: 1px solid var(--line-soft);
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.minutes-metrics__table thead th { color: var(--ink-muted); font-weight: 560; }
+.minutes-metrics__table td .minutes-source { margin-left: 6px; }
+.minutes-metrics__unverified {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+  cursor: help;
+}
+
+@media (max-width: 720px) {
+  .minutes-chart ul { grid-template-columns: minmax(60px, 28%) minmax(40px, 1fr) auto; }
+  .minutes-chart__row .minutes-source { display: none; }
+}
+
+/* ---------------- 决策证据 ---------------- */
+
+.summary-detail-row .minutes-source { margin-top: 7px; }
+
+/* ---------------- 待办看板 ---------------- */
+
+.action-board {
+  display: grid;
+  grid-auto-columns: minmax(220px, 1fr);
+  grid-auto-flow: column;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: thin;
+}
+
+.action-board__lane {
+  align-self: start;
+  padding: 10px;
+  border-radius: var(--r-lg);
+  background: var(--surface-sunken);
+}
+
+.action-board__lane header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 2px 8px;
+}
+.action-board__lane h3 { margin: 0; overflow: hidden; font-size: 13px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.action-board__lane header span { color: var(--ink-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.action-board__lane.is-pending h3 { color: var(--ink-muted); font-weight: 560; }
+.action-board__lane ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+
+.action-card {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  gap: 6px 9px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+.action-card p { margin: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.action-card.is-done p { color: var(--ink-muted); text-decoration: line-through; }
+
+.action-card__check {
+  display: grid;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  padding: 0;
+  place-items: center;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 5px;
+  color: #fff;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease;
+}
+.action-card__check[aria-checked="true"] { border-color: var(--green); background: var(--green); }
+.action-card__check:focus-visible { box-shadow: var(--focus-ring); outline: none; }
+
+.action-card__meta { display: flex; flex-wrap: wrap; grid-column: 2; align-items: center; gap: 6px; font-size: 11.5px; }
+.action-card__due { padding: 1px 6px; border-radius: 6px; background: var(--surface-hover); color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.action-card__due.is-pending { color: var(--ink-faint); }
+.action-card .status { font-size: 11.5px; }
+.action-card .minutes-source { margin: 0; }
+
+/* 列表 ⇄ 看板：同一条行动项从表格行形变到负责人栏里的卡片。
+   转场名只在 action-layout 转场里生效，平时一律清空，避免干扰换会议等其他转场。 */
+:root:not(:active-view-transition-type(action-layout)) [data-action-vt] { view-transition-name: none !important; }
+:root:active-view-transition-type(action-layout)::view-transition-group(*) {
+  animation-duration: var(--spring-smooth-duration);
+  animation-timing-function: var(--spring-smooth);
+}
+
+/* ---------------- 从结构跳到文字：定位高亮 ---------------- */
+
+.meeting-document .is-revealed {
+  border-radius: var(--r-md);
+  animation: minutes-reveal 1.6s var(--ease-out-ui) both;
+}
+
+@keyframes minutes-reveal {
+  0%, 30% { background-color: color-mix(in srgb, var(--accent) 12%, transparent); }
+  100% { background-color: transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .meeting-document .is-revealed {
+    animation: none;
+    background-color: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+  .minutes-segmented button,
+  .mindmap-node rect,
+  .minutes-timeline__span,
+  .action-card__check { transition: none; }
+}

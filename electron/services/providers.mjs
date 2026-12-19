@@ -28,6 +28,7 @@ import { decodeWithSherpaAsr } from "./asr-runtime.mjs";
 import { SHERPA_ASR_TRANSPORTS } from "./import-profiles.mjs";
 import { buildTranscriptionPrompt } from "./transcription-prompt.mjs";
 import { parsePcmWav } from "./audio-quality.mjs";
+import { normalizeDecisionEvidence, normalizeSummaryMetrics } from "../../shared/minutes-structure.mjs";
 
 
 /**
@@ -418,6 +419,10 @@ function coerceActionItems(value) {
 }
 
 export function validateSummary(value) {
+  // metrics / 决策证据是会后可选的结构化字段：单独宽松归一，格式不对只丢这一项，
+  // 绝不因此拒绝整份纪要（zod 会剥掉未知字段，所以在解析前从原始输入取出）。
+  const metrics = normalizeSummaryMetrics(value?.metrics);
+  const decisionEvidence = normalizeDecisionEvidence(value?.decisions);
   const result = summarySchema.safeParse({
     ...value,
     overview: typeof value?.overview === "string" ? value.overview : undefined,
@@ -453,7 +458,11 @@ export function validateSummary(value) {
     return headlines[index];
   });
   // 本机归纳没有标题层：全空时不写数组，行渲染保持单行形态。
-  const summaryExtras = keyPointHeadlines.some(Boolean) ? { keyPointHeadlines } : {};
+  const summaryExtras = {
+    ...(keyPointHeadlines.some(Boolean) ? { keyPointHeadlines } : {}),
+    ...(metrics.length ? { metrics } : {}),
+    ...(decisionEvidence.length ? { decisionEvidence } : {})
+  };
   return simplifySummary({ ...result.data, keyPoints: texts, keyPointTimes, ...summaryExtras });
 }
 
@@ -461,9 +470,43 @@ export function validateSummary(value) {
  * 在线纪要的最小内容下限：结构合法但所有条目为空视为模型没有完成任务，
  * 抛错走本机兜底，绝不用空结果清掉已有纪要。
  */
+/**
+ * 证据编号解析器：把模型抄回的 "S12" / "12" / 原始段落 id 映射回转写段落 id；
+ * 无法映射时返回 undefined（证据缺失只影响回溯，不影响条目本身）。
+ */
+export function createEvidenceResolver(sources) {
+  const ids = new Map(sources.filter((source) => source.id).flatMap(({ id, label }) => [[label, id], [id, id]]));
+  return (reference) => {
+    const key = String(reference ?? "").trim();
+    if (!key) return undefined;
+    return ids.get(key) ?? (/^\d+$/.test(key) ? ids.get(`S${key}`) : undefined);
+  };
+}
+
+/** 把 metrics / 决策证据里的 S 编号换成段落 id；映射不上的证据字段直接去掉。 */
+export function resolveStructuredEvidence(summary, sources) {
+  const resolve = createEvidenceResolver(sources);
+  if (Array.isArray(summary.metrics)) {
+    summary.metrics = summary.metrics.map(({ evidenceSegmentId, ...metric }) => {
+      const mapped = resolve(evidenceSegmentId);
+      return mapped ? { ...metric, evidenceSegmentId: mapped } : metric;
+    });
+    if (!summary.metrics.length) delete summary.metrics;
+  }
+  if (Array.isArray(summary.decisionEvidence)) {
+    summary.decisionEvidence = summary.decisionEvidence.flatMap((pair) => {
+      const segmentId = resolve(pair.segmentId);
+      return segmentId ? [{ text: pair.text, segmentId }] : [];
+    });
+    if (!summary.decisionEvidence.length) delete summary.decisionEvidence;
+  }
+  return summary;
+}
+
 export function validateOnlineSummary(value, sources) {
   const summary = validateSummary(value);
   const ids = new Map(sources.filter((source) => source.id).flatMap(({ id, label }) => [[label, id], [id, id]]));
+  resolveStructuredEvidence(summary, sources);
   summary.discussionSections = summary.discussionSections?.map((section) => ({
     ...section,
     points: section.points.map((point) => ({
@@ -588,6 +631,8 @@ function buildSummaryRequest(input, final) {
     "可增加 overview 字符串：一到两句交代会议范围、整体结果和最重要的限制，省略寒暄、过程性套话与纯议程复述。",
     ...(final ? [
       '会后另输出 discussionSections 数组，格式为 [{"title":"议题","points":[{"heading":"对象或小结","text":"可独立读懂的事实和背景","evidenceSegmentId":"S12"}]}]。章节按讨论主题组织，短会内容稀少可省略。多单位逐一汇报时，请在同一章节中为每个有实质内容的单位单列小结，不能把不同单位的完成值、预计值或缺口合并。复用同一单位小结保留关键指标、口径、卡点与时间；多个独立事项可以拆开。证据编号只从下方转录行复制，没有证据时省略该字段。',
+      'decisions 每项可写成 {"text":"明确达成的决定","evidenceSegmentId":"S12"}，证据编号只从转录行复制，没有证据时直接写字符串。',
+      '会后可另输出 metrics 数组，记录会上明确说出的关键数字：[{"entity":"对象","metric":"指标名","value":"原文数值与单位","kind":"actual","evidenceSegmentId":"S12"}]。kind 只能是 actual（实际/现值）、target（目标）、forecast（预计）、baseline（基线/上期）。一条只写一个数，value 照抄原文的数字、单位与口径，不换算、不估算、不合并；没有明确数字时省略 metrics。例：原文「华东这季度做了三百二十万，目标四百万」写成两条：{"entity":"华东区","metric":"季度营收","value":"320 万","kind":"actual"} 与 {"entity":"华东区","metric":"季度营收","value":"400 万","kind":"target"}。',
       "按实际讨论命名章节与小结。访谈优先呈现观察、困难和待验证问题；项目会议区分已完成、预计、目标与缺口；涉及规范时保留适用条件和例外。区分已确认事实、建议与未决判断。只有不同对象确实可以按同一组字段并列比较时，才在对应章节添加可选 table 对象，含 columns（2–5 个列标题）和 rows（至少两个同宽字符串数组）。缺失值用空字符串，保留原始单位和统计口径；关键判断的转录依据仍通过 points 提供。"
     ] : []),
     [

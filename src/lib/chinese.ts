@@ -75,6 +75,21 @@ export function simplifySummary(summary: MeetingSummary): MeetingSummary {
     openQuestions: list(summary.openQuestions),
     risks: list(summary.risks),
     nextSteps: list(summary.nextSteps),
+    // metrics / 决策证据与正文同样走简体归一；决策证据按文本寻址，必须和 decisions 用同一转换。
+    // 这两项来自模型输出且可选：脏条目（null、数字、错类型）在读路径直接丢弃，绝不能让整份会议读取失败。
+    metrics: Array.isArray(summary.metrics)
+      ? summary.metrics.filter((metric) => metric && typeof metric === "object").map((metric) => ({
+        ...metric,
+        entity: simplifyChinese(typeof metric.entity === "string" ? metric.entity : ""),
+        metric: simplifyChinese(typeof metric.metric === "string" ? metric.metric : ""),
+        raw: simplifyChinese(typeof metric.raw === "string" || typeof metric.raw === "number" ? String(metric.raw) : "")
+      })).filter((metric) => metric.raw && (metric.entity || metric.metric))
+      : undefined,
+    decisionEvidence: Array.isArray(summary.decisionEvidence)
+      ? summary.decisionEvidence
+        .filter((pair) => typeof pair?.text === "string" && typeof pair?.segmentId === "string")
+        .map((pair) => ({ text: simplifyChinese(pair.text), segmentId: pair.segmentId }))
+      : undefined,
     visualSummary
   };
 }
