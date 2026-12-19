@@ -10,6 +10,7 @@
 import { shouldShowTranscriptionPlaceholder } from "./audio-activity";
 import { resolveTranscriptionLanguage } from "../lib/transcription-presets";
 import { api } from "../lib/api";
+import { GATE_MAX_HOLD_MS, LiveTranscriptGate } from "../lib/live-transcript-gate";
 import {
   isMicrophonePermissionError,
   MICROPHONE_PERMISSION_REQUIRED,
@@ -81,6 +82,8 @@ interface RecorderBinding {
 interface CompletedTranscription {
   provisionalId: string;
   segments: TranscriptSegment[];
+  /** 该块覆盖到的会议时间；双轨上屏闸门据此判断两条音轨是否已对齐。 */
+  endMs?: number;
 }
 
 /** 模型未就绪时挂起待补转的音频块；音频已在内存，模型就绪后按签发顺序补转。 */
@@ -216,6 +219,9 @@ export class MeetingRecorder {
    * 塞进麦克风轨的上下文。
    */
   private transcriptTails = new Map<CaptureTrack, string>();
+  /** 双轨上屏闸门：两条音轨都转写到同一时间点后才上屏，新内容始终追加在末尾。 */
+  private liveGate = new LiveTranscriptGate();
+  private liveGateTimer: number | null = null;
   /** 补转队列的顺序重试定时器；积压清空或停止时不再续期。 */
   private backlogTimer: number | null = null;
   /** 连续失败块数；任一块成功即归零，用于避免整场录音只弹一次或每块都弹。 */
@@ -327,6 +333,10 @@ export class MeetingRecorder {
   private setSystemAudioActive(active: boolean) {
     this.systemAudioActive = active;
     this.callbacks.onSystemAudioChange?.(active);
+    // 重新开启时从当前时刻起算，不去等关闭期间本就不存在的远端内容；
+    // 关闭时麦克风不再需要等它，立即放行被压住的内容。
+    if (active) this.liveGate.resumeTrack("system", this.positionMs());
+    else this.releaseLiveGate();
   }
 
   private stopBindingTracks(binding: RecorderBinding) {
@@ -530,6 +540,7 @@ export class MeetingRecorder {
     this.bindings.push(binding);
 
     this.transcriptionStates.set(track, { issued: 0, nextCommit: 0, completed: new Map(), backlog: [] });
+    this.liveGate.startTrack(track, offsetMs);
     this.transcriptionLoops.push(this.runTranscriptionLoop(binding));
     return binding;
   }
@@ -665,14 +676,15 @@ export class MeetingRecorder {
         }
         state.completed.set(sequence, {
           provisionalId: provisional.id,
-          segments: result.segments.filter((segment) => segment.text.trim())
+          segments: result.segments.filter((segment) => segment.text.trim()),
+          endMs
         });
         this.commitCompletedTranscriptions(track);
       })();
       this.pendingTranscriptions.add(transcription);
       void transcription.catch(() => {
         if (this.discardLateTranscriptions) return;
-        state.completed.set(sequence, { provisionalId: provisional.id, segments: [] });
+        state.completed.set(sequence, { provisionalId: provisional.id, segments: [], endMs });
         this.commitCompletedTranscriptions(track);
       }).finally(() => {
         this.pendingTranscriptions.delete(transcription);
@@ -733,7 +745,7 @@ export class MeetingRecorder {
     state.backlog.splice(index, 1);
     this.transcriptionQueue = Math.max(0, this.transcriptionQueue - 1);
     this.callbacks.onTranscriptionQueue(this.transcriptionQueue);
-    state.completed.set(entry.sequence, result);
+    state.completed.set(entry.sequence, { endMs: entry.endMs, ...result });
     this.commitCompletedTranscriptions(entry.track);
   }
 
@@ -829,14 +841,47 @@ export class MeetingRecorder {
       const completed = state.completed.get(state.nextCommit)!;
       state.completed.delete(state.nextCommit);
       state.nextCommit += 1;
-      this.callbacks.onProvisionalSettled(completed.provisionalId);
-      for (const segment of completed.segments) this.callbacks.onTranscript(segment);
+      this.liveGate.push({
+        track,
+        endMs: completed.endMs ?? 0,
+        provisionalId: completed.provisionalId,
+        segments: completed.segments
+      }, performance.now());
       // 只在按顺序定稿后推进上下文：乱序返回的块不会把后文提前喂给前一块。
       const text = completed.segments.map((segment) => segment.text ?? "").join("");
       if (text) {
         const tail = `${this.transcriptTails.get(track) ?? ""}${text}`;
         this.transcriptTails.set(track, tail.slice(-240));
       }
+    }
+    this.releaseLiveGate();
+  }
+
+  /** 仍在采集、需要等它对齐的音轨：暂停中的系统音频或已断开的音轨不参与等待。 */
+  private gatedTracks(): CaptureTrack[] {
+    return [...this.transcriptionStates.keys()].filter((track) => track !== "system" || this.systemAudioActive);
+  }
+
+  /**
+   * 放行已对齐的转写：先撤掉对应的「转写中」占位，再按时间顺序上屏。
+   * 某条音轨迟迟不前进时，闸门最多压 10 秒，到点后由定时器复查放行。
+   */
+  private releaseLiveGate({ flush = false } = {}) {
+    if (this.discardLateTranscriptions) return;
+    const now = performance.now();
+    const { segments, settledProvisionalIds } = this.liveGate.release(this.gatedTracks(), now, { flush });
+    for (const id of settledProvisionalIds) this.callbacks.onProvisionalSettled(id);
+    for (const segment of segments) this.callbacks.onTranscript(segment);
+    if (this.liveGateTimer !== null) {
+      window.clearTimeout(this.liveGateTimer);
+      this.liveGateTimer = null;
+    }
+    if (this.liveGate.pending && !flush) {
+      const wait = Math.max(250, this.liveGate.oldestHeldAt() + GATE_MAX_HOLD_MS - now);
+      this.liveGateTimer = window.setTimeout(() => {
+        this.liveGateTimer = null;
+        this.releaseLiveGate();
+      }, wait);
     }
   }
 
@@ -1002,7 +1047,9 @@ export class MeetingRecorder {
       }
       this.commitCompletedTranscriptions(track);
     }
+    this.releaseLiveGate({ flush: true });
     this.discardLateTranscriptions = true;
+    if (this.liveGateTimer !== null) window.clearTimeout(this.liveGateTimer);
     this.callbacks.onTranscriptionQueue(0);
     if (this.backlogTimer !== null) window.clearTimeout(this.backlogTimer);
     for (const binding of this.bindings) this.noteCaptureGap(binding, endMs);
