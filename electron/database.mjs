@@ -244,7 +244,7 @@ function createSchema(db) {
       model_key TEXT NOT NULL,
       dimension INTEGER NOT NULL,
       embedding BLOB NOT NULL,
-      source_meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+      source_meeting_id TEXT NOT NULL,
       source_speaker_id TEXT NOT NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
@@ -322,6 +322,50 @@ function createSchema(db) {
   // edited：用户手动改过文字的段落，会后精修不会覆盖。
   if (!transcriptColumns.some((column) => column.name === "edited")) {
     db.exec("ALTER TABLE transcript_segments ADD COLUMN edited INTEGER NOT NULL DEFAULT 0");
+  }
+  detachVoiceprintSamples(db);
+}
+
+/**
+ * 老库迁移：声纹样本原先随来源会议级联删除。永久删除会议（清空最近删除）时
+ * 声纹簿不应跟着丢样本，所以重建表去掉外键，来源会议 id 只作记录。
+ * SQLite 不能 ALTER 掉外键，只能整表重建；foreign_keys 必须在事务外关闭。
+ */
+function detachVoiceprintSamples(db) {
+  const references = db.prepare("PRAGMA foreign_key_list(voiceprint_samples)").all();
+  if (!references.some((reference) => reference.table === "meetings")) return;
+  db.exec("PRAGMA foreign_keys = OFF");
+  try {
+    db.exec("BEGIN");
+    try {
+      db.exec(`
+        CREATE TABLE voiceprint_samples_detached (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          model_key TEXT NOT NULL,
+          dimension INTEGER NOT NULL,
+          embedding BLOB NOT NULL,
+          source_meeting_id TEXT NOT NULL,
+          source_speaker_id TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(source_meeting_id, source_speaker_id, model_key)
+        );
+        INSERT INTO voiceprint_samples_detached
+          SELECT id, name, model_key, dimension, embedding, source_meeting_id, source_speaker_id, created_at, updated_at
+          FROM voiceprint_samples;
+        DROP TABLE voiceprint_samples;
+        ALTER TABLE voiceprint_samples_detached RENAME TO voiceprint_samples;
+        CREATE INDEX IF NOT EXISTS idx_voiceprint_name_model
+          ON voiceprint_samples(name, model_key, updated_at);
+      `);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  } finally {
+    db.exec("PRAGMA foreign_keys = ON");
   }
 }
 
@@ -770,6 +814,61 @@ export function softDeleteMeeting(id) {
   db.prepare("UPDATE meetings SET deleted_at = ?, updated_at = ? WHERE id = ?")
     .run(nowIso(), nowIso(), id);
   return true;
+}
+
+/**
+ * 存储空间页用：每场会议的元数据与文字体积估算（逐字稿 + 纪要 + 笔记的字节数）。
+ * 文字都在同一个 SQLite 文件里，没法按会议量出真实占用，这里给的是量级。
+ */
+export function listMeetingStorageRows() {
+  return openDatabase().prepare(`
+    SELECT m.id, m.title, m.scheduled_at, m.status, m.deleted_at,
+      LENGTH(CAST(m.summary_json AS BLOB)) + LENGTH(CAST(m.notes_json AS BLOB)) + LENGTH(CAST(m.notes_markdown AS BLOB))
+        + COALESCE((SELECT SUM(LENGTH(CAST(t.text AS BLOB))) FROM transcript_segments t WHERE t.meeting_id = m.id), 0) AS text_bytes
+    FROM meetings m
+  `).all().map((row) => ({
+    id: row.id,
+    title: row.title,
+    scheduledAt: row.scheduled_at,
+    status: row.status,
+    deletedAt: row.deleted_at ?? undefined,
+    textBytes: Number(row.text_bytes) || 0
+  }));
+}
+
+/** 删除某会议全部音频的账目（文件已由调用方移走）；逐字稿与纪要不受影响。 */
+export function deleteMeetingAudioRecords(meetingId) {
+  const db = openDatabase();
+  db.exec("BEGIN");
+  try {
+    db.prepare("DELETE FROM audio_chunks WHERE meeting_id = ?").run(meetingId);
+    db.prepare("DELETE FROM audio_assets WHERE meeting_id = ?").run(meetingId);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+/**
+ * 永久删除一场「最近删除」里的会议：只对 deleted_at 非空的行生效，正常会议原样返回 false。
+ * 逐字稿、音频账目随外键级联删除；声纹样本已与会议解耦，保留在声纹簿里。
+ */
+export function purgeDeletedMeeting(id) {
+  const db = openDatabase();
+  db.exec("BEGIN");
+  try {
+    const removed = db.prepare("DELETE FROM meetings WHERE id = ? AND deleted_at IS NOT NULL").run(id).changes > 0;
+    if (removed) {
+      db.prepare("DELETE FROM meeting_search_docs WHERE meeting_id = ?").run(id);
+      db.prepare("DELETE FROM jobs WHERE meeting_id = ?").run(id);
+    }
+    db.exec("COMMIT");
+    return removed;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 /** 从回收站恢复会议（清空 deleted_at）。 */

@@ -235,6 +235,14 @@ contextBridge.exposeInMainWorld("meetingAPI", {
     },
     notifyFlushComplete: (token) => ipcRenderer.send("app:flush-complete", token)
   },
+  storage: {
+    usage: () => invoke("storage:usage"),
+    trashMeetingAudio: (meetingId) => invoke("storage:trash-meeting-audio", meetingId),
+    purgeDeleted: (meetingIds) => invoke("storage:purge-deleted", meetingIds ?? null),
+    clearCache: () => invoke("storage:clear-cache"),
+    trashModel: (modelPath) => invoke("storage:trash-model", modelPath),
+    deleteOllamaModel: (profileId, modelName) => invoke("storage:delete-ollama-model", profileId, modelName)
+  },
   window: {
     toggleMini: (enabled) => invoke("window:toggle-mini", enabled),
     onMiniChanged: (callback) => {

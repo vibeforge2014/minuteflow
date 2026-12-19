@@ -428,7 +428,7 @@ export const invalidateVisualVerification = (options: ModelProfile["options"]): 
 });
 
 /** 设置页标签：五个标签页（软件更新仅桌面端展示）。 */
-export type SettingsTab = "llm" | "transcription" | "general" | "storage" | "updates";
+export type SettingsTab = "llm" | "transcription" | "general" | "space" | "storage" | "updates";
 
 /** 打开设置时的定位意图：直接把编辑器切到对应表单，而不是让用户自己在目录里找。 */
 export const settingsFocusPresets = {

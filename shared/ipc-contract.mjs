@@ -177,7 +177,15 @@ export const IPC_CONTRACT = {
   "system:open-settings": z.tuple([z.string().max(40).nullish()]),
   "system:reveal-application": none,
   "system:relaunch-for-permission-setup": none,
-  "window:toggle-mini": z.tuple([z.boolean()])
+  "window:toggle-mini": z.tuple([z.boolean()]),
+
+  // —— 存储空间 ——
+  "storage:usage": none,
+  "storage:trash-meeting-audio": z.tuple([id]),
+  "storage:purge-deleted": z.tuple([z.array(id).min(1).max(2_000).nullish()]),
+  "storage:clear-cache": none,
+  "storage:trash-model": z.tuple([z.string().min(1).max(4_096)]),
+  "storage:delete-ollama-model": z.tuple([id, z.string().min(1).max(300)])
 };
 
 /** 渲染层可调用的全部 invoke 通道名。 */

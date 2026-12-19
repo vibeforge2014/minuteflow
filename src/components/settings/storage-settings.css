@@ -1,0 +1,244 @@
+/* 设置 → 存储空间。颜色全部走 light-dark()，随系统深浅色切换。 */
+.settings-dialog .storage-space {
+  --storage-recordings: var(--accent);
+  --storage-models: light-dark(#5b67d6, #8d97f2);
+  --storage-deleted: light-dark(#c4902c, #dcae55);
+  --storage-text: var(--green);
+  --storage-cache: light-dark(#a39a91, #6f6862);
+  --storage-card: light-dark(#fff, rgb(31 31 31));
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  max-width: 720px;
+  padding-top: 6px;
+}
+
+.settings-dialog .storage-space__notice:empty { display: none; }
+.settings-dialog .storage-space__notice .connection-status { margin: 0; }
+
+/* —— 总量与容量条 —— */
+.settings-dialog .storage-summary { display: grid; gap: 12px; }
+.settings-dialog .storage-summary__head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.settings-dialog .storage-summary__head p { display: flex; align-items: baseline; gap: 8px; margin: 0; }
+.settings-dialog .storage-summary__head p span { color: var(--settings-muted); font-size: 13px; }
+.settings-dialog .storage-summary__head strong {
+  color: var(--ink);
+  font-size: 28px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.settings-dialog .storage-summary__refresh { color: var(--settings-muted); }
+.settings-dialog .storage-summary__refresh.is-spinning svg { animation: storage-spin 900ms linear infinite; }
+
+.settings-dialog .storage-bar {
+  display: flex;
+  gap: 2px;
+  height: 12px;
+  overflow: hidden;
+  background: var(--surface-sunken);
+  border-radius: 6px;
+}
+.settings-dialog .storage-bar__segment {
+  flex: 0 0 0%;
+  min-width: 0;
+  /* 清理后段宽随占用收缩：长度变化与刚才的操作直接对应。 */
+  transition: flex-basis var(--spring-snappy-duration) var(--spring-snappy);
+}
+.settings-dialog .is-recordings { --storage-color: var(--storage-recordings); }
+.settings-dialog .is-models { --storage-color: var(--storage-models); }
+.settings-dialog .is-deleted { --storage-color: var(--storage-deleted); }
+.settings-dialog .is-text { --storage-color: var(--storage-text); }
+.settings-dialog .is-cache { --storage-color: var(--storage-cache); }
+.settings-dialog .storage-bar__segment { background: var(--storage-color); }
+
+/* —— 类别列表 —— */
+.settings-dialog .storage-categories,
+.settings-dialog .storage-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  background: var(--storage-card);
+  border: 1px solid var(--settings-line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.settings-dialog .storage-categories li + li,
+.settings-dialog .storage-list li + li { border-top: 1px solid var(--settings-line); }
+
+.settings-dialog .storage-categories__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 10px 16px;
+  color: light-dark(#3d3631, rgb(214 206 199));
+  background: transparent;
+  border: 0;
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+}
+.settings-dialog button.storage-categories__row { cursor: pointer; transition: background 140ms ease; }
+.settings-dialog button.storage-categories__row:hover:not(:disabled) { background: light-dark(#fdf6f1, rgb(36 31 27)); }
+.settings-dialog button.storage-categories__row:focus-visible { outline: none; box-shadow: inset var(--focus-ring); }
+.settings-dialog .storage-categories__icon {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  color: #fff;
+  background: var(--storage-color);
+  border-radius: 7px;
+}
+.settings-dialog .storage-categories__size,
+.settings-dialog .storage-list__size {
+  color: var(--settings-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.settings-dialog .storage-categories__caret { color: var(--settings-muted); }
+.settings-dialog .storage-categories__row > .button { grid-column: 4; }
+
+/* —— 明细 —— */
+.settings-dialog .storage-detail { display: grid; gap: 12px; padding-bottom: 8px; }
+.settings-dialog .storage-detail__toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; }
+.settings-dialog .storage-detail__count { color: var(--settings-muted); font-size: 13px; }
+.settings-dialog .storage-group { display: grid; gap: 8px; }
+.settings-dialog .storage-group + .storage-group { margin-top: 10px; }
+.settings-dialog .storage-group > h3 { margin: 0; padding-left: 4px; color: var(--settings-muted); font-size: 12px; font-weight: 600; }
+
+.settings-dialog .storage-select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  color: var(--ink-soft);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.settings-dialog .storage-select-all[aria-pressed="true"] svg { color: var(--accent); }
+.settings-dialog .storage-select-all:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
+.settings-dialog .storage-segmented {
+  display: inline-flex;
+  padding: 2px;
+  background: var(--surface-sunken);
+  border-radius: 8px;
+}
+.settings-dialog .storage-segmented button {
+  padding: 4px 12px;
+  color: var(--settings-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+.settings-dialog .storage-segmented button[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--storage-card);
+  box-shadow: var(--shadow-xs);
+}
+.settings-dialog .storage-segmented button:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
+.settings-dialog .storage-list__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 10px 16px;
+  transition: background 140ms ease;
+}
+.settings-dialog .storage-list__row.is-selectable { grid-template-columns: auto minmax(0, 1fr) auto; cursor: pointer; }
+.settings-dialog .storage-list__row.is-selectable:hover:not(:disabled):not(.is-selected) { background: light-dark(#fdf6f1, rgb(36 31 27)); }
+.settings-dialog .storage-list__row.is-selected { background: var(--accent-soft); }
+.settings-dialog .storage-list__row.is-busy { cursor: default; opacity: 0.6; }
+.settings-dialog button.storage-list__row {
+  width: 100%;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  text-align: left;
+}
+.settings-dialog button.storage-list__row:focus-visible { outline: none; box-shadow: inset var(--focus-ring); }
+.settings-dialog button.storage-list__row.is-selected { background: var(--accent-soft); }
+.settings-dialog .storage-list__check { display: grid; color: var(--settings-muted); }
+.settings-dialog .storage-list__row.is-selected .storage-list__check { color: var(--accent); }
+.settings-dialog .storage-list__text { display: grid; gap: 3px; min-width: 0; }
+.settings-dialog .storage-list__text strong {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settings-dialog .storage-list__text small { color: var(--settings-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.settings-dialog .storage-list__actions { display: inline-flex; align-items: center; gap: 6px; }
+.settings-dialog .storage-danger { color: light-dark(#a42629, rgb(255 137 129)); }
+
+/* 选中后底部浮出的操作条：从下方升起，表示它作用于上面选中的行。 */
+.settings-dialog .storage-actionbar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px 10px 16px;
+  color: var(--ink-soft);
+  background: color-mix(in srgb, var(--storage-card) 88%, transparent);
+  border: 1px solid var(--settings-line);
+  border-radius: 12px;
+  box-shadow: var(--shadow-md);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  backdrop-filter: blur(16px) saturate(1.4);
+  opacity: 0;
+  transform: translate3d(0, 14px, 0);
+  pointer-events: none;
+  transition:
+    opacity 180ms var(--ease-out-ui),
+    transform var(--spring-snappy-duration) var(--spring-snappy);
+}
+.settings-dialog .storage-actionbar.is-visible { opacity: 1; transform: none; pointer-events: auto; }
+
+/* —— 计算中骨架 —— */
+.settings-dialog .storage-skeleton { display: grid; gap: 14px; }
+.settings-dialog .storage-skeleton span {
+  display: block;
+  background: linear-gradient(90deg, var(--surface-sunken) 0%, var(--surface-hover) 50%, var(--surface-sunken) 100%);
+  background-size: 200% 100%;
+  border-radius: 8px;
+  animation: storage-shimmer 1.4s ease-in-out infinite;
+}
+.settings-dialog .storage-skeleton__total { width: 140px; height: 30px; }
+.settings-dialog .storage-skeleton__bar { height: 12px; }
+.settings-dialog .storage-skeleton__rows { height: 262px; border-radius: 12px !important; }
+
+@keyframes storage-spin { to { transform: rotate(360deg); } }
+@keyframes storage-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-dialog .storage-bar__segment,
+  .settings-dialog .storage-segmented button,
+  .settings-dialog .storage-list__row { transition: none; }
+  .settings-dialog .storage-actionbar { transform: none; transition: opacity 120ms linear; }
+  .settings-dialog .storage-summary__refresh.is-spinning svg,
+  .settings-dialog .storage-skeleton span { animation: none; }
+}

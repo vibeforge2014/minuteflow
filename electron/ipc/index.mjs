@@ -16,6 +16,7 @@ import { registerPreferencesIpc } from "./preferences.mjs";
 import { registerUpdatesIpc } from "./updates.mjs";
 import { registerLicensingIpc } from "./licensing.mjs";
 import { registerSystemIpc } from "./system.mjs";
+import { registerStorageIpc } from "./storage.mjs";
 import { registerWindowIpc } from "./window.mjs";
 
 export function registerIpc() {
@@ -34,5 +35,6 @@ export function registerIpc() {
   registerUpdatesIpc();
   registerLicensingIpc();
   registerSystemIpc();
+  registerStorageIpc();
   registerWindowIpc();
 }

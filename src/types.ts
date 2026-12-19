@@ -666,6 +666,55 @@ export interface DownloadedTranscriptionModel extends LocalModelFile {
   usedBy: string[];
 }
 
+/** 存储空间页：一场会议的磁盘占用（录音按目录实测，文字为估算）。 */
+export interface StorageMeetingUsage {
+  id: string;
+  title: string;
+  scheduledAt: string;
+  status: string;
+  deletedAt?: string;
+  audioBytes: number;
+  textBytes: number;
+  /** 正在录音或后台处理，暂不可清理。 */
+  busy: boolean;
+}
+
+/** 存储空间页：应用托管目录里的一个本地模型（文件或多文件目录）。 */
+export interface StorageModelUsage {
+  path: string;
+  name: string;
+  kind: "whisper" | "asr" | "diarization" | "partial" | "other";
+  sizeBytes: number;
+  /** 正在使用它的配置或功能；非空即不可删除。 */
+  usedBy: string[];
+  downloading: boolean;
+}
+
+export interface StorageOllamaModel {
+  profileId: string;
+  name: string;
+  sizeBytes: number;
+  usedBy: string[];
+  /** 只有本机 Ollama 的模型可删除。 */
+  removable: boolean;
+}
+
+export type StorageCacheKey = "temp" | "orphans" | "updates" | "logs" | "browser";
+
+export interface StorageReport {
+  generatedAt: string;
+  totalBytes: number;
+  databaseBytes: number;
+  meetings: StorageMeetingUsage[];
+  models: StorageModelUsage[];
+  ollama: StorageOllamaModel[];
+  cache: { parts: Array<{ key: StorageCacheKey; sizeBytes: number }>; blockedReason: string | null };
+}
+
+export interface StorageCleanupResult {
+  freedBytes: number;
+}
+
 /**
  * 本地运行时发现结果：各可选组件（whisper.cpp、托管 Whisper、Python、FFmpeg 等）是否可用。
  */
@@ -1201,6 +1250,16 @@ export interface MeetingAPI {
     onFlushBeforeQuit(callback: (token: string) => void): () => void;
     /** 冲刷完成后回执，主进程收到后才真正 app.exit()。 */
     notifyFlushComplete(token: string): void;
+  };
+  /** 存储空间：占用统计与安全清理（录音、会议目录、模型均移到废纸篓）。 */
+  storage: {
+    usage(): Promise<StorageReport>;
+    trashMeetingAudio(meetingId: string): Promise<StorageCleanupResult>;
+    /** 不传 id 即清空全部「最近删除」。 */
+    purgeDeleted(meetingIds?: string[] | null): Promise<StorageCleanupResult & { purged: number; failed: number }>;
+    clearCache(): Promise<StorageCleanupResult>;
+    trashModel(modelPath: string): Promise<StorageCleanupResult>;
+    deleteOllamaModel(profileId: string, modelName: string): Promise<StorageCleanupResult>;
   };
   /** 窗口：迷你录音窗开关与状态同步。 */
   window: {

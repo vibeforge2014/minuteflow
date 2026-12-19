@@ -10,7 +10,7 @@
 import { DIARIZATION_SETUP_MODELS } from "./diarization-setup";
 import { LOCAL_ASR_SETUP_MODELS } from "./local-asr-setup";
 import { demoMeetings } from "../data/demo";
-import type { CreateMeetingInput, DownloadableModel, ImportCandidate, ImportJob, Meeting, MeetingAPI, MeetingPreferences, MeetingSummary, MeetingTopic, ModelProfile, VocabularyEntry } from "../types";
+import type { CreateMeetingInput, DownloadableModel, ImportCandidate, ImportJob, Meeting, MeetingAPI, MeetingPreferences, MeetingSummary, MeetingTopic, ModelProfile, StorageReport, VocabularyEntry } from "../types";
 import { simplifyChinese, simplifySummary } from "./chinese";
 import { markdown } from "../../shared/export-formatters.mjs";
 import { filterAndRankMeetings } from "../../shared/meeting-search.mjs";
@@ -175,6 +175,101 @@ function saveBrowserImportJob(job: ImportJob) {
  * 浏览器/演示模式的 MeetingAPI 兜底实现：接口签名与 Electron preload 桥完全一致。
  * 数据落在 localStorage；文件/录音/下载等本地能力要么用 <input> 模拟，要么直接抛出引导用户回到桌面端。
  */
+/**
+ * 浏览器预览用的存储空间数据：按演示会议生成录音体积，清理操作只改这份内存数据。
+ */
+let demoStorage: StorageReport | null = null;
+function demoStorageReport(): StorageReport {
+  if (demoStorage) return demoStorage;
+  const mb = 1024 * 1024;
+  const meetings = demoMeetings.map((meeting, index) => ({
+    id: meeting.id,
+    title: meeting.title,
+    scheduledAt: meeting.scheduledAt,
+    status: meeting.status,
+    audioBytes: Math.round((meeting.durationSeconds || 1800) * 24_000 * (index % 3 === 0 ? 2 : 1)),
+    textBytes: 40_000 + index * 9_000,
+    busy: false
+  }));
+  meetings.push({ id: "demo-deleted-1", title: "旧版周会草稿", scheduledAt: "2026-10-08T02:00:00.000Z", status: "complete", deletedAt: "2026-12-01T08:00:00.000Z", audioBytes: 86 * mb, textBytes: 32_000, busy: false } as typeof meetings[number]);
+  meetings.push({ id: "demo-deleted-2", title: "供应商电话（重复）", scheduledAt: "2026-11-20T06:30:00.000Z", status: "complete", deletedAt: "2026-12-12T08:00:00.000Z", audioBytes: 41 * mb, textBytes: 18_000, busy: false } as typeof meetings[number]);
+  demoStorage = {
+    generatedAt: new Date().toISOString(),
+    totalBytes: 0,
+    databaseBytes: 18 * mb,
+    meetings,
+    models: [
+      { path: "/demo/models/whisper/ggml-large-v3-turbo.bin", name: "Whisper Large v3 Turbo（GGML）", kind: "whisper", sizeBytes: 1_624_555_275, usedBy: ["会后精修"], downloading: false },
+      { path: "/demo/models/asr/paraformer-zh-2023-09-14-int8", name: "Paraformer（中文 / 英文 · int8）", kind: "asr", sizeBytes: 232 * mb, usedBy: ["FunASR"], downloading: false },
+      { path: "/demo/models/whisper/ggml-small.bin", name: "Whisper Small（GGML）", kind: "whisper", sizeBytes: 487_601_967, usedBy: [], downloading: false },
+      { path: "/demo/models/whisper/3dspeaker.onnx", name: "声纹识别模型（3D-Speaker 中文）", kind: "diarization", sizeBytes: 71_441_526, usedBy: ["说话人分离"], downloading: false },
+      { path: "/demo/models/whisper/pyannote.onnx", name: "说话人分离模型（Pyannote）", kind: "diarization", sizeBytes: 1_540_506, usedBy: ["说话人分离"], downloading: false }
+    ],
+    ollama: [
+      { profileId: "demo-ollama", name: "qwen3:8b", sizeBytes: 5_225_377_536, usedBy: ["本机 Ollama"], removable: true },
+      { profileId: "demo-ollama", name: "llama3.2:3b", sizeBytes: 2_019_393_189, usedBy: [], removable: true }
+    ],
+    cache: {
+      parts: [
+        { key: "temp", sizeBytes: 64 * mb },
+        { key: "orphans", sizeBytes: 0 },
+        { key: "updates", sizeBytes: 212 * mb },
+        { key: "logs", sizeBytes: 3 * mb },
+        { key: "browser", sizeBytes: 12 * mb }
+      ],
+      blockedReason: null
+    }
+  };
+  return demoStorage;
+}
+
+function demoStorageSnapshot(): StorageReport {
+  const report = demoStorageReport();
+  report.totalBytes = report.databaseBytes
+    + report.meetings.reduce((sum, item) => sum + item.audioBytes, 0)
+    + report.models.reduce((sum, item) => sum + item.sizeBytes, 0)
+    + report.cache.parts.reduce((sum, item) => sum + item.sizeBytes, 0);
+  return structuredClone(report);
+}
+
+const demoStorageApi: MeetingAPI["storage"] = {
+  async usage() {
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    return demoStorageSnapshot();
+  },
+  async trashMeetingAudio(meetingId) {
+    const meeting = demoStorageReport().meetings.find((item) => item.id === meetingId);
+    const freedBytes = meeting?.audioBytes ?? 0;
+    if (meeting) meeting.audioBytes = 0;
+    return { freedBytes };
+  },
+  async purgeDeleted(meetingIds) {
+    const report = demoStorageReport();
+    const targets = report.meetings.filter((item) => item.deletedAt && (!meetingIds || meetingIds.includes(item.id)));
+    report.meetings = report.meetings.filter((item) => !targets.includes(item));
+    return { purged: targets.length, failed: 0, freedBytes: targets.reduce((sum, item) => sum + item.audioBytes, 0) };
+  },
+  async clearCache() {
+    const report = demoStorageReport();
+    const freedBytes = report.cache.parts.reduce((sum, item) => sum + item.sizeBytes, 0);
+    report.cache.parts = report.cache.parts.map((item) => ({ ...item, sizeBytes: 0 }));
+    return { freedBytes };
+  },
+  async trashModel(modelPath) {
+    const report = demoStorageReport();
+    const model = report.models.find((item) => item.path === modelPath);
+    if (model?.usedBy.length) throw new Error(`「${model.usedBy.join("、")}」正在使用这个模型，请先更换模型。`);
+    report.models = report.models.filter((item) => item.path !== modelPath);
+    return { freedBytes: model?.sizeBytes ?? 0 };
+  },
+  async deleteOllamaModel(_profileId, modelName) {
+    const report = demoStorageReport();
+    const model = report.ollama.find((item) => item.name === modelName);
+    report.ollama = report.ollama.filter((item) => item.name !== modelName);
+    return { freedBytes: model?.sizeBytes ?? 0 };
+  }
+};
+
 const browserApi: MeetingAPI = {
   meetings: {
     async list(query = "", includeDeleted = false) {
@@ -916,6 +1011,7 @@ const browserApi: MeetingAPI = {
     onFlushBeforeQuit() { return () => {}; },
     notifyFlushComplete() {}
   },
+  storage: demoStorageApi,
   window: {
     async toggleMini() { return false; },
     onMiniChanged() { return () => {}; }

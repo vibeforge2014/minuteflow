@@ -2,7 +2,7 @@ import { TranscriptionOptionsSection } from "./settings/TranscriptionOptionsSect
 import { GlossarySettingsSection } from "./settings/GlossarySettingsSection";
 /**
  * 设置：统一的分类导航与单列内容，服务管理按列表 → 添加 / 编辑分步呈现。
- * 五个标签页：AI 总结（llm）、转录设置（stt）、通用设置、存储与隐私、软件更新（macOS / Windows）。
+ * 六个标签页：通用设置、转录设置（stt）、AI 总结（llm）、存储空间（space）、隐私与权限（storage）、软件更新（macOS / Windows）。
  * AI 总结/转录页共用服务列表与聚焦配置页：本地（Ollama/本地 Whisper 零路径配置）与
  * 在线服务预设（国内外厂商 + New API 网关）一键预填端点/接口格式/推荐模型，通常只需填密钥。
  * 实际的模型调用与本地运行时解析在 electron/services/providers.mjs 与 local-models.mjs。
@@ -32,6 +32,7 @@ import {
 } from "@phosphor-icons/react";
 import { DiarizationSetup } from "./settings/DiarizationSetup";
 import { DownloadedModels } from "./settings/DownloadedModels";
+import { StorageSettings, STORAGE_VIEW_TITLES, type StorageView } from "./settings/StorageSettings";
 import { SettingsNavigation, SETTINGS_PAGES } from "./settings/SettingsNavigation";
 import {
   SettingsServiceList,
@@ -191,6 +192,13 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
   const tabDirectionRef = useRef<"forward" | "backward">("forward");
   const drillDirectionRef = useRef<"push" | "pop" | "idle">("idle");
   const lastDepthRef = useRef(0);
+  /** 存储空间页的下钻层级（首页 / 录音 / 模型 / 最近删除）与方向。 */
+  const [storageView, setStorageView] = useState<StorageView>("overview");
+  const storageDirectionRef = useRef<"push" | "pop" | "idle">("idle");
+  const navigateStorage = (next: StorageView) => {
+    storageDirectionRef.current = next === "overview" ? "pop" : "push";
+    setStorageView(next);
+  };
   const currentDepth = modelView === "overview" ? 0 : showLocalLibrary ? 2 : 1;
   if (currentDepth !== lastDepthRef.current) {
     drillDirectionRef.current = currentDepth > lastDepthRef.current ? "push" : "pop";
@@ -284,8 +292,9 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
       setLicenseError(caught instanceof Error ? caught.message : "无法打开购买页，请稍后再试。");
     }
   };
-  const escapeContext = useRef({ closeBlocked, modelMenuOpen, profileMenuOpen, confirmOpen: profileConfirm.open, backToModelConfig, modelView, onClose });
-  escapeContext.current = { closeBlocked, modelMenuOpen, profileMenuOpen, confirmOpen: profileConfirm.open, backToModelConfig, modelView, onClose };
+  const storageDrilled = tab === "space" && storageView !== "overview";
+  const escapeContext = useRef({ closeBlocked, modelMenuOpen, profileMenuOpen, confirmOpen: profileConfirm.open, backToModelConfig, modelView, storageDrilled, onClose });
+  escapeContext.current = { closeBlocked, modelMenuOpen, profileMenuOpen, confirmOpen: profileConfirm.open, backToModelConfig, modelView, storageDrilled, onClose };
   const handleEscape = useCallback(() => {
     const context = escapeContext.current;
     if (context.closeBlocked || context.confirmOpen) return;
@@ -301,6 +310,11 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
     }
     if (context.modelView === "downloads") {
       setModelView("overview");
+      return;
+    }
+    if (context.storageDrilled) {
+      storageDirectionRef.current = "pop";
+      setStorageView("overview");
       return;
     }
     context.onClose();
@@ -401,6 +415,12 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
   }, [open, initialTab]);
 
   useEffect(() => { setProfileMenuOpen(false); }, [tab]);
+  // 重新打开设置总是回到存储空间首页，并重新统计（组件随 open 重新挂载）。
+  useEffect(() => {
+    if (!open) return;
+    storageDirectionRef.current = "idle";
+    setStorageView("overview");
+  }, [open]);
 
   // 档案切换后收起「⋯」菜单。
   useEffect(() => {
@@ -582,6 +602,8 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
     const nextIdx = SETTINGS_PAGES.findIndex((item) => item.id === next);
     tabDirectionRef.current = nextIdx >= prevIdx ? "forward" : "backward";
     drillDirectionRef.current = "idle";
+    storageDirectionRef.current = "idle";
+    setStorageView("overview");
     // 转写参数校验属该表单局部状态：离开转写页时必须复位，否则非法值
     // 会让后续「AI 总结」页的保存按钮一直禁用且没有任何解释。
     setTranscriptionInvalid(false);
@@ -1237,8 +1259,9 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
   const title = modelView === "downloads" && modelTab ? "已下载模型"
     : showLocalLibrary ? (backToModelConfig ? "管理模型" : "选择本地模型")
     : modelTab && modelView === "add" ? `添加${tab === "llm" ? "总结" : "转录"}服务`
-    : modelTab && modelView === "edit" && editing ? summaryProfileDisplayName(editing) : page.title;
-  const description = modelView === "downloads" && modelTab ? undefined
+    : modelTab && modelView === "edit" && editing ? summaryProfileDisplayName(editing)
+    : tab === "space" && storageView !== "overview" ? STORAGE_VIEW_TITLES[storageView] : page.title;
+  const description = (modelView === "downloads" && modelTab) || (tab === "space" && storageView !== "overview") ? undefined
     : showLocalLibrary ? localModelEditor?.name
     : modelTab && modelView === "edit" && editing
     ? `${transportInfo?.text ?? ""}${isLocalServiceProfile(editing) ? " · 更改后自动保存" : ""}`
@@ -1260,11 +1283,12 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
           <main className="settings-main">
             <header className="settings-header">
               <div
-                key={`${tab}:${modelView}:${showLocalLibrary ? "lib" : "cfg"}`}
+                key={`${tab}:${modelView}:${showLocalLibrary ? "lib" : "cfg"}:${tab === "space" ? storageView : ""}`}
                 className="settings-header__title"
-                data-dir={drillDirectionRef.current !== "idle" ? drillDirectionRef.current : tabDirectionRef.current}
+                data-dir={tab === "space" && storageDirectionRef.current !== "idle" ? storageDirectionRef.current : drillDirectionRef.current !== "idle" ? drillDirectionRef.current : tabDirectionRef.current}
               >
                 {guided && <button type="button" className="settings-back guided-settings-return" disabled={closeBlocked} onClick={onClose}><CaretLeft size={14} />返回初始化引导</button>}
+                {tab === "space" && storageView !== "overview" && <button className="settings-back" onClick={() => navigateStorage("overview")}><CaretLeft size={14} />{page.title}</button>}
                 {modelTab && modelView !== "overview" && (!guided || backToModelConfig) && <button className="settings-back" disabled={closeBlocked} onClick={backToModelConfig ? () => setLibraryGeneration(null) : returnToServices}><CaretLeft size={14} />{backToModelConfig ? "模型配置" : page.title}</button>}
                 <h1 id="settings-dialog-title">{title}</h1>{description && <p>{description}</p>}
               </div>
@@ -1634,6 +1658,9 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
                   <p className="settings-section-note">一个激活码最多可在 2 台设备上使用。</p>
                 </div></section>
               </div>
+            )}
+            {tab === "space" && (
+              <StorageSettings view={storageView} direction={storageDirectionRef.current} onNavigate={navigateStorage} confirm={profileConfirm.confirm} />
             )}
             {tab === "storage" && (
               <div className="storage-settings settings-page">
