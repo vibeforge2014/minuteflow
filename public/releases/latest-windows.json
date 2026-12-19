@@ -1,14 +1,38 @@
 {
   "schemaVersion": 1,
-  "version": "0.1.68",
+  "version": "0.1.69",
   "platform": "win32",
   "architectures": [
     "x64"
   ],
-  "publishedAt": "2026-12-18T07:37:09Z",
+  "publishedAt": "2026-12-19T18:33:42Z",
   "minimumSystemVersion": "10.0.19045",
-  "notes": "【优化】以前录的线上会议也能在回放里听到对方的声音了：打开会议后稍等片刻会自动补上，正在播放也不会打断。录音中途关过系统声音的会议无法准确对齐，回放保持原样。",
+  "notes": "【新增】会议纪要更直观：议题脑图和时间线一眼看清会议结构，点一下就能跳到对应章节或原文；会上提到的关键数字整理成表格和图表，在原文里找不到出处的数字标为「待核实」，不画图；行动项可以按负责人以看板查看。导出的 Markdown、Word 和 PDF 也包含这些内容。\n【优化】线上会议的实时转写和线下一样按时间顺序追加在末尾，不会再插到已经显示的内容上方。外放时被麦克风重复录到的对方原话会自动去掉。\n【修复】修复 0.1.67 起线上会议回放提示「这段录音无法读取」的问题。升级后以前录的会议也能直接回放。",
   "changelog": [
+    {
+      "version": "0.1.69",
+      "date": "2026-12-19",
+      "sections": [
+        {
+          "title": "新增",
+          "items": [
+            "会议纪要更直观：议题脑图和时间线一眼看清会议结构，点一下就能跳到对应章节或原文；会上提到的关键数字整理成表格和图表，在原文里找不到出处的数字标为「待核实」，不画图；行动项可以按负责人以看板查看。导出的 Markdown、Word 和 PDF 也包含这些内容。"
+          ]
+        },
+        {
+          "title": "优化",
+          "items": [
+            "线上会议的实时转写和线下一样按时间顺序追加在末尾，不会再插到已经显示的内容上方。外放时被麦克风重复录到的对方原话会自动去掉。"
+          ]
+        },
+        {
+          "title": "修复",
+          "items": [
+            "修复 0.1.67 起线上会议回放提示「这段录音无法读取」的问题。升级后以前录的会议也能直接回放。"
+          ]
+        }
+      ]
+    },
     {
       "version": "0.1.68",
       "date": "2026-12-17",
@@ -190,23 +214,10 @@
           ]
         }
       ]
-    },
-    {
-      "version": "0.1.57",
-      "date": "2026-12-07",
-      "sections": [
-        {
-          "title": "新增",
-          "items": [
-            "左侧会议库新增「主题」分组：支持行内新建、重命名、6 套色标切换、折叠与删除主题（删除仅解除归属、绝不删除会议），点击主题可快速筛选关联会议，在主题下新建会议自动归入当前主题。",
-            "支持直接拖拽会议行至左侧主题进行归类，拖至「全部会议」即可移出主题；拖拽时自动展开主题区并提供清晰的落位高亮与确认提示。"
-          ]
-        }
-      ]
     }
   ],
   "downloadUrl": "../downloads/windows/latest/",
-  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.68",
-  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.68/MinuteFlow-Setup-0.1.68-Windows-x64.exe",
-  "sha256": "350d86b78518948963ced8b0b4de026df2ce0fb46c81926f9b4b3e2462ffe5bc"
+  "releasePageUrl": "https://github.com/vibeforge2014/minuteflow/releases/tag/v0.1.69",
+  "assetUrl": "https://zensoft.top/minuteflow/dl/v0.1.69/MinuteFlow-Setup-0.1.69-Windows-x64.exe",
+  "sha256": "7434a4ef95dea497c8b1a8ce3a287717c94b3dd761e2199ba25f4e1723608f34"
 }
