@@ -22,6 +22,7 @@ import { startLiveDiarization, stopLiveDiarization } from "../services/live-diar
 import {
   createRecordingMixdown,
   estimateLegacySystemOffsetMs,
+  mixdownAssetId,
   probeDecodedDurationMs
 } from "../services/recording-mixdown.mjs";
 import { managedFfmpegPath } from "../services/local-models.mjs";
@@ -128,7 +129,7 @@ async function registerMixdown(meetingId, sessionId, mix, durationMs) {
     return;
   }
   saveAudioAsset({
-    id: `${sessionId}:mixed`,
+    id: mixdownAssetId(sessionId),
     meetingId,
     path: mix.path,
     playbackPath: mix.path,

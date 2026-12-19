@@ -8,6 +8,11 @@
 import { spawn } from "node:child_process";
 import { rename, stat, unlink } from "node:fs/promises";
 
+/** 回放混音资产 id：录音会话 id + 固定后缀，须能通过 minuteflow-media 协议的 id 校验。 */
+export function mixdownAssetId(sessionId) {
+  return `${sessionId}:mixed`;
+}
+
 /*
  * 滤镜只用 FFmpeg 4.1 就有的选项：Windows/Linux 打包的是 2018 年的 4.1 构建，
  * 不支持 adelay 的 all=、amix 的 normalize= 等后来才加的参数。

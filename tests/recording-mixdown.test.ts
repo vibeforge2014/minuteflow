@@ -13,9 +13,17 @@ import {
   buildMixdownArgs,
   createRecordingMixdown,
   estimateLegacySystemOffsetMs,
+  mixdownAssetId,
   parseDecodedDurationMs,
   probeDecodedDurationMs
 } from "../electron/services/recording-mixdown.mjs";
+import { isMediaAssetId } from "../electron/services/media.mjs";
+
+describe("mixdownAssetId", () => {
+  it("回放混音的资产 id 能被播放协议接受（0.1.67 曾因此回放报错）", () => {
+    expect(isMediaAssetId(mixdownAssetId("80f936ea-f769-478b-9f5a-4d1622109ab9"))).toBe(true);
+  });
+});
 
 describe("buildMixdownArgs", () => {
   it("系统轨晚接入时按偏移延迟，麦克风轨从 0 开始", () => {
