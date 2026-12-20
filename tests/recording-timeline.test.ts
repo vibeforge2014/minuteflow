@@ -4,7 +4,8 @@ import {
   locateSegmentAudio,
   meetingTimelineEndMs,
   planRefineJobs,
-  planTimelineMix
+  planTimelineMix,
+  planTrackDiarization
 } from "../electron/services/recording-timeline.mjs";
 import { buildTimelineMixArgs } from "../electron/services/recording-mixdown.mjs";
 import { mergeRefinedTranscript } from "../shared/transcript-refine.mjs";
@@ -148,6 +149,38 @@ describe("整场回放", () => {
       "[t0][t1][t2]amix=inputs=3:duration=shortest,volume=3,alimiter=limit=0.95[mix]"
     ].join(";"));
     expect(args[args.indexOf("-t") + 1]).toBe("90.000");
+  });
+});
+
+describe("续录会议的会后说话人分离", () => {
+  it("同一音轨的几份录音按时间轴拼成一条，别的音轨不掺进来", () => {
+    expect(planTrackDiarization([
+      recording("s2", "microphone", 60_000, 30_000, "2"),
+      recording("s1", "microphone", 0, 60_000, "1"),
+      recording("s2", "system", 61_500, 28_500, "2")
+    ], "microphone")).toEqual({
+      durationMs: 90_000,
+      inputs: [
+        { path: "/audio/s1-microphone.webm", offsetMs: 0 },
+        { path: "/audio/s2-microphone.webm", offsetMs: 60_000 }
+      ]
+    });
+  });
+
+  it("只有一份录音时直接用它；起点未知时用调用方给的起点，没给就不分离", () => {
+    expect(planTrackDiarization([recording("s2", "system", 61_500, 28_500, "2")], "system")?.inputs)
+      .toEqual([{ path: "/audio/s2-system.webm", offsetMs: 61_500 }]);
+    const legacy = [recording("s1", "microphone", undefined, 60_000, "1")];
+    expect(planTrackDiarization(legacy, "microphone", 0)?.inputs).toEqual([{ path: "/audio/s1-microphone.webm", offsetMs: 0 }]);
+    expect(planTrackDiarization(legacy, "microphone")).toBeNull();
+  });
+
+  it("多份录音里有一份起点未知就无法拼接", () => {
+    expect(planTrackDiarization([
+      recording("s1", "microphone", undefined, 60_000, "1"),
+      recording("s2", "microphone", 60_000, 30_000, "2")
+    ], "microphone", 0)).toBeNull();
+    expect(planTrackDiarization([], "microphone")).toBeNull();
   });
 });
 

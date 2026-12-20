@@ -132,6 +132,30 @@ export function planTimelineMix(assets, totalDurationMs) {
 }
 
 /**
+ * 会后说话人分离的输入：某条音轨在整场会议里的全部录音，按时间轴起点排好。
+ * 分多次录的会议要把这条音轨的几份录音拼成一条再分离，同一个人在前后几段里才会被认成同一位；
+ * 分开逐份分离的话，每份里的「发言人1」并不是同一个人。
+ * 只有一份录音时直接用它（起点未知时用 fallbackOffsetMs，沿用只录一次的会议的做法）。
+ * 多份录音里只要有一份起点未知就无法拼接，返回 null。
+ * @returns {{inputs: Array<{path: string, offsetMs: number}>, durationMs: number}|null}
+ */
+export function planTrackDiarization(assets, track, fallbackOffsetMs = null) {
+  const recordings = assets.filter((asset) => asset.sourceType === "recording" && asset.track === track);
+  if (!recordings.length) return null;
+  if (recordings.length === 1) {
+    const [asset] = recordings;
+    const offsetMs = finite(asset.timelineOffsetMs) ? asset.timelineOffsetMs : fallbackOffsetMs;
+    if (!finite(offsetMs) || offsetMs < 0) return null;
+    return { inputs: [{ path: asset.path, offsetMs }], durationMs: offsetMs + (finite(asset.durationMs) ? asset.durationMs : 0) };
+  }
+  if (recordings.some((asset) => !assetWindow(asset))) return null;
+  const inputs = recordings
+    .map((asset) => ({ path: asset.path, offsetMs: Math.max(0, Math.round(asset.timelineOffsetMs)) }))
+    .sort((left, right) => left.offsetMs - right.offsetMs);
+  return { inputs, durationMs: Math.max(...recordings.map((asset) => assetWindow(asset).endMs)) };
+}
+
+/**
  * 单段重识别该用哪份音频、从文件的第几毫秒裁：
  * 优先同音轨、区间包含该段落的录音；其次整场回放混音（与会议时间轴一致）。
  * 都没有时返回 null，调用方沿用旧的选择方式。

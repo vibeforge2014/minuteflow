@@ -1,6 +1,7 @@
 /** recordings:* IPC 通道。由 ipc/index.mjs 统一注册，全部经 trustedHandle 校验发送方。 */
 import { app, shell } from "electron";
-import { mkdir, open, rename, stat, statfs, unlink } from "node:fs/promises";
+import { mkdir, mkdtemp, open, rename, rm, stat, statfs, unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
@@ -31,6 +32,7 @@ import {
   isTimelineMixAsset,
   meetingTimelineEndMs,
   planTimelineMix,
+  planTrackDiarization,
   timelineMixAssetId
 } from "../services/recording-timeline.mjs";
 import { managedFfmpegPath } from "../services/local-models.mjs";
@@ -59,11 +61,14 @@ function cancelPostRecordingDiarization(meetingId) {
  * 线下会议分麦克风轨（房间里所有人）；线上会议分系统音频轨（远端所有人），
  * 本机「我」轨保持不动。全程本地、后台执行，不阻塞 recordings:stop 返回；
  * 失败只记日志，录音本身不受影响。
- * 若用户期间继续录音（多段音频/状态回到 recording），自动中止或放弃本次回填，
- * 避免用单段音频的时间轴去错贴跨会话的新段落；用户已手工改名的段落同样保留。
- * @param {{track: "microphone"|"system", audioPath: string, offsetMs?: number}} target
+ * 分多次录的会议（继续录音）：把这条音轨的几份录音按会议时间轴拼成一条再分离，
+ * 同一个人在前后几段里是同一位说话人；每次续录结束后整条音轨重新分离一遍。
+ * 若用户期间又继续录音（状态回到 recording 或多了新录音），放弃本次回填；
+ * 用户已手工改名的段落保留。
+ * @param {{track: "microphone"|"system", fallbackOffsetMs?: number|null}} target
+ *   fallbackOffsetMs：只有一份录音且它的时间轴起点未知时使用
  */
-async function runPostRecordingDiarization(meetingId, { track, audioPath, offsetMs = 0 }) {
+async function runPostRecordingDiarization(meetingId, { track, fallbackOffsetMs = null }) {
   cancelPostRecordingDiarization(meetingId);
   const controller = new AbortController();
   activePostRecordingDiarizations.set(meetingId, controller);
@@ -71,14 +76,33 @@ async function runPostRecordingDiarization(meetingId, { track, audioPath, offset
   const scopedTrack = track === "system" ? "system" : undefined;
   const trackAssetCount = () => listMeetingAudioAssets(meetingId)
     .filter((asset) => asset.track === track && asset.sourceType === "recording").length;
+  let workDir = null;
   try {
     const meeting = loadMeeting(meetingId);
     if (!meeting?.transcript?.length) return;
-    // 分多次录的会议有多份录音文件，这里的重贴是拿一份文件给整条音轨的段落贴标签，
-    // 会把别的录音里的段落错标，所以跳过（沿用录音时实时标注的说话人）。
-    if (trackAssetCount() > 1) return;
+    const plan = planTrackDiarization(listMeetingAudioAssets(meetingId), track, fallbackOffsetMs);
+    // 时间轴无法还原（旧版本续录的会议、音轨中途断开过）：沿用录音时实时标注的说话人。
+    if (!plan) return;
+    const assetCountAtStart = trackAssetCount();
     const profile = resolveProfile(listModelProfiles(), "diarization");
     if (!profile) return; // 未配置分离模型：保留按轨标签，不额外打扰。
+    let audioPath = plan.inputs[0].path;
+    let offsetMs = plan.inputs[0].offsetMs;
+    if (plan.inputs.length > 1) {
+      const ffmpegPath = await managedFfmpegPath();
+      if (!ffmpegPath) return;
+      workDir = await mkdtemp(path.join(tmpdir(), "minuteflow-diarize-"));
+      const joined = await createTimelineMix({
+        ffmpegPath,
+        outputPath: path.join(workDir, `${track}.m4a`),
+        inputs: plan.inputs,
+        durationMs: plan.durationMs,
+        signal: controller.signal
+      });
+      // 拼好的音频就在会议时间轴上，不需要再平移。
+      audioPath = joined.path;
+      offsetMs = 0;
+    }
     // 转写引擎识别出语音的区间就是最可靠的 VAD：pyannote 在 WebRTC NS/AGC
     // 处理过的直播麦克风音频上会漏检大部分语音（实测 452s 里只检出 24s），
     // 碎片声纹不可靠、聚类塌缩成 1 人。窗口化路径以转写区间为准。
@@ -105,7 +129,7 @@ async function runPostRecordingDiarization(meetingId, { track, audioPath, offset
     if (!latest || latest.deletedAt || latest.status === "recording" || !latest.transcript?.length) return;
     // 若后台运行期间用户继续录音并写入了更晚的新段落，放弃本次过期回填。
     const hasNewerRecording = latest.transcript.some((segment) => segment.startMs > maxSpanEndMs + 1_000)
-      || trackAssetCount() > 1;
+      || trackAssetCount() !== assetCountAtStart;
     if (hasNewerRecording) return;
     const updated = saveMeeting({
       ...latest,
@@ -124,6 +148,7 @@ async function runPostRecordingDiarization(meetingId, { track, audioPath, offset
     if (controller.signal.aborted) return;
     console.log(`[diarization] 会议 ${meetingId} 录音后分离跳过：${error?.message ?? error}`);
   } finally {
+    if (workDir) await rm(workDir, { recursive: true, force: true }).catch(() => {});
     if (activePostRecordingDiarizations.get(meetingId) === controller) {
       activePostRecordingDiarizations.delete(meetingId);
     }
@@ -513,15 +538,9 @@ export function registerRecordingsIpc() {
       // 精修会整体替换段落，分离排在精修之后，按精修后的时间轴贴标签。
       const systemTimeline = (payload.refineTracks ?? []).find((item) => item?.track === "system");
       const systemOffsetMs = Number(systemTimeline?.offsetMs);
-      const microphoneOffsetMs = Number((payload.refineTracks ?? []).find((item) => item?.track === "microphone")?.offsetMs);
       const diarizationTarget = meeting.mode === "offline"
-        ? output.microphone && {
-          track: "microphone",
-          audioPath: output.microphone,
-          offsetMs: Number.isFinite(microphoneOffsetMs) && microphoneOffsetMs >= 0 ? microphoneOffsetMs : timelineBaseMs
-        }
-        : output.system && Number.isFinite(systemOffsetMs) && systemOffsetMs >= 0
-          && { track: "system", audioPath: output.system, offsetMs: systemOffsetMs };
+        ? output.microphone && { track: "microphone", fallbackOffsetMs: timelineBaseMs }
+        : output.system && Number.isFinite(systemOffsetMs) && systemOffsetMs >= 0 && { track: "system" };
       if (diarizationTarget) {
         void refined.then(() => runPostRecordingDiarization(payload.meetingId, diarizationTarget));
       }
