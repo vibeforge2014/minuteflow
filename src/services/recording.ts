@@ -1,7 +1,7 @@
 /**
  * 录音引擎（渲染层）：封装一次会议录音的完整生命周期——
  * 权限预检、双轨采集（麦克风 + 系统/屏幕音频）、MediaRecorder 分块归档、
- * 独立 8 秒转写块轮询、实时电平表，以及「停止前等待所有音频块落盘」的安全收尾。
+ * 按停顿断句的独立转写块（5–12 秒）、实时电平表，以及「停止前等待所有音频块落盘」的安全收尾。
  * 供 hooks/useMeetingRecorder.ts 装配使用，通过 api 桥接主进程会话。
  *
  * 所属层：渲染层服务（音视频采集与转写调度）。
@@ -11,6 +11,7 @@ import { shouldShowTranscriptionPlaceholder } from "./audio-activity";
 import { resolveTranscriptionLanguage } from "../lib/transcription-presets";
 import { api } from "../lib/api";
 import { GATE_MAX_HOLD_MS, LiveTranscriptGate } from "../lib/live-transcript-gate";
+import { LIVE_CHUNK_FALLBACK_MS, LIVE_CHUNK_MAX_MS, PauseEndpointer } from "../lib/pause-endpointer";
 import {
   isMicrophonePermissionError,
   MICROPHONE_PERMISSION_REQUIRED,
@@ -207,7 +208,12 @@ export class MeetingRecorder {
   private pendingTranscriptions = new Set<Promise<void>>();
   /** 停止时仍有转写请求未返回：随后到达的结果直接丢弃，避免写入已收尾的会议。 */
   private discardLateTranscriptions = false;
-  /** 正在采集的 8 秒独立转写块（按轨分组）；停止或关闭系统音时可定点立即结束。 */
+  /** 每条轨道的停顿断句器：底噪与音量估计跨块保留。 */
+  private pauseEndpointers = new Map<CaptureTrack, PauseEndpointer>([
+    ["microphone", new PauseEndpointer()],
+    ["system", new PauseEndpointer()]
+  ]);
+  /** 正在采集的独立转写块（按轨分组）；停止或关闭系统音时可定点立即结束。 */
   private standaloneRecorders = new Map<CaptureTrack, Set<() => void>>([
     ["microphone", new Set()],
     ["system", new Set()]
@@ -546,7 +552,8 @@ export class MeetingRecorder {
   }
 
   /**
-   * 转写循环：每轮独立录一个 8 秒的自包含块，立刻送主进程转写（不落盘、用完即弃）。
+   * 转写循环：每轮独立录一个自包含块（录满 5 秒后在说话停顿处结束，最长 12 秒），
+   * 立刻送主进程转写（不落盘、用完即弃）。
    * 块送出时先经 onProvisional 显示“转写中”占位段，定稿结果到达后被合并逻辑取代；
    * 瞬时失败按 1.5s/5s/15s 退避多轮重试，仍失败才告警并留空该块（按序提交不受影响）。
    * 暂停期间只休眠不采集；块时间戳换算为相对会议起点，供转写段落排序与播放器同步。
@@ -560,7 +567,7 @@ export class MeetingRecorder {
         continue;
       }
       const startMs = this.positionMs();
-      const chunk = await this.captureStandaloneChunk(track, stream, 8_000);
+      const chunk = await this.captureStandaloneChunk(track, stream);
       if (this.discardLateTranscriptions) break;
       if (!chunk.blob?.size || chunk.endMs <= startMs) continue;
       this.noteCaptureGap(binding, startMs);
@@ -885,8 +892,11 @@ export class MeetingRecorder {
     }
   }
 
-  /** 单独录一个固定时长的自包含块（起止各产生一次事件），避免切割长录制流导致的时间戳错位。 */
-  private captureStandaloneChunk(track: CaptureTrack, stream: MediaStream, duration: number) {
+  /**
+   * 单独录一个自包含块（起止各产生一次事件），避免切割长录制流导致的时间戳错位。
+   * 有电平分析器时由 PauseEndpointer 决定何时结束（切在停顿里）；没有时按 8 秒定长。
+   */
+  private captureStandaloneChunk(track: CaptureTrack, stream: MediaStream) {
     return new Promise<{ blob: Blob | null; endMs: number }>((resolve) => {
       let endMs: number | undefined;
       if (this.stopTranscription || !stream.active) return resolve({ blob: null, endMs: this.positionMs() });
@@ -898,18 +908,35 @@ export class MeetingRecorder {
         endMs = this.positionMs();
         recorder.stop();
       };
+      let poll: number | undefined;
+      let timeout: number | undefined;
       trackSet?.add(finish);
       recorder.addEventListener("dataavailable", (event) => {
         if (event.data.size) chunks.push(event.data);
       });
       recorder.addEventListener("stop", () => {
-        window.clearTimeout(timeout);
+        if (timeout !== undefined) window.clearTimeout(timeout);
+        if (poll !== undefined) window.clearInterval(poll);
         trackSet?.delete(finish);
         const blob = chunks.length ? new Blob(chunks, { type: recorder.mimeType }) : null;
         resolve({ blob, endMs: endMs ?? this.positionMs() });
       }, { once: true });
       recorder.start();
-      const timeout = window.setTimeout(finish, duration);
+      const analyser = this.analysers.get(track);
+      const endpointer = this.pauseEndpointers.get(track);
+      if (analyser && endpointer && typeof analyser.getFloatTimeDomainData === "function") {
+        const startedAt = performance.now();
+        const samples = new Float32Array(analyser.fftSize);
+        endpointer.startChunk();
+        poll = window.setInterval(() => {
+          analyser.getFloatTimeDomainData(samples);
+          let energy = 0;
+          for (const sample of samples) energy += sample * sample;
+          if (endpointer.push(Math.sqrt(energy / samples.length), performance.now() - startedAt)) finish();
+        }, 50);
+      }
+      // 定时器兜底：断句器在上限处自己会结束；没有分析器时这里就是 8 秒定长。
+      timeout = window.setTimeout(finish, poll === undefined ? LIVE_CHUNK_FALLBACK_MS : LIVE_CHUNK_MAX_MS + 500);
     });
   }
 
@@ -917,7 +944,8 @@ export class MeetingRecorder {
     if (!this.audioContext || this.audioContext.state === "closed") return;
     try {
       const analyser = this.audioContext.createAnalyser();
-      analyser.fftSize = 512;
+      // 2048 点（48 kHz 下约 43 毫秒）：停顿断句每 50 毫秒读一次，窗口基本首尾相接不漏音。
+      analyser.fftSize = 2048;
       this.audioContext.createMediaStreamSource(binding.stream).connect(analyser);
       this.analysers.set(binding.track, analyser);
     } catch {

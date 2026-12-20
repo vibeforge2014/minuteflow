@@ -305,7 +305,7 @@ describe("自适应多阶段纪要与事实核验流水线 (summary-pipeline.mjs
     });
 
     const summary = await runSummaryPipeline(
-      { model: "main-llm" },
+      { model: "main-llm", options: { contextTokens: 8_000 } },
       "key",
       { title: "支付网关架构技术评审", participants: ["张伟", "李敏"], goals: [], notes: [], transcript: longTranscript },
       { final: true, qualityMode: "high", requestJson }
@@ -326,6 +326,37 @@ describe("自适应多阶段纪要与事实核验流水线 (summary-pipeline.mjs
     expect(summary.actionItems[0].owner).toBe("待确认");
     expect(summary.actionItems[0].evidenceSegmentIds).toEqual(["seg-1"]);
     expect(summary.discussionSections?.[0].points[0].evidenceSegmentId).toBe("seg-1");
+  });
+
+  it("模型装得下整场会议时不分章，整篇一次生成", async () => {
+    const transcript = Array.from({ length: 120 }, (_, index) => ({
+      id: `seg-${index + 1}`,
+      startMs: index * 9_000,
+      endMs: index * 9_000 + 8_000,
+      speakerId: index % 2 ? "sp2" : "sp1",
+      speakerName: index % 2 ? "李敏" : "张伟",
+      status: "final",
+      text: `第 ${index + 1} 段：支付网关迁移的压测结果与灰度安排，逐项确认接口延迟和回滚预案的负责人。`
+    }));
+    const requestJson = vi.fn();
+    const summarizeSingleStage = vi.fn().mockResolvedValue({
+      topics: [], keyPoints: ["灰度安排已确认"], decisions: [], actionItems: [], openQuestions: [], risks: [], nextSteps: []
+    });
+    const input = { title: "支付网关评审", participants: [], goals: [], notes: [], transcript };
+    const roomy = await runSummaryPipeline(
+      { model: "gpt-4o" }, "key", input,
+      { final: true, qualityMode: "standard", requestJson, summarizeSingleStage }
+    );
+    expect(roomy.pipelineStats.stages).toEqual(["type_detect", "single_stage_summary"]);
+    expect(requestJson).not.toHaveBeenCalled();
+
+    // 同一场会议换成本机小窗口模型：装不下，仍然分章。
+    requestJson.mockResolvedValue({ keyPoints: ["灰度安排已确认"], decisions: [], actionItems: [] });
+    const tight = await runSummaryPipeline(
+      { model: "qwen2.5:7b", transport: "ollama" }, "", input,
+      { final: true, qualityMode: "standard", requestJson, summarizeSingleStage }
+    );
+    expect(tight.pipelineStats.stages).toContain("global_synthesis");
   });
 
   it("局部章节重生成只替换目标章节并还原证据段落 ID", async () => {

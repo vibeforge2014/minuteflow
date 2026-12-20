@@ -330,7 +330,7 @@ describe("multi-stage pipeline metrics", () => {
         decisions: [{ text: "下月补齐缺口", evidenceSegmentId: "S3" }]
       };
     });
-    const summary = await runSummaryPipeline({ model: "m" }, "key", {
+    const summary = await runSummaryPipeline({ model: "m", options: { contextTokens: 8_000 } }, "key", {
       title: "季度复盘", participants: [], goals: [], notes: [], transcript: longTranscript
     }, { final: true, qualityMode: "standard", requestJson });
     expect(summary.pipelineStats.stages).toContain("global_synthesis");

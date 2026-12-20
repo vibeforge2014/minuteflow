@@ -173,7 +173,7 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
   );
 
   // 录音中改选转写档案（例如在线 Whisper 不可用后切到本地 Whisper）立即生效：
-  // 录音器每个 8 秒块读取最新档案，无需停止/重开录音。
+  // 录音器每个转写块读取最新档案，无需停止/重开录音。
   useEffect(() => {
     recorderRef.current?.updateSttProfile(sttProfile);
   }, [sttProfile]);
@@ -731,7 +731,7 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
     recordingMeeting: recordingMeeting ?? (recordingMeetingId ? recordingMeetingRef.current ?? undefined : undefined),
     /** 本场录音显式勾选的转写档案 id；undefined = 跟随默认档。 */
     recordingSttProfileId,
-    /** 任务开启时勾选转写模型：录音中切换从下一个 8 秒块生效，无需重开录音。 */
+    /** 任务开启时勾选转写模型：录音中切换从下一个转写块生效，无需重开录音。 */
     selectSttProfile: setRecordingSttProfileId,
     /** 本场实际使用的转写档案（勾选 > 默认档 > 第一条可用），录音条/准备卡展示用。 */
     activeSttProfile: sttProfile,

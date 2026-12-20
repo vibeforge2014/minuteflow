@@ -8,6 +8,7 @@ import {
   friendlyHttpError,
   generateVisualSummaryWithOpenAICompatible,
   refineKeyPointsWithOpenAICompatible,
+  requestStructuredJson,
   summarizeWithOpenAICompatible,
   summaryRequestTimeoutMs,
   keyPointsRequestTimeoutMs
@@ -344,5 +345,27 @@ describe("在线纪要请求容错", () => {
     await expect(summarizeWithOpenAICompatible(legacyProfile, "secret", input, false, controller.signal))
       .rejects.toThrow(/aborted/);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("分章提取收到半截 JSON 时重新请求一次，而不是让整条流水线失败", async () => {
+    const broken = new Response(
+      JSON.stringify({ choices: [{ message: { content: '{"facts": [{"text": "接口联调' } }] }),
+      { status: 200, headers: { "content-type": "application/json" } }
+    );
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(broken)
+      .mockResolvedValueOnce(okResponse());
+    const result = await requestStructuredJson(legacyProfile, "key", { userPrompt: "提取", label: "第 1 章结构化提取失败" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.keyPoints).toEqual(["接口联调｜下周三前完成，由张三负责"]);
+  });
+
+  it("连续返回无效 JSON 时给出可读的错误", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(
+      JSON.stringify({ choices: [{ message: { content: "抱歉，我无法完成。" } }] }),
+      { status: 200, headers: { "content-type": "application/json" } }
+    ));
+    await expect(requestStructuredJson(legacyProfile, "key", { userPrompt: "提取", label: "全局纪要综合失败" }))
+      .rejects.toThrow("全局纪要综合失败：模型返回的内容不是有效的 JSON。");
   });
 });

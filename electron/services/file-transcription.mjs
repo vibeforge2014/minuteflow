@@ -7,7 +7,7 @@
  */
 import { parsePcmWav, isSilentPcmWav } from "./audio-quality.mjs";
 import { simplifyTranscriptResult } from "./chinese.mjs";
-import { parseSilenceMidpoints, planTranscriptionChunkBoundaries } from "./chunk-planning.mjs";
+import { detectPauseMidpoints, parseSilenceMidpoints, planTranscriptionChunkBoundaries } from "./chunk-planning.mjs";
 import { normalizeImportChunkSegments } from "./import-chunk-segments.mjs";
 import { chunkPlanDefaults } from "./import-profiles.mjs";
 import { planSherpaChunkStart } from "./sherpa-overlap.mjs";
@@ -46,18 +46,18 @@ export function encodePcmWav(samples) {
   return buffer;
 }
 
-/** 与导入队列 detectSilenceMidpoints 同一组 silencedetect 参数。 */
+/** 与导入队列 detectSilenceMidpoints 同一组 silencedetect 参数（非 Whisper 引擎使用）。 */
 export const SILENCE_DETECT_ARGS = (wavPath) => ["-i", wavPath, "-af", "silencedetect=noise=-35dB:d=0.3", "-vn", "-f", "null", "-"];
 
 /**
  * 转写一个 16 kHz 单声道 WAV。
  * @param {object} options
  * @param {Buffer} options.wav 整段音频
- * @param {string} options.wavPath 同一音频在磁盘上的路径（静音检测用）
+ * @param {string} [options.wavPath] 同一音频在磁盘上的路径（非 Whisper 引擎的静音检测用）
  * @param {string} options.transport 引擎 transport（决定切块计划）
  * @param {"sherpa"|"whisper"|"remote"} options.route sherpa 路由按停顿决定是否保留重叠
  * @param {(chunk: {audio: Buffer, index: number, language: string, glossary: string[], previousText: string, leadingMs: number}) => Promise<object>} options.transcribe
- * @param {(args: string[]) => Promise<string>} options.runFfmpeg 运行 FFmpeg 并返回 stderr
+ * @param {(args: string[]) => Promise<string>} [options.runFfmpeg] 运行 FFmpeg 并返回 stderr（非 Whisper 引擎的静音检测用）
  * @param {string} options.ffmpegPath 音频增强用的 FFmpeg
  * @param {string} [options.language]
  * @param {string[]} [options.glossary]
@@ -88,11 +88,15 @@ export async function transcribeWavFile({
   if (!samples) throw new Error("音频不是 16 kHz 单声道 16-bit WAV。");
   const durationMs = Math.round((samples.length / PCM_SAMPLE_RATE) * 1000);
   const plan = planOverride ?? chunkPlanDefaults(transport);
-  const boundaries = boundaryOverride ?? planTranscriptionChunkBoundaries(
-    durationMs,
-    parseSilenceMidpoints(await runFfmpeg(SILENCE_DETECT_ARGS(wavPath)), durationMs),
-    plan.planning
-  );
+  // Whisper（会后精修用的引擎）：停顿在内存 PCM 上找，门限随这条录音的底噪与音量自适应。
+  // 评测上带术语的精修错误率 9.6% → 8.6%，嘈杂录音 19.7% → 15.1%。
+  // 其他引擎换成自适应门限后，Paraformer 在同一评测上错误率上升约 0.7 个百分点（原因未查明），
+  // 所以仍用 silencedetect，与导入队列保持一致。
+  const pauses = boundaryOverride ? []
+    : route === "whisper"
+      ? detectPauseMidpoints(samples, PCM_SAMPLE_RATE)
+      : parseSilenceMidpoints(await runFfmpeg(SILENCE_DETECT_ARGS(wavPath)), durationMs);
+  const boundaries = boundaryOverride ?? planTranscriptionChunkBoundaries(durationMs, pauses, plan.planning);
   const transcript = [];
   for (let index = 0; index < boundaries.length; index += 1) {
     if (signal?.aborted) throw signal.reason ?? new Error("已取消。");

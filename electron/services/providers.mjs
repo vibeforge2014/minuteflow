@@ -1,5 +1,6 @@
 import { transcriptionComputeMode, transcriptionDecodingOptions, transcriptionGpuBackend, whisperCliDecodingArgs, whisperCpuThreads, pythonDecodingOptions } from "../../shared/transcription-options.mjs";
 import { summaryTemplateById } from "../../shared/summary-templates.mjs";
+import { summaryInputBudgetChars } from "../../shared/summary-budget.mjs";
 /**
  * 转录与纪要的模型调用层（Electron 主进程 / 服务层）。
  * 封装三类能力：远程 OpenAI 兼容接口的转录与纪要（含 New API 网关预设、
@@ -601,7 +602,7 @@ function summaryDraftContext(previous = {}, onlyLocked = false) {
   }));
 }
 
-function buildSummaryRequest(input, final) {
+function buildSummaryRequest(input, final, maxChars = MAX_TRANSCRIPT_PROMPT_CHARS) {
   const source = input.transcript.flatMap((segment, index) => {
     if (!segment.text.trim() || segment.status === "provisional") return [];
     const label = `S${index + 1}`;
@@ -616,7 +617,7 @@ function buildSummaryRequest(input, final) {
   });
   const previous = input.previousSummary?.generationMode === "local" ? {} : summaryDraftContext(input.previousSummary);
   const hasDraft = Object.keys(previous).length > 0;
-  const transcript = selectSummaryTranscript(source, final || !hasDraft);
+  const transcript = selectSummaryTranscript(source, final || !hasDraft, maxChars);
   const locked = summaryDraftContext(input.previousSummary, true);
   const template = summaryTemplateById(input.template);
   const prompt = [
@@ -1046,7 +1047,14 @@ export async function requestStructuredJson(profile, apiKey, {
         empty.retry = "immediate";
         throw empty;
       }
-      return JSON.parse(extractJson(content));
+      try {
+        return JSON.parse(extractJson(content));
+      } catch (parseError) {
+        // 模型偶尔吐出半截或带多余文字的 JSON：同一请求再要一次，而不是让整条流水线失败。
+        const invalid = new Error(`${label}：模型返回的内容不是有效的 JSON。`, { cause: parseError });
+        invalid.retry = "immediate";
+        throw invalid;
+      }
     } catch (error) {
       if (signal?.aborted) throw error;
       if (deadline.aborted || error?.name === "TimeoutError") throw timeoutError();
@@ -1091,7 +1099,12 @@ export async function requestStructuredJson(profile, apiKey, {
  * @returns {Promise<object>} 经 validateSummary 归一化后的纪要对象
  */
 export async function summarizeWithOpenAICompatible(profile, apiKey, input, final = false, signal, onOutput, onProgress = undefined) {
-  const { prompt, sources } = buildSummaryRequest(input, final);
+  // 终稿按模型窗口放宽：装得下整场会议就不抽样。滚动纪要仍用固定上限，保证每轮都快。
+  const { prompt, sources } = buildSummaryRequest(
+    input,
+    final,
+    final ? Math.max(MAX_TRANSCRIPT_PROMPT_CHARS, summaryInputBudgetChars(profile)) : MAX_TRANSCRIPT_PROMPT_CHARS
+  );
   if (profile.options?.apiFlavor === "anthropic" || profile.options?.apiFlavor === "gemini") {
     const payload = profile.options.apiFlavor === "anthropic"
       ? await requestAnthropic(profile, apiKey, prompt, 8_192, signal)

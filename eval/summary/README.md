@@ -1,0 +1,40 @@
+# 纪要评测
+
+用应用自己的纪要流水线跑一组带标准答案的会议，判断提示词、分章阈值、模型的改动让纪要变好还是变坏。
+
+```bash
+export MF_EVAL_LLM_BASE_URL=https://…/v1 MF_EVAL_LLM_API_KEY=… MF_EVAL_LLM_MODEL=…
+npm run eval:summary                                        # 8 场冒烟会议，standard 档
+npm run eval:summary -- --quality high                      # 加事实核验
+npm run eval:summary -- --save-baseline eval/summary/baseline.json
+npm run eval:summary -- --baseline eval/summary/baseline.json   # 变差时退出码为 1
+npm run eval:summary -- --set private --context-tokens 8000 # 强制分章，与整篇一次生成对比
+```
+
+| 指标 | 含义 |
+|---|---|
+| 决定召回 | 会上拍板的事写进了纪要（决定、行动项或后续安排） |
+| 误记为决定 | 只是建议或设想，却出现在「决定」里 |
+| 行动项召回 / 负责人正确 / 期限正确 | 原文没说期限时，应填「待确认」 |
+| 编造的负责人 | 行动项的负责人在原文里没出现过 |
+| 数字召回 | 金额、比例、日期出现在纪要里 |
+
+**smoke**：转写取自 `eval/asr/smoke/cases.json`，标准答案在 `gold.json`。会议都很短，只能看决定/建议区分和数字保真，
+测不出长会议的分章效果。
+
+**private**：真实会议，不入库。`eval/summary/private/<id>/case.json`：
+
+```json
+{
+  "title": "项目周会",
+  "lines": [["张伟", "……"], ["李娜", "……"]],
+  "gold": {
+    "decisions": [{ "all": [["小红书"], ["50万"]] }],
+    "notDecisions": [{ "all": [["自建"]] }],
+    "actionItems": [{ "all": [["ROI"]], "owners": ["李娜"], "due": ["下周五"] }],
+    "numbers": [["320万"], ["45%"]]
+  }
+}
+```
+
+每一项是一组必须同时出现的关键词，内层数组是等价写法；中文数字与阿拉伯数字视为相同。

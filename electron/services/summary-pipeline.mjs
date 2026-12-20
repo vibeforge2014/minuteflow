@@ -6,7 +6,8 @@
  *    会议类型，动态调整关注点而不破坏既有纪要结构。
  * 2. 语义分章（segmentTranscriptSemantically）：替代粗暴截断，对长会议按静音间隔、话题切换
  *    提示词、发言人轮换做语义分章并保留跨章重叠上下文，实现 100% 原始转写覆盖。
- * 3. 分章并行结构化提取 + 全局综合（standard / high 模式，长会触发）：
+ * 3. 分章并行结构化提取 + 全局综合（standard / high 模式，仅当整场转写超出模型的输入预算
+ *    shared/summary-budget.mjs 时触发；装得下就整篇一次生成）：
  *    每章独立抽取事实、指标、已确认决策、待定建议、行动项与风险（携带 S# 证据编号），
  *    再由全局综合阶段按时间顺序消解结论演变，严禁将讨论建议误标为已拍板决定。
  * 4. 独立事实核验与定点修订（high 模式，有界 1 轮）：
@@ -22,9 +23,9 @@ import {
   validateOnlineSummary
 } from "./providers.mjs";
 import { groundSummaryMetrics, normalizeSummaryMetrics } from "../../shared/minutes-structure.mjs";
+import { summaryChapterChars, summaryInputBudgetChars } from "../../shared/summary-budget.mjs";
 import { summaryTemplateById } from "../../shared/summary-templates.mjs";
 
-const LONG_MEETING_CHAR_THRESHOLD = 4_500;
 const CHAPTER_EXTRACTION_CONCURRENCY = 3;
 
 const MEETING_TYPE_RULES = [
@@ -532,10 +533,11 @@ export async function runSummaryPipeline(profile, apiKey, input, {
   let llmCalls = 0;
 
   let summary;
-  const shouldUseMultiStage = final && mode !== "fast" && totalChars >= LONG_MEETING_CHAR_THRESHOLD;
+  // 分章只在模型装不下整场会议时使用：整篇一次生成能保住跨章的指代和结论演变。
+  const shouldUseMultiStage = final && mode !== "fast" && totalChars > summaryInputBudgetChars(profile);
 
   if (shouldUseMultiStage) {
-    const chapters = segmentTranscriptSemantically(input.transcript);
+    const chapters = segmentTranscriptSemantically(input.transcript, summaryChapterChars(profile));
     if (chapters.length > 1) {
       stages.push("semantic_segment", "chapter_extract");
       onProgress?.("reasoning");

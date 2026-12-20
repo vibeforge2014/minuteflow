@@ -1,0 +1,79 @@
+{
+  "description": "纪要评测的标准答案。转写取自 eval/asr/smoke/cases.json 的同名用例（发言人 A–E）。每一项是一组必须同时出现的关键词，内层数组是等价写法。",
+  "cases": {
+    "weekly-sync": {
+      "decisions": [],
+      "notDecisions": [],
+      "actionItems": [
+        { "all": [["WebRTC", "回声消除"]], "owners": ["张伟", "发言人 B", "待确认"], "due": ["周四"] }
+      ],
+      "numbers": [["0.8%"], ["0.3%"], ["12月20"]]
+    },
+    "budget-review": {
+      "decisions": [
+        { "all": [["小红书"], ["B站"], ["50万"]] },
+        { "all": [["抖音"], ["不再增加", "不增加", "不追加", "不再追加", "不建议", "停止增加"]] }
+      ],
+      "notDecisions": [],
+      "actionItems": [
+        { "all": [["ROI"]], "owners": ["李娜"], "due": ["下周五"] }
+      ],
+      "numbers": [["320万"], ["215万"], ["45%"], ["86元"], ["50万"]]
+    },
+    "architecture-review": {
+      "decisions": [
+        { "all": [["Paraformer"], ["默认"]] },
+        { "all": [["两个引擎", "两种引擎", "双引擎", "Whisper"], ["保留", "切换"]] }
+      ],
+      "notDecisions": [
+        { "all": [["独立的进程", "独立进程"]] }
+      ],
+      "actionItems": [],
+      "numbers": [["5倍"]]
+    },
+    "user-interview": {
+      "decisions": [],
+      "notDecisions": [
+        { "all": [["术语表"]] }
+      ],
+      "actionItems": [],
+      "numbers": [["3分钟"]]
+    },
+    "one-on-one": {
+      "decisions": [
+        { "all": [["3月底"], ["错误率"], ["一半", "50%", "减半"]] }
+      ],
+      "notDecisions": [
+        { "all": [["独立负责"]] }
+      ],
+      "actionItems": [],
+      "numbers": [["90%"], ["8个人", "8人"]]
+    },
+    "incident-retro": {
+      "decisions": [],
+      "notDecisions": [],
+      "actionItems": [
+        { "all": [["回滚"], ["演练"]], "owners": ["王磊"], "due": ["待确认"] }
+      ],
+      "numbers": [["5%"], ["4次"], ["40分钟"], ["10分钟"]]
+    },
+    "sales-pipeline": {
+      "decisions": [
+        { "all": [["私有化"], ["40万"]] }
+      ],
+      "notDecisions": [],
+      "actionItems": [],
+      "numbers": [["12家"], ["186万"], ["37%"], ["60万"], ["40万"]]
+    },
+    "devops-mixed": {
+      "decisions": [],
+      "notDecisions": [
+        { "all": [["自建"]] }
+      ],
+      "actionItems": [
+        { "all": [["成本对比", "成本"]], "owners": ["发言人 A", "待确认"], "due": ["下周"] }
+      ],
+      "numbers": [["20分钟"], ["8分钟"]]
+    }
+  }
+}

@@ -25,7 +25,8 @@
     "test:license": "node --test tests/license-server.test.mjs",
     "eval:asr": "NODE_USE_ENV_PROXY=1 node scripts/asr-eval/run.mjs",
     "eval:asr:smoke": "node scripts/asr-eval/make-smoke.mjs",
-    "eval:asr:model": "NODE_USE_ENV_PROXY=1 node scripts/asr-eval/fetch-model.mjs"
+    "eval:asr:model": "NODE_USE_ENV_PROXY=1 node scripts/asr-eval/fetch-model.mjs",
+    "eval:summary": "NODE_USE_ENV_PROXY=1 node scripts/summary-eval/run.mjs"
   },
   "dependencies": {
     "@ffmpeg-installer/ffmpeg": "^1.1.0",

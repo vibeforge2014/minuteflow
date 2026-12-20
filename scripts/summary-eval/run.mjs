@@ -1,0 +1,154 @@
+#!/usr/bin/env node
+/**
+ * 纪要评测：用应用自己的纪要流水线（runSummaryPipeline）跑一组带标准答案的会议，
+ * 给出决定/行动项/数字的召回与误记数，用来判断提示词、分章阈值、模型的改动是变好还是变坏。
+ *
+ * 用法：
+ *   MF_EVAL_LLM_BASE_URL=... MF_EVAL_LLM_API_KEY=... MF_EVAL_LLM_MODEL=... npm run eval:summary
+ *   npm run eval:summary -- --quality high --cases budget-review,sales-pipeline
+ *   npm run eval:summary -- --set private --context-tokens 8000   # 强制按小窗口分章，对比整篇一次生成
+ *   npm run eval:summary -- --save-baseline eval/summary/baseline.json
+ *   npm run eval:summary -- --baseline eval/summary/baseline.json
+ *
+ * 评测集：
+ *   smoke    eval/asr/smoke/cases.json 的 8 场虚构会议 + eval/summary/gold.json 的标准答案；
+ *   private  eval/summary/private/<id>/case.json（不入库）：
+ *            {"title": "项目周会", "lines": [["张伟", "……"], ...], "gold": { decisions, notDecisions, actionItems, numbers }}
+ */
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { runSummaryPipeline } from "../../electron/services/summary-pipeline.mjs";
+import { aggregateSummaryScores, scoreSummary } from "../../electron/services/summary-eval.mjs";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const { values: args } = parseArgs({
+  options: {
+    set: { type: "string", default: "smoke" },
+    cases: { type: "string" },
+    quality: { type: "string", default: "standard" },
+    "context-tokens": { type: "string" },
+    baseline: { type: "string" },
+    "save-baseline": { type: "string" }
+  }
+});
+
+const log = (line = "") => process.stdout.write(`${line}\n`);
+const percent = (value) => (value == null ? "   —  " : `${(value * 100).toFixed(1).padStart(5)}%`);
+
+/** 每句话按语速估一个时长，生成与应用里同样结构的转写段落。 */
+function toTranscript(lines) {
+  let cursor = 0;
+  return lines.map(([speaker, text], index) => {
+    const startMs = cursor;
+    cursor += Math.max(1_500, String(text).length * 220) + 400;
+    const speakerName = /^[A-Z]$/.test(speaker) ? `发言人 ${speaker}` : speaker;
+    return { id: `seg-${index + 1}`, startMs, endMs: cursor - 400, speakerId: speaker, speakerName, text, status: "final" };
+  });
+}
+
+async function loadCases() {
+  const wanted = args.cases ? new Set(args.cases.split(",").map((item) => item.trim())) : null;
+  const cases = [];
+  if (args.set === "smoke" || args.set === "all") {
+    const smoke = JSON.parse(await readFile(path.join(root, "eval/asr/smoke/cases.json"), "utf8"));
+    const gold = JSON.parse(await readFile(path.join(root, "eval/summary/gold.json"), "utf8"));
+    for (const item of smoke.cases) {
+      if (gold.cases[item.id]) cases.push({ id: item.id, title: item.title, lines: item.lines, gold: gold.cases[item.id] });
+    }
+  }
+  if (args.set === "private" || args.set === "all") {
+    const directory = path.join(root, "eval/summary/private");
+    for (const entry of await readdir(directory, { withFileTypes: true }).catch(() => [])) {
+      if (!entry.isDirectory()) continue;
+      const file = path.join(directory, entry.name, "case.json");
+      const item = JSON.parse(await readFile(file, "utf8").catch(() => "null"));
+      if (item?.lines?.length && item.gold) cases.push({ id: entry.name, ...item });
+    }
+  }
+  return wanted ? cases.filter((item) => wanted.has(item.id)) : cases;
+}
+
+async function main() {
+  const baseUrl = process.env.MF_EVAL_LLM_BASE_URL;
+  if (!baseUrl) {
+    throw new Error("纪要评测需要 MF_EVAL_LLM_BASE_URL、MF_EVAL_LLM_API_KEY、MF_EVAL_LLM_MODEL（与转写评测的 AI 校对阶段相同）。");
+  }
+  const contextTokens = Number(args["context-tokens"]);
+  const profile = {
+    baseUrl,
+    model: process.env.MF_EVAL_LLM_MODEL ?? "",
+    options: {
+      ...(process.env.MF_EVAL_LLM_FLAVOR ? { apiFlavor: process.env.MF_EVAL_LLM_FLAVOR } : {}),
+      ...(Number.isFinite(contextTokens) && contextTokens > 0 ? { contextTokens } : {})
+    }
+  };
+  const apiKey = process.env.MF_EVAL_LLM_API_KEY ?? "";
+  const cases = await loadCases();
+  if (!cases.length) throw new Error(`评测集 ${args.set} 里没有可用的用例。`);
+
+  log(`▶ ${profile.model} · ${args.quality} · ${cases.length} 场`);
+  const rows = [];
+  for (const item of cases) {
+    const transcript = toTranscript(item.lines);
+    const startedAt = performance.now();
+    let summary;
+    try {
+      summary = await runSummaryPipeline(profile, apiKey, {
+        title: item.title, participants: [], goals: [], notes: [], transcript, previousSummary: {}
+      }, { final: true, qualityMode: args.quality });
+    } catch (error) {
+      log(`  ${item.id.padEnd(22)} 失败：${error instanceof Error ? error.message : error}`);
+      continue;
+    }
+    const score = scoreSummary(summary, item.gold, transcript);
+    rows.push({ id: item.id, score, stages: summary.pipelineStats?.stages ?? [], llmCalls: summary.pipelineStats?.llmCalls ?? 0, seconds: (performance.now() - startedAt) / 1000, summary });
+    log(`  ${item.id.padEnd(22)} 决定 ${percent(score.decisionRecall)}  误记 ${score.falseDecisions}  行动项 ${percent(score.actionRecall)}  数字 ${percent(score.numberRecall)}  编造负责人 ${score.inventedOwners}  ${rows.at(-1).seconds.toFixed(0)}s`);
+  }
+  if (!rows.length) throw new Error("所有用例都失败了。");
+
+  const total = aggregateSummaryScores(rows.map((row) => row.score));
+  log();
+  log(`决定召回        ${percent(total.decisionRecall)}`);
+  log(`误记为决定      ${total.falseDecisions} / ${total.falseDecisionChecks}`);
+  log(`行动项召回      ${percent(total.actionRecall)}`);
+  log(`负责人正确      ${percent(total.ownerAccuracy)}`);
+  log(`期限正确        ${percent(total.dueAccuracy)}`);
+  log(`编造的负责人    ${total.inventedOwners} / ${total.actionItemsProduced}`);
+  log(`数字召回        ${percent(total.numberRecall)}`);
+  log(`未落地的数字    ${total.ungroundedMetrics}`);
+
+  const createdAt = new Date().toISOString();
+  const report = { createdAt, model: profile.model, quality: args.quality, contextTokens: profile.options.contextTokens ?? null, total, rows };
+  const reportPath = path.join(root, "eval/summary/reports", `${createdAt.replace(/[:.]/g, "-")}.json`);
+  await mkdir(path.dirname(reportPath), { recursive: true });
+  await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`);
+  log(`\n报告：${path.relative(root, reportPath)}`);
+
+  if (args["save-baseline"]) {
+    await writeFile(path.resolve(args["save-baseline"]), `${JSON.stringify({ createdAt, model: profile.model, quality: args.quality, total }, null, 2)}\n`);
+    log(`基线已保存：${args["save-baseline"]}`);
+  }
+  if (args.baseline) {
+    const before = JSON.parse(await readFile(path.resolve(args.baseline), "utf8")).total;
+    const worse = [];
+    for (const key of ["decisionRecall", "actionRecall", "numberRecall", "ownerAccuracy"]) {
+      if (before[key] != null && total[key] != null && total[key] < before[key] - 0.05) worse.push(`${key} ${percent(before[key])} → ${percent(total[key])}`);
+    }
+    for (const key of ["falseDecisions", "inventedOwners"]) {
+      if (total[key] > (before[key] ?? 0)) worse.push(`${key} ${before[key] ?? 0} → ${total[key]}`);
+    }
+    if (worse.length) {
+      log(`\n相比基线变差：\n  ${worse.join("\n  ")}`);
+      process.exitCode = 1;
+    } else {
+      log("\n相比基线没有变差。");
+    }
+  }
+}
+
+main().catch((error) => {
+  process.stderr.write(`${error instanceof Error ? error.message : error}\n`);
+  process.exitCode = 1;
+});
