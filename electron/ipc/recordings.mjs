@@ -5,6 +5,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   appendAudioChunk,
+  deleteAudioPathRecord,
   finalizeAudioPath,
   listMeetingAudioAssets,
   listMeetingAudioPaths,
@@ -21,14 +22,27 @@ import { applyTrackDiarization, diarizeWithSherpa, labelTrackTurns } from "../se
 import { startLiveDiarization, stopLiveDiarization } from "../services/live-diarization-runtime.mjs";
 import {
   createRecordingMixdown,
+  createTimelineMix,
   estimateLegacySystemOffsetMs,
   mixdownAssetId,
   probeDecodedDurationMs
 } from "../services/recording-mixdown.mjs";
+import {
+  isTimelineMixAsset,
+  meetingTimelineEndMs,
+  planTimelineMix,
+  timelineMixAssetId
+} from "../services/recording-timeline.mjs";
 import { managedFfmpegPath } from "../services/local-models.mjs";
 import { groupTranscriptSegments } from "../services/transcript-grouping.mjs";
 import { recordingFiles, activePostRecordingDiarizations, runtime } from "../app/state.mjs";
-import { cancelPostMeetingRefine, enqueuePostMeetingRefine, isRefineAvailable, refineStatus } from "../app/post-meeting-refine.mjs";
+import {
+  cancelPostMeetingRefine,
+  enqueuePostMeetingRefine,
+  hasRefinableRecording,
+  isRefineAvailable,
+  refineStatus
+} from "../app/post-meeting-refine.mjs";
 import { assertUuid, trustedHandle } from "../app/guards.mjs";
 
 /** 中止某场会议在途的录音后后台说话人分离（继续录音或开启新一轮分离前调用）。 */
@@ -60,8 +74,8 @@ async function runPostRecordingDiarization(meetingId, { track, audioPath, offset
   try {
     const meeting = loadMeeting(meetingId);
     if (!meeting?.transcript?.length) return;
-    // 续录产生的多份录音文件时间轴各自从 0 开始，与累计转写时间轴不对齐，
-    // 此时不做单文件整场重贴，避免把旧段落和新段落互相错标。
+    // 分多次录的会议有多份录音文件，这里的重贴是拿一份文件给整条音轨的段落贴标签，
+    // 会把别的录音里的段落错标，所以跳过（沿用录音时实时标注的说话人）。
     if (trackAssetCount() > 1) return;
     const profile = resolveProfile(listModelProfiles(), "diarization");
     if (!profile) return; // 未配置分离模型：保留按轨标签，不额外打扰。
@@ -182,13 +196,63 @@ function enqueueRecordingMixdown(meetingId, sessionId, output, timelines, durati
   });
 }
 
+/**
+ * 分多次录的会议（继续录音）的整场回放：把每份录音按它在会议时间轴上的起点叠成一条 m4a，
+ * 回放和点击时间戳跳转才能覆盖整场。每次续录结束后重新生成，旧的那份随后删除。
+ * 时间轴无法还原（旧版本续录的会议）时不生成，回放保持原样。失败只记日志。
+ */
+function enqueueTimelineMix(meetingId, sessionId, totalDurationMs) {
+  legacyMixdownAttempts.add(meetingId);
+  mixdownQueue = mixdownQueue.then(async () => {
+    const meeting = loadMeeting(meetingId);
+    if (!meeting || meeting.deletedAt || meeting.status === "recording") return;
+    const assets = listMeetingAudioAssets(meetingId);
+    const plan = planTimelineMix(assets, totalDurationMs);
+    const ffmpegPath = plan && await managedFfmpegPath();
+    if (!ffmpegPath) return;
+    const directory = path.join(app.getPath("userData"), "meetings", meetingId, "audio");
+    const outputPath = path.join(directory, `${sessionId}-timeline.m4a`);
+    try {
+      const mix = await createTimelineMix({ ffmpegPath, outputPath, inputs: plan.inputs, durationMs: plan.durationMs });
+      if (!loadMeeting(meetingId)) {
+        await unlink(mix.path).catch(() => {});
+        return;
+      }
+      saveAudioAsset({
+        id: timelineMixAssetId(sessionId),
+        meetingId,
+        path: mix.path,
+        playbackPath: mix.path,
+        track: "mixed",
+        sourceType: "mixdown",
+        originalName: "整场回放",
+        mimeType: "audio/mp4",
+        byteLength: mix.byteLength,
+        durationMs: plan.durationMs,
+        timelineOffsetMs: 0
+      });
+      // 上一次续录生成的整场回放已被取代：删文件成功后才清记录（Windows 上正在播放时删不掉，留到下次）。
+      for (const stale of assets.filter(isTimelineMixAsset)) {
+        if (stale.path === mix.path) continue;
+        const removed = await unlink(stale.path).then(() => true, (error) => error?.code === "ENOENT");
+        if (removed) deleteAudioPathRecord(stale.path);
+      }
+      if (runtime.mainWindow && !runtime.mainWindow.isDestroyed()) {
+        runtime.mainWindow.webContents.send("recordings:assets-updated", { meetingId });
+      }
+    } catch (error) {
+      console.log(`[mixdown] 会议 ${meetingId} 整场回放生成跳过：${error?.message ?? error}`);
+    }
+  });
+}
+
 /** 有麦克风 + 系统两条录音、还没有回放混音的单次录音会议，才需要补。 */
 function legacyMixdownPair(assets) {
   if (assets.some((asset) => asset.track === "mixed")) return null;
   const recordings = assets.filter((asset) => asset.sourceType === "recording");
   const microphones = recordings.filter((asset) => asset.track === "microphone");
   const systems = recordings.filter((asset) => asset.track === "system");
-  // 续录会产生多份各自从 0 开始的文件，与累计时间轴对不齐，不补。
+  // 分多次录的会议由整场回放负责（enqueueTimelineMix），这里只补单次录音的会议。
   if (microphones.length !== 1 || systems.length !== 1) return null;
   const [microphone] = microphones;
   const [system] = systems;
@@ -271,6 +335,8 @@ export function registerRecordingsIpc() {
       recordingFiles.delete(staleKey);
     }
     const sessionId = randomUUID();
+    // 继续录音从会议时间轴上已有内容的末尾接着排；第一次录音为 0。
+    const timelineBaseMs = meetingTimelineEndMs(meeting, listMeetingAudioAssets(meetingId));
     const directory = path.join(app.getPath("userData"), "meetings", meetingId, "audio");
     await mkdir(directory, { recursive: true });
     // 双轨录音：microphone 为本机麦克风，system 为系统/远端声音。先以 .partial 后缀
@@ -280,6 +346,7 @@ export function registerRecordingsIpc() {
       recordingFiles.set(`${sessionId}:${track}`, {
         meetingId,
         filePath,
+        timelineBaseMs,
         handle: await open(filePath, "a"),
         mimeType: "audio/webm",
         writeQueue: Promise.resolve(),
@@ -290,7 +357,7 @@ export function registerRecordingsIpc() {
     saveMeeting({ ...meeting, status: "recording", updatedAt: new Date().toISOString() });
     // 直播逐块说话人标注：新录音会话从零开始积累质心（继续录音即重建）。
     startLiveDiarization(meetingId, sessionId);
-    return { sessionId, startedAt: Date.now() };
+    return { sessionId, startedAt: Date.now(), timelineBaseMs };
   });
 
   // recordings:append — 追加一段音频块（付费功能）：进入该轨的串行写队列，写前检查
@@ -354,11 +421,18 @@ export function registerRecordingsIpc() {
     assertUuid(payload.meetingId, "会议 ID");
     const output = {};
     const errors = [];
+    // 本次录音在会议时间轴上的起止：起点是开始时算好的，终点由渲染层报告（缺省按会议时长）。
+    let timelineBaseMs = 0;
+    const reportedEndMs = Number(payload.endMs);
+    const timelineEndMs = Number.isFinite(reportedEndMs) && reportedEndMs > 0
+      ? reportedEndMs
+      : Math.round((Number(payload.durationSeconds) || 0) * 1000);
     for (const track of ["microphone", "system"]) {
       const key = `${payload.sessionId}:${track}`;
       const record = recordingFiles.get(key);
       if (!record) continue;
       if (record.meetingId !== payload.meetingId) throw new Error("录音会话与会议不匹配。");
+      timelineBaseMs = Number(record.timelineBaseMs) || 0;
       record.closing = true;
       await record.writeQueue.catch((error) => {
         record.lastError ??= error instanceof Error ? error : new Error(String(error));
@@ -384,6 +458,9 @@ export function registerRecordingsIpc() {
         finalizeAudioPath(payload.sessionId, track, target);
         // 注册为音频资产：录音会议才有「回放」，改名说话人时才有可提取声纹的本地音频。
         // id 用 会话:轨道 保证重试/重放 stop 时幂等更新而不是堆叠重复资产。
+        // 时间轴起点只在这条音轨全程连续时可信（refineTracks）；中途断开/重接过的音轨记为未知。
+        const trackOffsetMs = Number((payload.refineTracks ?? []).find((item) => item?.track === track)?.offsetMs);
+        const offsetKnown = Number.isFinite(trackOffsetMs) && trackOffsetMs >= timelineBaseMs;
         saveAudioAsset({
           id: `${payload.sessionId}:${track}`,
           meetingId: payload.meetingId,
@@ -394,7 +471,8 @@ export function registerRecordingsIpc() {
           originalName: track === "microphone" ? "现场麦克风录音" : "系统声音录音",
           mimeType: record.mimeType,
           byteLength: fileStat.size,
-          durationMs: Math.round((Number(payload.durationSeconds) || 0) * 1000)
+          durationMs: Math.max(0, Math.round(timelineEndMs - (offsetKnown ? trackOffsetMs : timelineBaseMs))),
+          timelineOffsetMs: offsetKnown ? trackOffsetMs : undefined
         });
         output[track] = target;
       } else {
@@ -421,19 +499,27 @@ export function registerRecordingsIpc() {
       if (Array.isArray(payload.transcriptionBackfill?.ranges)) {
         enqueueRecordingBackfill(payload.meetingId, payload.sessionId, payload.transcriptionBackfill, output);
       }
-      enqueueRecordingMixdown(payload.meetingId, payload.sessionId, output, payload.refineTracks ?? [], payload.durationSeconds);
-      // 会后精修：只替换本次录到、时间轴连续的音轨；未装 Whisper turbo 或关闭时直接跳过。
-      const refineTracks = (payload.refineTracks ?? []).filter((item) => output[item.track]);
-      const refining = refineTracks.length > 0 && meeting.transcript?.length > 0 && await isRefineAvailable();
-      const refined = refining ? enqueuePostMeetingRefine(payload.meetingId, refineTracks) : Promise.resolve();
+      // 回放：只录过一次的线上会议混麦克风与系统两轨；会议里已有别的音频（继续录音）时生成整场回放。
+      if (timelineBaseMs > 0) enqueueTimelineMix(payload.meetingId, payload.sessionId, timelineEndMs);
+      else enqueueRecordingMixdown(payload.meetingId, payload.sessionId, output, payload.refineTracks ?? [], payload.durationSeconds);
+      // 会后精修：只替换时间轴连续的录音各自那一段；未装 Whisper turbo 或关闭时直接跳过。
+      const refining = meeting.transcript?.length > 0
+        && hasRefinableRecording(payload.meetingId, meeting.transcript)
+        && await isRefineAvailable();
+      const refined = refining ? enqueuePostMeetingRefine(payload.meetingId) : Promise.resolve();
       // 录音安全落盘后，后台跑本地说话人分离并按声纹簿命名：
       // 线下会议分麦克风轨（房间里所有人）；线上会议「我」已由麦克风轨天然区分，
       // 只分系统音频轨里的远端多人。系统轨须时间轴连续（中途断开/关闭过则偏移不可信，跳过）。
       // 精修会整体替换段落，分离排在精修之后，按精修后的时间轴贴标签。
       const systemTimeline = (payload.refineTracks ?? []).find((item) => item?.track === "system");
       const systemOffsetMs = Number(systemTimeline?.offsetMs);
+      const microphoneOffsetMs = Number((payload.refineTracks ?? []).find((item) => item?.track === "microphone")?.offsetMs);
       const diarizationTarget = meeting.mode === "offline"
-        ? output.microphone && { track: "microphone", audioPath: output.microphone }
+        ? output.microphone && {
+          track: "microphone",
+          audioPath: output.microphone,
+          offsetMs: Number.isFinite(microphoneOffsetMs) && microphoneOffsetMs >= 0 ? microphoneOffsetMs : timelineBaseMs
+        }
         : output.system && Number.isFinite(systemOffsetMs) && systemOffsetMs >= 0
           && { track: "system", audioPath: output.system, offsetMs: systemOffsetMs };
       if (diarizationTarget) {

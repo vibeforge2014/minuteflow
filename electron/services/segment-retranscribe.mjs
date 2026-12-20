@@ -12,6 +12,7 @@ import { readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { locateSegmentAudio } from "./recording-timeline.mjs";
 import { enhanceTranscriptionAudio } from "./transcription-audio.mjs";
 import { simplifyTranscriptResult } from "./chinese.mjs";
 import { snapTranscriptionResult } from "./hotword-snap.mjs";
@@ -118,11 +119,22 @@ export async function retranscribeSingleSegment({
   const target = transcript[index];
   if (!ffmpegPath) throw new Error("内置音频组件不可用，无法裁剪局部音频。");
 
-  const asset = await pickSegmentAudioAsset(assets, target.track);
+  // 时间轴起点已知的录音：按会议时间轴找到包含这段话的那份文件，并换算成文件内的位置
+  // （继续录音的会议有多份文件；系统音轨也可能晚于会议起点才接入）。找不到时沿用按音轨选择。
+  const located = locateSegmentAudio(assets, target);
+  const locatedPath = located && (located.asset.path || located.asset.playbackPath);
+  const locatedReady = locatedPath
+    ? await stat(locatedPath).then((info) => info.isFile() && info.size > 0, () => false)
+    : false;
+  const asset = locatedReady
+    ? { ...located.asset, resolvedPath: locatedPath }
+    : await pickSegmentAudioAsset(assets, target.track);
   if (!asset) throw new Error("该会议没有可用的归档录音文件，无法局部重识别。");
+  const fileOffsetMs = locatedReady ? located.offsetMs : 0;
 
-  const startMs = Math.max(0, Number(target.startMs) || 0);
-  const endMs = Math.max(startMs + 400, Number(target.endMs) || startMs + 2000);
+  const startMs = Math.max(0, (Number(target.startMs) || 0) - fileOffsetMs);
+  const targetEndMs = Number(target.endMs);
+  const endMs = Math.max(startMs + 400, targetEndMs > 0 ? targetEndMs - fileOffsetMs : startMs + 2000);
   const clipStartMs = Math.max(0, startMs - PAD_BEFORE_MS);
   const actualPadBeforeMs = startMs - clipStartMs;
   const segmentDurationMs = endMs - startMs;

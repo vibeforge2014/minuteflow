@@ -182,6 +182,7 @@ export class MeetingRecorder {
   private configuredLanguage: string;
   /** 主进程录音会话 id，append/stop 都要带上。 */
   private sessionId = "";
+  private timelineBaseMs = 0;
   private startedAt: number | undefined;
   private pausedAt: number | undefined;
   private pausedMs = 0;
@@ -255,9 +256,18 @@ export class MeetingRecorder {
     return resolveTranscriptionLanguage(undefined, this.sttProfile?.options, this.configuredLanguage);
   }
 
+  /**
+   * 会议时间轴上的当前位置。继续录音时从已有内容的末尾（timelineBaseMs）接着往后排，
+   * 新旧段落的时间戳不会重叠；各音轨的 offsetMs 也是这条时间轴上的位置。
+   */
   private positionMs() {
     const now = this.pausedAt ?? performance.now();
-    return Math.max(0, Math.round(now - (this.startedAt ?? now) - this.pausedMs));
+    return this.timelineBaseMs + Math.max(0, Math.round(now - (this.startedAt ?? now) - this.pausedMs));
+  }
+
+  /** 本次录音在会议时间轴上的起点（start() 成功后有效）。 */
+  get timelineStartMs() {
+    return this.timelineBaseMs;
   }
 
   private noteCaptureGap(binding: RecorderBinding, throughMs: number) {
@@ -285,6 +295,7 @@ export class MeetingRecorder {
       && permissions.screen !== "granted";
     const session = await api.recordings.start(this.meeting.id);
     this.sessionId = session.sessionId;
+    this.timelineBaseMs = Math.max(0, Math.round(Number(session.timelineBaseMs) || 0));
     try {
       let microphone: MediaStream;
       try {
@@ -1090,6 +1101,7 @@ export class MeetingRecorder {
       meetingId: this.meeting.id,
       sessionId: this.sessionId,
       durationSeconds,
+      endMs,
       refineTracks: this.refinableTracks(),
       ...(ranges.length ? {
         transcriptionBackfill: { sttProfileId: this.sttProfile?.id, language: this.effectiveLanguage(), ranges }

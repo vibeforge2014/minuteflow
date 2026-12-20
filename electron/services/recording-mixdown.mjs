@@ -55,6 +55,33 @@ export function buildMixdownArgs({ microphonePath, systemPath, microphoneOffsetM
   ];
 }
 
+/**
+ * 整场回放混音的命令参数（纯函数）：一场会议分多次录时，把每份录音按它在会议时间轴上的
+ * 起点延迟后叠在一起，得到一条与转写时间戳一致的完整回放。写法与双轨混音相同：
+ * 各路补静音成无限长，amix 全程按固定 1/N 缩放，再 volume=N 还原，最终由 -t 截断。
+ * @param {{inputs: Array<{path: string, offsetMs: number}>, durationMs: number, outputPath: string}} options
+ */
+export function buildTimelineMixArgs({ inputs, durationMs, outputPath }) {
+  const durationSeconds = Math.max(0.1, (Number(durationMs) || 0) / 1000);
+  const labels = inputs.map((_, index) => `t${index}`);
+  const filter = [
+    ...inputs.map((input, index) => trackFilter(index, input.offsetMs, labels[index])),
+    `${labels.map((label) => `[${label}]`).join("")}amix=inputs=${inputs.length}:duration=shortest,volume=${inputs.length},alimiter=limit=0.95[mix]`
+  ].join(";");
+  return [
+    "-hide_banner", "-nostdin", "-y",
+    ...inputs.flatMap((input) => ["-i", input.path]),
+    "-filter_complex", filter,
+    "-map", "[mix]",
+    "-t", durationSeconds.toFixed(3),
+    "-vn", "-ac", "1", "-ar", "48000",
+    "-c:a", "aac", "-b:a", "96k",
+    "-movflags", "+faststart",
+    "-f", "mp4",
+    outputPath
+  ];
+}
+
 function runFfmpeg(executable, args, signal) {
   return new Promise((resolve, reject) => {
     const child = spawn(executable, args, { stdio: ["ignore", "ignore", "pipe"] });
@@ -80,9 +107,18 @@ function runFfmpeg(executable, args, signal) {
  * @returns {Promise<{path: string, byteLength: number}>}
  */
 export async function createRecordingMixdown({ ffmpegPath, outputPath, signal, ...tracks }) {
+  return writeMix(ffmpegPath, outputPath, signal, (partialPath) => buildMixdownArgs({ ...tracks, outputPath: partialPath }));
+}
+
+/** 生成整场回放混音文件（见 buildTimelineMixArgs）。 */
+export async function createTimelineMix({ ffmpegPath, outputPath, signal, inputs, durationMs }) {
+  return writeMix(ffmpegPath, outputPath, signal, (partialPath) => buildTimelineMixArgs({ inputs, durationMs, outputPath: partialPath }));
+}
+
+async function writeMix(ffmpegPath, outputPath, signal, argsFor) {
   const partialPath = `${outputPath}.partial`;
   try {
-    await runFfmpeg(ffmpegPath, buildMixdownArgs({ ...tracks, outputPath: partialPath }), signal);
+    await runFfmpeg(ffmpegPath, argsFor(partialPath), signal);
     const info = await stat(partialPath);
     if (!info.size) throw new Error("混音结果为空。");
     await rename(partialPath, outputPath);

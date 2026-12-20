@@ -58,20 +58,30 @@ function isProtected(segment, snapshotById) {
   return !before || before.text !== segment.text || before.speakerName !== segment.speakerName;
 }
 
+/** 段落中点是否落在任一区间内；未给区间表示整条音轨。 */
+export function segmentInWindows(segment, windows) {
+  if (!windows) return true;
+  const middle = (segment.startMs + segment.endMs) / 2;
+  return windows.some((window) => middle >= window.startMs && middle <= window.endMs);
+}
+
 /**
  * 合并精修结果。
  * @param {Array} current 当前（最新）转写
  * @param {Array|null} snapshot 精修开始时的转写；渲染层合并主进程结果时传 null
  * @param {Record<string, Array>} refinedByTrack 被替换的音轨 → 该音轨的精修段落
+ * @param {Record<string, Array<{startMs: number, endMs: number}>>|null} [windowsByTrack]
+ *   每条音轨上被重转的时间区间。会议分多次录时只替换重转过的那几次录音，区间之外的段落原样保留；
+ *   缺省表示整条音轨。
  * @returns {Array} 按时间排序的新转写
  */
-export function mergeRefinedTranscript(current, snapshot, refinedByTrack) {
+export function mergeRefinedTranscript(current, snapshot, refinedByTrack, windowsByTrack = null) {
   const snapshotById = snapshot ? new Map(snapshot.map((segment) => [segment.id, segment])) : null;
   const replacedTracks = new Set(Object.keys(refinedByTrack));
   const kept = [];
   const protectedByTrack = new Map();
   for (const segment of current) {
-    if (!replacedTracks.has(segment.track)) {
+    if (!replacedTracks.has(segment.track) || !segmentInWindows(segment, windowsByTrack?.[segment.track])) {
       kept.push(segment);
       continue;
     }

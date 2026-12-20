@@ -323,6 +323,12 @@ function createSchema(db) {
   if (!transcriptColumns.some((column) => column.name === "edited")) {
     db.exec("ALTER TABLE transcript_segments ADD COLUMN edited INTEGER NOT NULL DEFAULT 0");
   }
+  // timeline_offset_ms：这份录音在会议时间轴上的起点（续录从已有内容末尾接着排）。
+  // 旧录音为 NULL，表示起点未知。
+  const assetColumns = db.prepare("PRAGMA table_info(audio_assets)").all();
+  if (!assetColumns.some((column) => column.name === "timeline_offset_ms")) {
+    db.exec("ALTER TABLE audio_assets ADD COLUMN timeline_offset_ms INTEGER");
+  }
   detachVoiceprintSamples(db);
 }
 
@@ -1147,16 +1153,18 @@ export function saveAudioAsset(asset) {
   openDatabase().prepare(`
     INSERT INTO audio_assets(
       id, meeting_id, track, source_type, original_name, mime_type,
-      path, playback_path, byte_length, duration_ms, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      path, playback_path, byte_length, duration_ms, created_at, timeline_offset_ms
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       playback_path = excluded.playback_path,
       byte_length = excluded.byte_length,
-      duration_ms = excluded.duration_ms
+      duration_ms = excluded.duration_ms,
+      timeline_offset_ms = COALESCE(excluded.timeline_offset_ms, audio_assets.timeline_offset_ms)
   `).run(
     id, asset.meetingId, asset.track || "mixed", asset.sourceType || "recording",
     asset.originalName, asset.mimeType || null, asset.path, asset.playbackPath || null,
-    asset.byteLength || 0, asset.durationMs ?? null, asset.createdAt || nowIso()
+    asset.byteLength || 0, asset.durationMs ?? null, asset.createdAt || nowIso(),
+    Number.isFinite(asset.timelineOffsetMs) ? Math.round(asset.timelineOffsetMs) : null
   );
   return { ...asset, id };
 }
@@ -1176,6 +1184,7 @@ export function listMeetingAudioAssets(meetingId) {
     playbackPath: row.playback_path ?? undefined,
     byteLength: row.byte_length,
     durationMs: row.duration_ms ?? undefined,
+    timelineOffsetMs: row.timeline_offset_ms ?? undefined,
     createdAt: row.created_at
   }));
 }
@@ -1281,7 +1290,8 @@ function listMeetingAudioAssetsByRows(rows) {
     id: row.id, meetingId: row.meeting_id, track: row.track, sourceType: row.source_type,
     originalName: row.original_name, mimeType: row.mime_type ?? undefined, path: row.path,
     playbackPath: row.playback_path ?? undefined, byteLength: row.byte_length,
-    durationMs: row.duration_ms ?? undefined, createdAt: row.created_at
+    durationMs: row.duration_ms ?? undefined, timelineOffsetMs: row.timeline_offset_ms ?? undefined,
+    createdAt: row.created_at
   }));
 }
 

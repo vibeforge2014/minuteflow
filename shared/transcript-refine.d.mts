@@ -24,5 +24,11 @@ export function assignSpeakersByOverlap<T extends { startMs: number; endMs: numb
 export function mergeRefinedTranscript<T extends RefineSegment>(
   current: T[],
   snapshot: T[] | null,
-  refinedByTrack: Record<string, T[]>
+  refinedByTrack: Record<string, T[]>,
+  windowsByTrack?: Record<string, Array<{ startMs: number; endMs: number }>> | null
 ): T[];
+
+export function segmentInWindows(
+  segment: { startMs: number; endMs: number },
+  windows?: Array<{ startMs: number; endMs: number }> | null
+): boolean;

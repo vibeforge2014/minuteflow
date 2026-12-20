@@ -9,6 +9,9 @@
  * - 用户改过的段落、精修期间新增或改动的段落原样保留（shared/transcript-refine.mjs）；
  * - 某条音轨精修结果明显缺内容时，这条音轨保留实时转写；
  * - 一次只精修一场，继续录音或删除会议会取消。
+ *
+ * 分多次录的会议（继续录音）：每份录音只替换它自己在会议时间轴上那一段的转写
+ * （services/recording-timeline.mjs）。上一段的精修若被继续录音打断，下次结束时一并补上。
  */
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -21,11 +24,13 @@ import { extractMeetingVocabulary } from "../services/hotwords.mjs";
 import { learnedGlossaryForMeeting } from "./topic-vocabulary.mjs";
 import { listDownloadedTranscriptionModels, managedFfmpegPath } from "../services/local-models.mjs";
 import { transcribeWithWhisperCpp } from "../services/providers.mjs";
+import { planRefineJobs, segmentInWindow } from "../services/recording-timeline.mjs";
 import { groupTranscriptSegments } from "../services/transcript-grouping.mjs";
 import { transcriptionLanguageForEngine } from "../services/transcription-prompt.mjs";
 import {
   assignSpeakersByOverlap,
   mergeRefinedTranscript,
+  segmentInWindows,
   shouldAcceptRefinedTrack
 } from "../../shared/transcript-refine.mjs";
 import { localModelDirectory } from "./local-transcription.mjs";
@@ -85,16 +90,20 @@ export function cancelPostMeetingRefine(meetingId) {
   if (active?.meetingId === meetingId) active.controller.abort(new Error("精修已取消。"));
 }
 
+/** 这场会议现在有没有可精修的录音（时间轴起点已知、还有没精修过的实时转写）。 */
+export function hasRefinableRecording(meetingId, transcript) {
+  return planRefineJobs(listMeetingAudioAssets(meetingId), transcript).length > 0;
+}
+
 /**
- * 排队精修一场会议。
+ * 排队精修一场会议。精修哪些录音由 planRefineJobs 按音频资产的时间轴决定。
  * @param {string} meetingId
- * @param {Array<{track: "microphone"|"system", offsetMs: number}>} tracks 时间轴连续、可整条替换的音轨
  * @returns {Promise<{status: string}>} 完成（含跳过/失败）时 resolve，供后续步骤（说话人分离）接力
  */
-export function enqueuePostMeetingRefine(meetingId, tracks) {
+export function enqueuePostMeetingRefine(meetingId) {
   cancelPostMeetingRefine(meetingId);
   return new Promise((resolve) => {
-    queue.push({ meetingId, tracks, resolve });
+    queue.push({ meetingId, resolve });
     publishState(meetingId, "queued");
     void drain();
   });
@@ -107,7 +116,7 @@ async function drain() {
   active = { meetingId: item.meetingId, controller: new AbortController(), progress: 0 };
   let outcome = { status: "failed" };
   try {
-    outcome = await refineMeeting(item.meetingId, item.tracks, active.controller.signal, (progress) => {
+    outcome = await refineMeeting(item.meetingId, active.controller.signal, (progress) => {
       active.progress = progress;
       publishState(item.meetingId, "running", progress);
     });
@@ -117,7 +126,9 @@ async function drain() {
     if (!cancelled) console.log(`[refine] 会议 ${item.meetingId} 精修失败：${error?.message ?? error}`);
   } finally {
     active = null;
-    publishState(item.meetingId, outcome.status, 1, outcome.refinedByTrack ? { snapshot: outcome.snapshot, refinedByTrack: outcome.refinedByTrack } : {});
+    publishState(item.meetingId, outcome.status, 1, outcome.refinedByTrack
+      ? { snapshot: outcome.snapshot, refinedByTrack: outcome.refinedByTrack, refinedWindows: outcome.refinedWindows }
+      : {});
     item.resolve({ status: outcome.status });
     void drain();
   }
@@ -143,16 +154,13 @@ function runFfmpeg(executable, args, signal) {
   });
 }
 
-async function refineMeeting(meetingId, tracks, signal, onProgress) {
+async function refineMeeting(meetingId, signal, onProgress) {
   const model = await findRefineModel();
   const ffmpegPath = await managedFfmpegPath();
   if (!model || !ffmpegPath) return { status: "skipped" };
   const meeting = loadMeeting(meetingId);
   if (!meeting || meeting.deletedAt || !meeting.transcript?.length) return { status: "skipped" };
-  const recordings = listMeetingAudioAssets(meetingId).filter((asset) => asset.sourceType === "recording");
-  // 续录会产生多份各自从 0 开始的录音文件，时间轴无法与累计转写对齐，此时不精修。
-  const jobs = tracks.filter(({ track }) => recordings.filter((asset) => asset.track === track).length === 1)
-    .map(({ track, offsetMs }) => ({ track, offsetMs, asset: recordings.find((asset) => asset.track === track) }));
+  const jobs = planRefineJobs(listMeetingAudioAssets(meetingId), meeting.transcript);
   if (!jobs.length) return { status: "skipped" };
 
   const snapshot = meeting.transcript.filter((segment) => segment.status === "final");
@@ -172,10 +180,12 @@ async function refineMeeting(meetingId, tracks, signal, onProgress) {
   const profile = { transport: "whisper-cpp", options: { modelPath: model.path, ffmpegPath } };
   const workDir = await mkdtemp(path.join(tmpdir(), "minuteflow-refine-"));
   const refinedByTrack = {};
+  /** 每条音轨上实际被替换的时间区间（一份录音一个）。 */
+  const refinedWindows = {};
   const startedAt = Date.now();
   try {
     for (const [jobIndex, job] of jobs.entries()) {
-      const wavPath = path.join(workDir, `${job.track}.wav`);
+      const wavPath = path.join(workDir, `${jobIndex}-${job.track}.wav`);
       await runFfmpeg(ffmpegPath, ["-y", "-i", job.asset.path, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath], signal);
       const { transcript } = await transcribeWavFile({
         wav: await readFile(wavPath),
@@ -192,7 +202,8 @@ async function refineMeeting(meetingId, tracks, signal, onProgress) {
         transcribe: ({ audio, language: chunkLanguage, glossary: chunkGlossary, previousText }) =>
           transcribeWithWhisperCpp(profile, audio, "refine.wav", chunkLanguage, chunkGlossary, signal, previousText)
       });
-      const live = snapshot.filter((segment) => segment.track === job.track);
+      await rm(wavPath, { force: true }).catch(() => {});
+      const live = snapshot.filter((segment) => segment.track === job.track && segmentInWindow(segment, job.window));
       const refined = transcript.map((segment) => ({
         ...segment,
         id: `${meetingId}:refine:${job.track}:${randomUUID()}`,
@@ -205,7 +216,8 @@ async function refineMeeting(meetingId, tracks, signal, onProgress) {
         console.log(`[refine] 会议 ${meetingId} ${job.track} 轨精修结果内容过少，保留实时转写。`);
         continue;
       }
-      refinedByTrack[job.track] = refined;
+      (refinedByTrack[job.track] ??= []).push(...refined);
+      (refinedWindows[job.track] ??= []).push(job.window);
     }
   } finally {
     await rm(workDir, { recursive: true, force: true }).catch(() => {});
@@ -216,10 +228,11 @@ async function refineMeeting(meetingId, tracks, signal, onProgress) {
   const latest = loadMeeting(meetingId);
   if (!latest || latest.deletedAt || latest.status === "recording") return { status: "cancelled" };
   for (const [track, segments] of Object.entries(refinedByTrack)) {
-    const live = latest.transcript.filter((segment) => segment.track === track);
+    const live = latest.transcript
+      .filter((segment) => segment.track === track && segmentInWindows(segment, refinedWindows[track]));
     refinedByTrack[track] = groupTranscriptSegments(assignSpeakersByOverlap(segments, live, TRACK_SPEAKERS[track]));
   }
-  const transcript = mergeRefinedTranscript(latest.transcript, snapshot, refinedByTrack);
+  const transcript = mergeRefinedTranscript(latest.transcript, snapshot, refinedByTrack, refinedWindows);
   saveMeeting({
     ...latest,
     transcript,
@@ -227,5 +240,5 @@ async function refineMeeting(meetingId, tracks, signal, onProgress) {
     updatedAt: new Date().toISOString()
   });
   console.log(`[refine] 会议 ${meetingId} 精修完成：${Object.keys(refinedByTrack).join("、")}，用时 ${Math.round((Date.now() - startedAt) / 1000)} 秒。`);
-  return { status: "done", snapshot, refinedByTrack };
+  return { status: "done", snapshot, refinedByTrack, refinedWindows };
 }

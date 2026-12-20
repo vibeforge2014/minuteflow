@@ -73,6 +73,7 @@ export const IPC_CONTRACT = {
     meetingId: id,
     sessionId: id,
     durationSeconds: z.number().nonnegative(),
+    endMs: z.number().nonnegative().nullish(),
     transcriptionBackfill: loose({ ranges: z.array(loose()) }).nullish(),
     refineTracks: z.array(loose({
       track: z.enum(["microphone", "system"]),

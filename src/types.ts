@@ -56,6 +56,8 @@ export interface RefineStatePayload {
   progress: number;
   snapshot?: TranscriptSegment[];
   refinedByTrack?: Partial<Record<Exclude<AudioTrackKind, "mixed">, TranscriptSegment[]>>;
+  /** 各音轨实际被重转的时间区间：分多次录的会议只替换这些区间里的段落。 */
+  refinedWindows?: Partial<Record<Exclude<AudioTrackKind, "mixed">, { startMs: number; endMs: number }[]>>;
 }
 
 /** 一个音频传输块内的原子识别片段；传输块本身不再等同于可见段落。 */
@@ -648,6 +650,8 @@ export interface AppUpdateCheckResult {
 export interface RecordingStartResult {
   sessionId: string;
   startedAt: number;
+  /** 本次录音在会议时间轴上的起点：第一次录音为 0，继续录音时是已有内容的末尾。 */
+  timelineBaseMs?: number;
 }
 
 /**
@@ -962,6 +966,8 @@ export interface MeetingAPI {
       meetingId: string;
       sessionId: string;
       durationSeconds: number;
+      /** 本次录音在会议时间轴上的终点（毫秒）。 */
+      endMs?: number;
       transcriptionBackfill?: {
         sttProfileId?: string;
         language?: string;

@@ -79,7 +79,7 @@ export function MeetingPlayer({
     let cancelled = false;
     api.recordings.assets(meetingId).then((assets) => {
       if (cancelled) return;
-      const asset = assets.find((item) => item.track === "mixed") ?? assets[0];
+      const asset = preferredPlaybackAsset(assets) ?? assets[0];
       setUrl(asset?.url || "");
       onAvailabilityChange(Boolean(asset));
     }).catch(() => onAvailabilityChange(false));
@@ -95,7 +95,7 @@ export function MeetingPlayer({
       if (payload.meetingId !== meetingId) return;
       void api.recordings.assets(meetingId).then((assets) => {
         if (cancelled) return;
-        const mixed = assets.find((item) => item.track === "mixed");
+        const mixed = preferredPlaybackAsset(assets);
         if (!mixed) return;
         const audio = audioRef.current;
         const previous = audio?.getAttribute("src") ?? "";
@@ -366,6 +366,15 @@ export function MeetingPlayer({
 }
 
 /** 倍速显示：整数档不带小数（1x、2x、3x），小数档保留两位内（0.75x、1.25x）。 */
+/**
+ * 回放用哪份音频：分多次录的会议优先用最新的整场回放（覆盖整条会议时间轴），
+ * 其次是单次录音的双轨混音；都没有时调用方回退到第一份音频。
+ */
+function preferredPlaybackAsset<T extends { id: string; track: string }>(assets: T[]) {
+  return [...assets].reverse().find((item) => item.id.endsWith(":timeline"))
+    ?? assets.find((item) => item.track === "mixed");
+}
+
 function formatRate(rate: number) {
   return `${Number.isInteger(rate) ? rate : rate.toFixed(2).replace(/0$/, "")}x`;
 }

@@ -392,7 +392,8 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
         await useMeetingStore.getState().applyRefinedTranscript(
           payload.meetingId,
           payload.snapshot,
-          payload.refinedByTrack as Record<string, Meeting["transcript"]>
+          payload.refinedByTrack as Record<string, Meeting["transcript"]>,
+          payload.refinedWindows as Record<string, { startMs: number; endMs: number }[]> | undefined
         );
       }
       // cancelled 意味着继续录音或会议已删除：都不该在此刻出终稿。
@@ -548,9 +549,11 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
         await recorder.abort().catch(() => {});
         return;
       }
-      setElapsed(0);
+      // 继续录音：计时从已有内容的末尾接着走，与转写时间戳、回放位置是同一条时间轴。
+      const baseSeconds = Math.round(recorder.timelineStartMs / 1000);
+      setElapsed(baseSeconds);
       setPhase("recording");
-      await updateMeeting(target.id, (current) => ({ ...current, status: "recording", durationSeconds: 0 }));
+      await updateMeeting(target.id, (current) => ({ ...current, status: "recording", durationSeconds: baseSeconds }));
       timerRef.current = window.setInterval(() => setElapsed((value) => value + 1), 1_000);
       restartSummaryTimer();
     } catch (error) {

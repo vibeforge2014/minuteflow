@@ -74,7 +74,12 @@ interface MeetingState {
    * 并入会后精修结果：在 store 最新转写上合并（保留用户改过、或精修期间新增/改动的段落），
    * 再落盘。主进程已经保存过一次，这里再合并是为了不丢渲染层尚未冲刷的编辑。
    */
-  applyRefinedTranscript(id: string, snapshot: TranscriptSegment[], refinedByTrack: Record<string, TranscriptSegment[]>): Promise<void>;
+  applyRefinedTranscript(
+    id: string,
+    snapshot: TranscriptSegment[],
+    refinedByTrack: Record<string, TranscriptSegment[]>,
+    refinedWindows?: Record<string, { startMs: number; endMs: number }[]>
+  ): Promise<void>;
   createMeeting(input: CreateMeetingInput): Promise<Meeting>;
   /** 乐观更新：updater 产出新会议后先改内存，persist=true 时再走 api 保存并回填。 */
   updateMeeting(id: string, updater: (meeting: Meeting) => Meeting, persist?: boolean): Promise<void>;
@@ -351,11 +356,11 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
     });
   },
 
-  async applyRefinedTranscript(id, snapshot, refinedByTrack) {
+  async applyRefinedTranscript(id, snapshot, refinedByTrack, refinedWindows) {
     if (deletedMeetingIds.has(id) || !get().meetings.some((meeting) => meeting.id === id)) return;
     await get().updateMeeting(id, (latest) => ({
       ...latest,
-      transcript: mergeRefinedTranscript(latest.transcript, snapshot, refinedByTrack),
+      transcript: mergeRefinedTranscript(latest.transcript, snapshot, refinedByTrack, refinedWindows ?? null),
       summary: { ...latest.summary, stale: true }
     }));
   },
