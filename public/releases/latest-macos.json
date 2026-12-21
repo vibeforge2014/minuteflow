@@ -5,7 +5,7 @@
   "architectures": [
     "arm64"
   ],
-  "publishedAt": "2026-12-21T01:17:35Z",
+  "publishedAt": "2026-12-21T01:18:46Z",
   "minimumSystemVersion": "14.2",
   "notes": "【优化】继续录音的会议现在也会在结束后自动区分说话人。每次录音结束后把整场重新分一遍，同一个人在前后几段录音里保持同一个说话人。",
   "changelog": [
