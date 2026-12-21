@@ -3268,6 +3268,41 @@ describe("重新转录已有会议", () => {
     }
   });
 
+  it("分多次录的会议：每次录音都排进任务，开工时拼成一条再转", async () => {
+    const id = `retrans-continued-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+    saveMeeting(retranscribeMeeting(id, { durationSeconds: 90 }));
+    const dir = await mkdtemp(path.join(tmpdir(), "mf-retrans-"));
+    const first = path.join(dir, "first-mic.webm");
+    const second = path.join(dir, "second-mic.webm");
+    await writeFile(first, "fake-pcm");
+    await writeFile(second, "fake-pcm");
+    saveAudioAsset({ id: `${id}-s1:microphone`, meetingId: id, track: "microphone", sourceType: "recording", originalName: "现场录音.webm", mimeType: "audio/webm", path: first, byteLength: 8, durationMs: 58_000, timelineOffsetMs: 0 });
+    saveAudioAsset({ id: `${id}-s2:microphone`, meetingId: id, track: "microphone", sourceType: "recording", originalName: "现场录音.webm", mimeType: "audio/webm", path: second, byteLength: 8, durationMs: 30_000, timelineOffsetMs: 60_000 });
+    const job = await enqueueRetranscription(id);
+    try {
+      expect(job.retranscribe).toBe(true);
+      expect(job.joinInputs).toEqual([{ path: first, offsetMs: 0 }, { path: second, offsetMs: 60_000 }]);
+      expect(job.durationMs).toBe(90_000);
+      expect(job.audioAssetId).toBeUndefined();
+      expect(loadMeeting(id)?.transcript).toEqual([]);
+    } finally {
+      deleteJob(job.id);
+    }
+  });
+
+  it("旧版本续录的会议（各段位置没有记录）拒绝重新转录，原逐字稿不动", async () => {
+    const id = `retrans-legacy-continued-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+    saveMeeting(retranscribeMeeting(id));
+    const dir = await mkdtemp(path.join(tmpdir(), "mf-retrans-"));
+    for (const session of ["s1", "s2"]) {
+      const filePath = path.join(dir, `${session}.webm`);
+      await writeFile(filePath, "fake-pcm");
+      saveAudioAsset({ id: `${id}-${session}:microphone`, meetingId: id, track: "microphone", sourceType: "recording", originalName: "现场录音.webm", mimeType: "audio/webm", path: filePath, byteLength: 8 });
+    }
+    await expect(enqueueRetranscription(id)).rejects.toThrow("分多次录音");
+    expect(loadMeeting(id)?.transcript.map((item) => item.text)).toEqual(["旧的失败转写"]);
+  });
+
   it("正在录音的会议拒绝重新转录", async () => {
     const id = `retrans-live-${process.pid}`;
     saveMeeting(retranscribeMeeting(id, { status: "recording" }));

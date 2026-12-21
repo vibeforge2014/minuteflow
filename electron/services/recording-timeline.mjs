@@ -155,6 +155,50 @@ export function planTrackDiarization(assets, track, fallbackOffsetMs = null) {
   return { inputs, durationMs: Math.max(...recordings.map((asset) => assetWindow(asset).endMs)) };
 }
 
+/** 重新转录选轨的优先级：导入音频 / 已重转过的录音（mixed）> 麦克风 > 系统音频。 */
+const RETRANSCRIBE_TRACK_ORDER = ["mixed", "microphone", "system"];
+
+/**
+ * 重新转录该用哪些音频：每次录音（或导入的原始音频）各取一份，按时间轴起点排好。
+ * 只有一份时返回 { asset }，沿用直接转这份文件的做法；
+ * 分多次录的会议返回 { inputs, durationMs }，调用方先拼成一条再转，时间戳与会议时间轴一致。
+ * 起点未知的音频只允许是最早的那一份（按 0 秒对齐）；否则无法还原，返回 { unplannable: true }。
+ * 没有可用音频时返回 null。
+ * @returns {{asset: object}|{inputs: Array<{path: string, offsetMs: number}>, durationMs: number}|{unplannable: true}|null}
+ */
+export function planRetranscribeSource(assets, totalDurationMs = 0) {
+  const sources = assets.filter((asset) => asset.track && asset.path && asset.sourceType !== "mixdown");
+  if (!sources.length) return null;
+  const groups = new Map();
+  for (const asset of sources) {
+    const key = asset.sourceType === "recording" ? sessionOf(asset) : asset.id;
+    groups.set(key, [...(groups.get(key) ?? []), asset]);
+  }
+  const rank = (asset) => {
+    const index = RETRANSCRIBE_TRACK_ORDER.indexOf(asset.track);
+    return index < 0 ? RETRANSCRIBE_TRACK_ORDER.length : index;
+  };
+  const picks = [...groups.values()].map((group) => [...group].sort((left, right) => rank(left) - rank(right))[0]);
+  if (picks.length === 1) return { asset: picks[0] };
+
+  const unknown = picks.filter((asset) => !assetWindow(asset));
+  if (unknown.length > 1) return { unplannable: true };
+  if (unknown.length === 1) {
+    const earliest = [...picks].sort((left, right) => String(left.createdAt).localeCompare(String(right.createdAt)))[0];
+    if (earliest !== unknown[0]) return { unplannable: true };
+  }
+  const known = picks.filter((asset) => assetWindow(asset));
+  const windows = known.map(assetWindow);
+  const overlapped = windows.some((window, index) => windows.some((other, otherIndex) => otherIndex > index && overlapMs(window, other) > 1_000));
+  if (overlapped) return { unplannable: true };
+  const inputs = [
+    ...unknown.map((asset) => ({ path: asset.path, offsetMs: 0 })),
+    ...known.map((asset) => ({ path: asset.path, offsetMs: Math.max(0, Math.round(asset.timelineOffsetMs)) }))
+  ].sort((left, right) => left.offsetMs - right.offsetMs);
+  const durationMs = Math.max(Number(totalDurationMs) || 0, ...windows.map((window) => window.endMs));
+  return { inputs, durationMs };
+}
+
 /**
  * 单段重识别该用哪份音频、从文件的第几毫秒裁：
  * 优先同音轨、区间包含该段落的录音；其次整场回放混音（与会议时间轴一致）。

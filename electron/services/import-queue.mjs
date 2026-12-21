@@ -59,6 +59,8 @@ import { enhanceTranscriptionAudio } from "./transcription-audio.mjs";
 import { isSilenceSkipEnabled, isSilentPcmWav } from "./audio-quality.mjs";
 import { withSegmentConfidence } from "./transcript-confidence.mjs";
 import { resolveTranscriptionLanguage } from "../../shared/transcription-options.mjs";
+import { planRetranscribeSource } from "./recording-timeline.mjs";
+import { createTimelineMix } from "./recording-mixdown.mjs";
 
 /** 与 main.mjs 的 transcribeLocally 同构：按 transport 分派本地 Whisper 转录。
  *  术语表与前文和实时录音链路一致地注入 initial_prompt；此前导入链路传空数组，
@@ -429,16 +431,17 @@ export async function enqueueRetranscription(meetingId, options = {}) {
   // 否则按 轨优先级 回退（与人声纹提取、回放选择同一口径），并确认文件仍可读——
   // 超过保留期被清理的录音会走到明确的「无法重新转录」提示，而不是排进队列后失败。
   // 回放混音（sourceType mixdown）只供播放，重新转录仍用原始分轨。
-  const assets = listMeetingAudioAssets(meetingId)
-    .filter((candidate) => candidate.track && candidate.path && candidate.sourceType !== "mixdown");
-  const newest = (left, right) => String(right.createdAt).localeCompare(String(left.createdAt));
-  const asset = assets.find((candidate) => candidate.track === "mixed")
-    || assets.find((candidate) => candidate.track === "microphone")
-    || assets.find((candidate) => candidate.track === "system")
-    || [...assets].sort(newest)[0];
-  if (!asset) throw new Error("这场会议没有已归档的录音文件，无法重新转录。");
+  // 分多次录的会议（继续录音）：每次录音各取一份，开工时按时间轴拼成一条再转，
+  // 整场都会重新转录，时间戳与会议时间轴一致。
+  const plan = planRetranscribeSource(listMeetingAudioAssets(meetingId), (Number(meeting.durationSeconds) || 0) * 1000);
+  if (!plan) throw new Error("这场会议没有已归档的录音文件，无法重新转录。");
+  if (plan.unplannable) {
+    // 旧版本里续录的会议各段时间重叠，拼不回一条；只转其中一段会丢掉其余内容，宁可不动。
+    throw new Error("这场会议分多次录音，但各段录音的先后位置没有记录，无法重新转录。");
+  }
+  const asset = plan.asset;
   try {
-    await stat(asset.path);
+    for (const filePath of asset ? [asset.path] : plan.inputs.map((input) => input.path)) await stat(filePath);
   } catch {
     throw new Error("这场会议的录音文件已不在磁盘上（可能已按保留策略清理），无法重新转录。");
   }
@@ -453,15 +456,24 @@ export async function enqueueRetranscription(meetingId, options = {}) {
     stage: "transcribing",
     progress: 0.2,
     retranscribe: true,
-    archivedPath: asset.path,
-    audioAssetId: asset.id,
-    playbackPath: asset.playbackPath,
+    ...(asset ? {
+      archivedPath: asset.path,
+      audioAssetId: asset.id,
+      playbackPath: asset.playbackPath,
+      sourceType: asset.sourceType || "recording",
+      sourceName: asset.originalName || `${meeting.title}（重新转录）`,
+      mimeType: asset.mimeType,
+      sizeBytes: asset.byteLength,
+      durationMs: asset.durationMs
+    } : {
+      // archivedPath 留空：processJob 开工时生成拼接文件（见 ensureJoinedSource）。
+      joinInputs: plan.inputs,
+      sourceType: "recording",
+      sourceName: `${meeting.title}（重新转录）`,
+      mimeType: "audio/mp4",
+      durationMs: plan.durationMs
+    }),
     playbackReady: true,
-    sourceType: asset.sourceType || "recording",
-    sourceName: asset.originalName || `${meeting.title}（重新转录）`,
-    mimeType: asset.mimeType,
-    sizeBytes: asset.byteLength,
-    durationMs: asset.durationMs,
     title: meeting.title,
     language: resolveTranscriptionLanguage(options.language, resolveJobProfile(listModelProfiles(), "stt", options.sttProfileId)?.options, options.defaultLanguage),
     explicitLanguage: options.language || undefined,
@@ -764,6 +776,11 @@ async function processJob(initial) {
     let job = loadJob(initial.id);
     if (!job || job.status === "cancelled") return;
 
+    if (job.joinInputs?.length) {
+      const joined = await ensureJoinedSource(job, controller);
+      if (!joined) return;
+      job = joined;
+    }
     if (!job.recordingBackfill && !job.archivedPath) {
       // 第一步：立即把源文件复制归档进应用数据目录并登记资产，
       // 之后即使源文件被移动/删除，任务仍可继续处理。
@@ -1019,7 +1036,8 @@ async function processJob(initial) {
         await rm(chunkPath, { force: true }).catch(() => {});
       }
       if (isJobCancelled(job.id, controller)) return;
-      saveAudioAsset({
+      // 拼接出来的转录源是临时文件，不登记成会议的音频；各份原始录音保持不变。
+      if (!job.joinInputs?.length) saveAudioAsset({
         id: job.audioAssetId, meetingId: job.meetingId, path: job.archivedPath,
         playbackPath: job.playbackPath, track: "mixed",
         // 重新转录沿用录音资产原本的类型与文件名，不能把它改标成导入产物。
@@ -1251,7 +1269,42 @@ async function processJob(initial) {
     if (chunkDirectory) {
       await rm(chunkDirectory, { recursive: true, force: true }).catch(() => {});
     }
+    // 拼接的转录源只在任务进行期间有用；结束（完成/取消）后删掉，失败的留给重试，缺了会重新生成。
+    if (initial.joinInputs?.length && ["complete", "cancelled"].includes(loadJob(initial.id)?.status ?? "cancelled")) {
+      await rm(joinedSourceDirectory(initial.id), { recursive: true, force: true }).catch(() => {});
+    }
   }
+}
+
+/** 拼接转录源所在的临时目录（前缀与存储空间页的临时文件清理规则一致）。 */
+function joinedSourceDirectory(jobId) {
+  return path.join(app.getPath("temp"), `minuteflow-retranscribe-${jobId}`);
+}
+
+/**
+ * 分多次录的会议重新转录：把每次的录音按时间轴拼成一条临时 m4a 作为转录源。
+ * 文件已在就直接用；临时目录被系统清掉（如重启后续跑）则重新生成。
+ * @returns 更新后的任务；因取消或缺少音频组件而中止时返回 null
+ */
+async function ensureJoinedSource(job, controller) {
+  const outputPath = path.join(joinedSourceDirectory(job.id), "joined.m4a");
+  const ready = await stat(outputPath).then((info) => info.size > 0, () => false);
+  if (ready && job.archivedPath === outputPath) return job;
+  const ffmpegPath = await managedFfmpegPath();
+  if (!ffmpegPath) {
+    patchJob(job.id, { status: "waiting_for_audio_tool", stage: "preparing", error: "应用内置音频组件无法加载，请重新安装 MinuteFlow。原文件已安全归档。" });
+    return null;
+  }
+  patchJob(job.id, { status: "preparing", stage: "preparing", progress: 0.1 });
+  await mkdir(path.dirname(outputPath), { recursive: true });
+  const mix = ready ? { byteLength: undefined } : await createTimelineMix({
+    ffmpegPath, outputPath, signal: controller.signal, inputs: job.joinInputs, durationMs: job.durationMs
+  });
+  if (isJobCancelled(job.id, controller)) return null;
+  return patchJob(job.id, {
+    archivedPath: outputPath, sizeBytes: mix.byteLength ?? job.sizeBytes,
+    status: "queued", stage: "transcribing", progress: 0.2
+  });
 }
 
 async function processRecordingBackfill(job, profile, controller, directory) {

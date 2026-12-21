@@ -851,6 +851,8 @@ export interface ImportJob {
   diarizationSkipped?: boolean;
   /** 重新转录已有会议：清空旧逐字稿后从归档录音重建（旧稿随任务存档）。 */
   retranscribe?: boolean;
+  /** 分多次录的会议重新转录：各次录音及其在会议时间轴上的起点，开工时拼成一条再转。 */
+  joinInputs?: Array<{ path: string; offsetMs: number }>;
   summaryComplete?: boolean;
   summaryModelName?: string;
   summaryStartedAt?: string;

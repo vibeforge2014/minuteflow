@@ -4,6 +4,7 @@ import {
   locateSegmentAudio,
   meetingTimelineEndMs,
   planRefineJobs,
+  planRetranscribeSource,
   planTimelineMix,
   planTrackDiarization
 } from "../electron/services/recording-timeline.mjs";
@@ -181,6 +182,56 @@ describe("续录会议的会后说话人分离", () => {
       recording("s2", "microphone", 60_000, 30_000, "2")
     ], "microphone", 0)).toBeNull();
     expect(planTrackDiarization([], "microphone")).toBeNull();
+  });
+});
+
+describe("重新转录的音频来源", () => {
+  it("只录过一次：直接用那份录音，麦克风优先于系统音频", () => {
+    const plan = planRetranscribeSource([
+      recording("s1", "system", 1_500, 58_500, "1"),
+      recording("s1", "microphone", 0, 60_000, "1")
+    ]);
+    expect(plan).toMatchObject({ asset: { id: "s1:microphone" } });
+    expect(planRetranscribeSource([])).toBeNull();
+  });
+
+  it("分多次录：每次各取一份，按时间轴起点排好，时长覆盖整场", () => {
+    const plan = planRetranscribeSource([
+      recording("s2", "microphone", 60_000, 30_000, "2"),
+      recording("s2", "system", 61_500, 28_500, "2"),
+      recording("s1", "microphone", 0, 58_000, "1"),
+      { id: "s2:timeline", track: "mixed", sourceType: "mixdown", path: "/audio/mix.m4a", durationMs: 90_000, createdAt: "3" }
+    ], 95_000);
+    expect(plan).toEqual({
+      inputs: [
+        { path: "/audio/s1-microphone.webm", offsetMs: 0 },
+        { path: "/audio/s2-microphone.webm", offsetMs: 60_000 }
+      ],
+      durationMs: 95_000
+    });
+  });
+
+  it("重转过的第一段（已改标 mixed）或导入的原始音频起点未知时，作为最早一份按 0 秒对齐", () => {
+    const plan = planRetranscribeSource([
+      { ...recording("s1", "microphone", undefined, 60_000, "1"), track: "mixed" },
+      recording("s2", "microphone", 60_000, 30_000, "2")
+    ]);
+    expect(plan).toMatchObject({ inputs: [{ offsetMs: 0 }, { offsetMs: 60_000 }], durationMs: 90_000 });
+  });
+
+  it("旧版本续录的会议（多份起点未知，或时间重叠）不拼接", () => {
+    expect(planRetranscribeSource([
+      recording("s1", "microphone", undefined, 60_000, "1"),
+      recording("s2", "microphone", undefined, 30_000, "2")
+    ])).toEqual({ unplannable: true });
+    expect(planRetranscribeSource([
+      recording("s1", "microphone", 0, 60_000, "1"),
+      recording("s2", "microphone", 20_000, 30_000, "2")
+    ])).toEqual({ unplannable: true });
+    expect(planRetranscribeSource([
+      recording("s1", "microphone", 0, 60_000, "1"),
+      recording("s2", "microphone", undefined, 30_000, "2")
+    ])).toEqual({ unplannable: true });
   });
 });
 
