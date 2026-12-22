@@ -102,7 +102,6 @@ function HeroScene({ field, onLost }: { field: boolean; onLost: () => void }) {
                     {char}
                   </span>
                 ))}
-                {lineIndex === headline.length - 1 && <span className="fx-headline__caret" style={rise(headlineDone)} />}
               </span>
             ))}
           </h1>

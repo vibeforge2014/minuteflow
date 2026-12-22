@@ -20,7 +20,7 @@ export function SiteFooter() {
         <a href={desktopDownloadHref()} target="_blank" rel="noreferrer">下载桌面版</a>
       </div>
       <p>
-        © 2026 绍兴市臻书科技有限公司 · 版权所有 ·{" "}
+        © 2026 MinuteFlow · 版权所有 ·{" "}
         <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">
           浙ICP备2026072549号
         </a>

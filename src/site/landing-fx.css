@@ -34,19 +34,9 @@
   to { opacity: 1; transform: none; filter: none; }
 }
 
-/* 每个字的伪元素光标只在「轮到它」的一瞬亮起，看起来就是一枚跟随输入前进的光标。 */
-@keyframes fx-caret-pass {
-  0%, 99% { opacity: 1; }
-  100% { opacity: 0; }
-}
-
 @keyframes fx-caret-rest {
   0%, 49% { opacity: 1; }
   50%, 100% { opacity: 0; }
-}
-
-@keyframes fx-caret-fade {
-  to { opacity: 0; visibility: hidden; }
 }
 
 .fx-headline__line {
@@ -54,19 +44,7 @@
 }
 
 .fx-char {
-  position: relative;
   display: inline-block;
-}
-
-.fx-headline__caret {
-  display: inline-block;
-  width: 0.055em;
-  height: 0.86em;
-  margin-left: 0.04em;
-  vertical-align: -0.06em;
-  border-radius: 0.03em;
-  background: var(--site-accent);
-  opacity: 0;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -78,26 +56,6 @@
   .fx-char {
     animation: fx-char-in 560ms var(--spring-smooth) both;
     animation-delay: var(--d);
-  }
-
-  .fx-char::after {
-    position: absolute;
-    content: "";
-    top: 0.08em;
-    bottom: 0.06em;
-    right: -0.05em;
-    width: 0.055em;
-    border-radius: 0.03em;
-    background: var(--site-accent);
-    opacity: 0;
-    animation: fx-caret-pass 90ms steps(1) forwards;
-    animation-delay: var(--d);
-  }
-
-  .fx-headline__caret {
-    animation:
-      fx-caret-rest 1s steps(1) var(--d) 3,
-      fx-caret-fade 240ms ease calc(var(--d) + 3s) forwards;
   }
 }
 
