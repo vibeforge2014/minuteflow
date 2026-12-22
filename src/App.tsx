@@ -689,6 +689,8 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
               key={`${meeting.id}:${meetingImportJob?.audioAssetId || "pending"}`}
               meetingId={meeting.id}
               durationSeconds={meeting.durationSeconds}
+              transcript={meeting.transcript}
+              summary={meeting.summary}
               seekToMs={playback.seekToMs}
               open={playback.playerOpen}
               onClose={playback.closePlayer}

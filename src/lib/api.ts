@@ -478,6 +478,7 @@ const browserApi: MeetingAPI = {
       throw new Error("浏览器预览无法打开本地录音。");
     },
     async assets() { return []; },
+    async waveform() { return null; },
     onWriteError() { return () => {}; },
     async refineStatus() { return null; },
     onRefineState() { return () => {}; },

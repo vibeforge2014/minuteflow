@@ -331,6 +331,9 @@ button {
     opacity 200ms var(--ease-out-ui);
 }
 .meeting-player-shell.is-open {
+  /* 预览卡向下展开，要盖过吸顶标签栏（6）；顶部栏（8）的菜单仍在它上面。 */
+  position: relative;
+  z-index: 7;
   grid-template-rows: 1fr;
   opacity: 1;
   pointer-events: auto;
@@ -445,33 +448,6 @@ button {
   gap: 10px;
   min-width: 0;
 }
-.meeting-player__eq {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  height: 14px;
-  flex: none;
-  color: var(--accent);
-}
-.meeting-player__eq i {
-  width: 2px;
-  height: 12px;
-  border-radius: 2px;
-  background: currentColor;
-  transform-origin: center;
-  transform: scaleY(.28);
-  opacity: .42;
-  transition: opacity 200ms var(--ease-out-ui), transform 200ms var(--ease-out-ui);
-}
-.meeting-player__eq i:nth-child(2) { transform: scaleY(.52); }
-.meeting-player__eq i:nth-child(3) { transform: scaleY(.36); }
-.meeting-player.is-playing .meeting-player__eq i {
-  opacity: .95;
-  animation: player-eq-dance 780ms ease-in-out infinite alternate;
-}
-.meeting-player.is-playing .meeting-player__eq i:nth-child(2) { animation-duration: 620ms; animation-delay: -260ms; }
-.meeting-player.is-playing .meeting-player__eq i:nth-child(3) { animation-duration: 860ms; animation-delay: -480ms; }
-
 .meeting-player__time {
   flex: none;
   min-width: 38px;
@@ -487,71 +463,52 @@ button {
   position: relative;
   flex: 1;
   min-width: 80px;
-  height: 24px;
-  display: flex;
-  align-items: center;
+  height: 40px;
+  border-radius: var(--r-sm);
   cursor: pointer;
 }
-.meeting-player__track {
-  position: relative;
+.meeting-player__scrubber:has(input:focus-visible) { box-shadow: var(--focus-ring); }
+.meeting-player__soundscape {
+  display: block;
   width: 100%;
-  height: 4px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--ink) 8%, transparent);
-  transition: height 160ms var(--ease-out-ui), background-color 160ms var(--ease-out-ui);
+  height: 100%;
 }
-.meeting-player__scrubber:hover .meeting-player__track,
-.meeting-player.is-scrubbing .meeting-player__track {
-  height: 6px;
-  background: color-mix(in srgb, var(--ink) 11%, transparent);
-}
-.meeting-player__fill {
+/* 预览卡跟着指针走，靠近两端时停在轨道边缘内，不会伸出窗口。 */
+.meeting-player__peek {
+  --peek-width: 64px;
   position: absolute;
-  inset: 0 auto 0 0;
-  width: var(--player-progress, 0%);
-  border-radius: inherit;
-  background: linear-gradient(90deg, light-dark(#ee856a, rgb(118 69 57)) 0%, var(--accent-strong) 100%);
-}
-.meeting-player__thumb {
-  position: absolute;
-  top: 50%;
-  left: var(--player-progress, 0%);
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: light-dark(#fff, rgb(31 31 31));
-  box-shadow: 0 0 0 2px var(--accent-strong), 0 2px 6px light-dark(rgba(45, 33, 22, .22), rgb(0 0 0 / 0.608));
-  transform: translate(-50%, -50%) scale(.72);
-  opacity: 0;
-  transition: transform 180ms var(--ease-spring), opacity 140ms var(--ease-out-ui);
-  pointer-events: none;
-}
-.meeting-player__scrubber:hover .meeting-player__thumb,
-.meeting-player.is-scrubbing .meeting-player__thumb,
-.meeting-player__scrubber:focus-within .meeting-player__thumb,
-.meeting-player.is-playing .meeting-player__thumb {
-  opacity: 1;
-}
-.meeting-player__scrubber:hover .meeting-player__thumb,
-.meeting-player.is-scrubbing .meeting-player__thumb,
-.meeting-player__scrubber:focus-within .meeting-player__thumb {
-  transform: translate(-50%, -50%) scale(1.08);
-}
-.meeting-player__tooltip {
-  position: absolute;
-  bottom: calc(100% + 4px);
+  z-index: 5;
+  top: calc(100% + 8px);
+  left: clamp(var(--peek-width) / 2, var(--peek-at), 100% - var(--peek-width) / 2);
+  width: var(--peek-width);
+  padding: 5px 8px;
+  border-radius: var(--r-md);
+  color: var(--ink-soft);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  font-size: var(--text-data);
+  line-height: 1.5;
+  text-align: center;
   transform: translateX(-50%);
-  padding: 2px 7px;
-  border-radius: 6px;
-  color: #fff;
-  background: light-dark(#2b2724, rgb(58 54 51));
-  box-shadow: 0 4px 12px light-dark(rgba(28, 22, 16, .24), rgb(0 0 0 / 0.656));
-  font-size: 10.5px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
   pointer-events: none;
-  animation: player-tooltip-in 120ms var(--ease-out-ui) both;
+  animation: player-peek-in 140ms var(--ease-out-ui) both;
+}
+.meeting-player__peek.has-text {
+  --peek-width: min(280px, 100%);
+  padding: 9px 12px 10px;
+  text-align: left;
+}
+.meeting-player__peek-head { display: flex; align-items: baseline; gap: 8px; }
+.meeting-player__peek:not(.has-text) .meeting-player__peek-head { justify-content: center; }
+.meeting-player__peek time { color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+.meeting-player__peek b { font-weight: 620; }
+.meeting-player__peek strong { display: block; margin-top: 3px; color: var(--ink); font-size: 12.5px; font-weight: 640; }
+.meeting-player__peek p {
+  display: -webkit-box;
+  margin: 3px 0 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 .meeting-player__scrubber input[type="range"] {
   position: absolute;
@@ -559,8 +516,15 @@ button {
   width: 100%;
   height: 100%;
   margin: 0;
+  appearance: none;
   opacity: 0;
   cursor: pointer;
+}
+/* 滑块收成一条线：原生滑块有宽度，会让靠近两端的点击位置和播放线错开。 */
+.meeting-player__scrubber input[type="range"]::-webkit-slider-thumb {
+  width: 1px;
+  height: 100%;
+  appearance: none;
 }
 
 .meeting-player__trailing {
@@ -617,11 +581,6 @@ button {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
-@keyframes player-eq-dance {
-  0% { transform: scaleY(.24); }
-  50% { transform: scaleY(1); }
-  100% { transform: scaleY(.45); }
-}
 @keyframes player-icon-pop {
   from { opacity: .45; transform: scale(.74); }
   to { opacity: 1; }
@@ -630,9 +589,8 @@ button {
   from { opacity: .5; transform: translateY(2px) scale(.86); }
   to { opacity: 1; transform: none; }
 }
-@keyframes player-tooltip-in {
-  from { opacity: 0; transform: translate(-50%, 3px) scale(.94); }
-  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+@keyframes player-peek-in {
+  from { opacity: 0; transform: translate(-50%, -4px) scale(.97); }
 }
 @keyframes player-nudge-back {
   0% { transform: rotate(0deg); }
@@ -654,20 +612,16 @@ button {
     grid-column: 1 / -1;
     order: -1;
   }
-  .meeting-player__eq { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .meeting-player-shell,
   .meeting-player,
-  .meeting-player__track,
-  .meeting-player__thumb,
   .meeting-player__play,
   .meeting-player__skip,
   .meeting-player__rate { transition: none; }
-  .meeting-player.is-playing .meeting-player__eq i,
   .meeting-player__play-icon,
   .meeting-player__rate > span,
-  .meeting-player__tooltip,
+  .meeting-player__peek,
   .meeting-player__skip.is-pulsing-back > svg,
   .meeting-player__skip.is-pulsing-forward > svg { animation: none; }
 }
@@ -7985,6 +7939,9 @@ html[data-surface="permission-helper"] #root {
 
 /* —— 顶栏与视图导航 —— */
 .document-header {
+  /* 毛玻璃让顶部栏自成层叠上下文：层级须高于回放条（7）与吸顶标签栏（6），下拉菜单才不会被盖住。 */
+  position: relative;
+  z-index: 8;
   border-bottom-color: var(--line-soft);
   background: color-mix(in srgb, var(--surface) 94%, transparent);
   box-shadow: 0 1px 0 light-dark(rgba(55, 42, 34, .015), rgb(0 0 0 / 0.116));
@@ -8440,19 +8397,19 @@ html[data-surface="permission-helper"] #root {
   margin-bottom: 18px;
 }
 .workspace-transcript .transcript-item--speaker-blue {
-  --transcript-speaker: light-dark(#4d7298, rgb(95 129 164));
+  --transcript-speaker: var(--speaker-blue);
   --transcript-speaker-soft: light-dark(#edf3fa, rgb(28 23 19));
 }
 .workspace-transcript .transcript-item--speaker-orange {
-  --transcript-speaker: var(--accent-text);
+  --transcript-speaker: var(--speaker-orange);
   --transcript-speaker-soft: var(--accent-soft);
 }
 .workspace-transcript .transcript-item--speaker-purple {
-  --transcript-speaker: light-dark(#8652bf, rgb(147 102 200));
+  --transcript-speaker: var(--speaker-purple);
   --transcript-speaker-soft: light-dark(#f4eefb, rgb(27 22 18));
 }
 .workspace-transcript .transcript-item--speaker-green {
-  --transcript-speaker: light-dark(#25824a, rgb(66 143 92));
+  --transcript-speaker: var(--speaker-green);
   --transcript-speaker-soft: var(--green-soft);
 }
 .workspace-transcript .transcript-item.content-motion-enter {

@@ -12,6 +12,7 @@ import {
   listMeetingAudioPaths,
   listModelProfiles,
   listVoiceprintSamples,
+  loadAudioAsset,
   loadMeeting,
   saveAudioAsset,
   saveMeeting
@@ -36,6 +37,8 @@ import {
   timelineMixAssetId
 } from "../services/recording-timeline.mjs";
 import { managedFfmpegPath } from "../services/local-models.mjs";
+import { isMediaAssetId } from "../services/media.mjs";
+import { createWaveformReader } from "../services/waveform.mjs";
 import { groupTranscriptSegments } from "../services/transcript-grouping.mjs";
 import { recordingFiles, activePostRecordingDiarizations, runtime } from "../app/state.mjs";
 import {
@@ -46,6 +49,8 @@ import {
   refineStatus
 } from "../app/post-meeting-refine.mjs";
 import { assertUuid, trustedHandle } from "../app/guards.mjs";
+
+const readWaveform = createWaveformReader();
 
 /** 中止某场会议在途的录音后后台说话人分离（继续录音或开启新一轮分离前调用）。 */
 function cancelPostRecordingDiarization(meetingId) {
@@ -607,5 +612,19 @@ export function registerRecordingsIpc() {
       };
     }));
     return assets.filter(Boolean);
+  });
+
+  // recordings:waveform — 播放器时间轴的响度波形。波形只是装饰性信息，失败返回 null，不影响回放。
+  trustedHandle("recordings:waveform", async (_event, assetId) => {
+    if (!isMediaAssetId(assetId)) throw new Error("音频资产 ID 格式无效。");
+    const asset = loadAudioAsset(assetId);
+    const ffmpegPath = asset && await managedFfmpegPath();
+    if (!ffmpegPath) return null;
+    try {
+      return await readWaveform({ ffmpegPath, filePath: asset.playbackPath || asset.path });
+    } catch (error) {
+      if (error?.name !== "AbortError") console.log(`[waveform] ${assetId} 波形生成跳过：${error?.message ?? error}`);
+      return null;
+    }
   });
 }

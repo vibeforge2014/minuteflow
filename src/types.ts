@@ -390,6 +390,12 @@ export interface AudioAsset {
   durationMs?: number;
 }
 
+/** 整份录音的响度：peaks 在 durationMs 内等距分布，取值 0–255。 */
+export interface AudioWaveform {
+  peaks: Uint8Array;
+  durationMs: number;
+}
+
 /**
  * 播放资产：会议播放器可加载的一条音频轨（含可播放 URL），按轨道区分麦克风与系统音频。
  */
@@ -984,6 +990,8 @@ export interface MeetingAPI {
     abort(payload: { meetingId: string; sessionId: string }): Promise<{ ok: true }>;
     open(meetingId: string): Promise<{ path: string }>;
     assets(meetingId: string): Promise<PlaybackAsset[]>;
+    /** 一份录音的响度波形；读不出来或已被更新的请求取代时为 null，播放器退回只按转写画。 */
+    waveform(assetId: string): Promise<AudioWaveform | null>;
     /** 主进程推送的录音写盘失败告警（首次失败即时送达，不等停止收尾）。 */
     onWriteError(callback: (payload: { track: AudioTrackKind; message: string }) => void): () => void;
     /** 会后精修进度；排队或进行中返回状态，否则 null。 */

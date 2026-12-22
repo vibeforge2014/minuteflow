@@ -50,6 +50,7 @@ import { useStreamingTranscript, useTranscriptRevealLength, type TranscriptRevea
 import { shortcutLabel } from "../lib/platform";
 import { useMeetingStore } from "../store/meetingStore";
 import { isLowConfidence, countLowConfidence } from "../lib/transcript-confidence";
+import { speakerColor } from "../lib/speaker-color";
 import {
   MAX_SUGGESTION_TEXT_CHARS,
   applyGlossarySuggestion,
@@ -1603,16 +1604,4 @@ export function formatTranscriptTime(ms: number) {
   const seconds = total % 60;
   const pad = (value: number) => String(value).padStart(2, "0");
   return hours > 0 ? `${pad(hours)}:${pad(minutes)}:${pad(seconds)}` : `${pad(minutes)}:${pad(seconds)}`;
-}
-
-/** 说话人配色：自己固定蓝色，其余按 id 哈希稳定分配橙/紫/绿（颜色即身份语义）。 */
-function speakerColor(id: string) {
-  if (id === "me") return "blue";
-  const colors = ["orange", "purple", "green"];
-  return colors[Math.abs(hash(id)) % colors.length];
-}
-
-/** 简单字符串哈希（用于稳定选色）。 */
-function hash(value: string) {
-  return Array.from(value).reduce((total, character) => total + character.charCodeAt(0), 0);
 }

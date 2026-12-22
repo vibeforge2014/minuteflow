@@ -46,6 +46,7 @@ contextBridge.exposeInMainWorld("meetingAPI", {
     abort: (payload) => invoke("recordings:abort", payload),
     open: (meetingId) => invoke("recordings:open", meetingId),
     assets: (meetingId) => invoke("recordings:assets", meetingId),
+    waveform: (assetId) => invoke("recordings:waveform", assetId),
     refineStatus: (meetingId) => invoke("recordings:refine-status", meetingId),
     onRefineState: (callback) => {
       const listener = (_event, payload) => callback(payload);

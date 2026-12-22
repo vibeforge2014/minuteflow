@@ -84,6 +84,7 @@ export const IPC_CONTRACT = {
   "recordings:abort": z.tuple([loose({ meetingId: id, sessionId: id })]),
   "recordings:open": z.tuple([id]),
   "recordings:assets": z.tuple([id]),
+  "recordings:waveform": z.tuple([id]),
 
   // —— 转写 ——
   "transcription:chunk": z.tuple([loose({

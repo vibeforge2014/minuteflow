@@ -44,6 +44,12 @@
   --red: light-dark(#e54043, #f26466);
   --amber: light-dark(#bc7b13, #e0a540);
 
+  /* —— 发言人身份 —— 转写段落与回放时间轴共用同一组颜色 */
+  --speaker-blue: light-dark(#4d7298, rgb(95 129 164));
+  --speaker-orange: var(--accent-text);
+  --speaker-purple: light-dark(#8652bf, rgb(147 102 200));
+  --speaker-green: light-dark(#25824a, rgb(66 143 92));
+
   /* —— 文字（由深到浅） —— */
   --ink: light-dark(#1c1b19, #f3eee8);
   --ink-soft: light-dark(#3a3733, #d9d2ca);

@@ -1,21 +1,30 @@
 /**
  * 会议音频播放器：位于会议文档上方的回放条。
- * 优先加载混音资产（线上会议双轨混音 / 导入音频），否则回退第一个资产；支持自定义进度条拖动、悬停时间预览、±15 秒跳转；
+ * 优先加载混音资产（线上会议双轨混音 / 导入音频），否则回退第一个资产；支持拖动、±15 秒跳转；
+ * 时间轴是整场会议的声音全景（SoundscapeTrack）：悬停读到那一刻谁说了什么，关键结论标在出处上并会吸附；
  * onTimeChange 把当前播放毫秒持续上报给工作区，驱动转写面板的「歌词式」同步高亮，
  * seekToMs 则反向接收来自转写时间戳的点击跳转。
  * 回放易用性：倍速循环切换（会话内记忆，切会议不重置）与空格/左右方向键操作。
  */
 import { ArrowClockwise, ArrowCounterClockwise, Pause, Play, X } from "@phosphor-icons/react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { conclusionMarkers, nearestMarker, sortedSpeech, speechAt } from "../lib/soundscape";
+import { speakerColor } from "../lib/speaker-color";
+import type { AudioWaveform, MeetingSummary, TranscriptSegment } from "../types";
+import { SoundscapeTrack } from "./SoundscapeTrack";
 
 /** 倍速档位：点击循环切换；选中的档位在本次会话内记忆（模块级变量，组件重挂载不丢）。 */
 const PLAYBACK_RATES: number[] = [0.75, 1, 1.25, 1.5, 2, 3];
 let rememberedPlaybackRate = 1;
+/** 指针离结论标记多近（像素）时吸附过去。 */
+const MARKER_SNAP_PX = 6;
 
 interface MeetingPlayerProps {
   meetingId: string;
   durationSeconds: number;
+  transcript: TranscriptSegment[];
+  summary: MeetingSummary;
   seekToMs: number | null;
   open: boolean;
   onClose(): void;
@@ -28,6 +37,8 @@ interface MeetingPlayerProps {
 export function MeetingPlayer({
   meetingId,
   durationSeconds,
+  transcript,
+  summary,
   seekToMs,
   open,
   onClose,
@@ -38,7 +49,9 @@ export function MeetingPlayer({
 }: MeetingPlayerProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
-  const [url, setUrl] = useState("");
+  const [source, setSource] = useState<{ id: string; url: string } | null>(null);
+  const url = source?.url ?? "";
+  const [waveform, setWaveform] = useState<AudioWaveform | null>(null);
   const [playing, setPlaying] = useState(false);
   const [current, setCurrent] = useState(0);
   const [duration, setDuration] = useState(durationSeconds);
@@ -46,7 +59,7 @@ export function MeetingPlayer({
   const [rateTick, setRateTick] = useState(0);
   const [skipPulse, setSkipPulse] = useState<"back" | "forward" | null>(null);
   const [scrubbing, setScrubbing] = useState(false);
-  const [hoverPreview, setHoverPreview] = useState<{ ratio: number; seconds: number } | null>(null);
+  const [pointer, setPointer] = useState<{ ratio: number; width: number } | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   /** 换源（如混音生成完毕）时要恢复的进度与播放状态，在新源 loadedmetadata 后应用。 */
   const resumeRef = useRef<{ time: number; play: boolean } | null>(null);
@@ -68,7 +81,7 @@ export function MeetingPlayer({
 
   // 会议切换时重新拉取播放资产；先清空 url 让播放器隐藏（无录音的会议不显示）。
   useEffect(() => {
-    setUrl("");
+    setSource(null);
     resumeRef.current = null;
     setPlaying(false);
     setCurrent(0);
@@ -80,7 +93,7 @@ export function MeetingPlayer({
     api.recordings.assets(meetingId).then((assets) => {
       if (cancelled) return;
       const asset = preferredPlaybackAsset(assets) ?? assets[0];
-      setUrl(asset?.url || "");
+      setSource(asset?.url ? { id: asset.id, url: asset.url } : null);
       onAvailabilityChange(Boolean(asset));
     }).catch(() => onAvailabilityChange(false));
     return () => { cancelled = true; };
@@ -101,7 +114,7 @@ export function MeetingPlayer({
         const previous = audio?.getAttribute("src") ?? "";
         if (previous === mixed.url) return;
         resumeRef.current = audio && previous ? { time: audio.currentTime, play: !audio.paused } : null;
-        setUrl(mixed.url);
+        setSource({ id: mixed.id, url: mixed.url });
         onAvailabilityChange(true);
       }).catch(() => {});
     });
@@ -110,6 +123,20 @@ export function MeetingPlayer({
       unsubscribe();
     };
   }, [meetingId, onAvailabilityChange]);
+
+  // 波形在展开后才解码；到达前时间轴先按转写画，读不出来就一直用转写。
+  const assetId = source?.id;
+  useEffect(() => {
+    setWaveform(null);
+  }, [assetId]);
+  useEffect(() => {
+    if (!assetId || !open || waveform) return;
+    let cancelled = false;
+    api.recordings.waveform(assetId).then((value) => {
+      if (!cancelled && value) setWaveform(value);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [assetId, open, waveform]);
 
   // 倍速应用到媒体元素并记忆；同时写 defaultPlaybackRate，避免换源/重新加载后回退到 1x。
   useEffect(() => {
@@ -191,10 +218,24 @@ export function MeetingPlayer({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [open, skip, togglePlayback, url]);
 
+  const safeDuration = Math.max(1, duration);
+  const durationMs = safeDuration * 1000;
+  const speech = useMemo(() => sortedSpeech(transcript), [transcript]);
+  const markers = useMemo(
+    () => conclusionMarkers(summary.keyPoints, summary.keyPointTimes, summary.keyPointHeadlines, durationMs),
+    [summary.keyPoints, summary.keyPointTimes, summary.keyPointHeadlines, durationMs]
+  );
+
   if (!url) return null;
 
-  const safeDuration = Math.max(1, duration);
   const progress = Math.max(0, Math.min(1, current / safeDuration));
+  const markerNear = (ms: number) => pointer
+    ? nearestMarker(markers, ms, (MARKER_SNAP_PX / pointer.width) * durationMs)
+    : null;
+  const pointedMarker = pointer ? markerNear(pointer.ratio * durationMs) : null;
+  const pointedMs = pointer ? pointedMarker?.ms ?? pointer.ratio * durationMs : 0;
+  const pointedSpeech = pointer ? speechAt(speech, pointedMs) : null;
+  const currentSpeaker = speechAt(speech, current * 1000)?.speakerName;
   const tabIndex = open ? 0 : -1;
 
   return (
@@ -277,34 +318,41 @@ export function MeetingPlayer({
             </div>
 
             <div className="meeting-player__timeline">
-              <span className="meeting-player__eq" aria-hidden="true">
-                <i /><i /><i />
-              </span>
               <time className="meeting-player__time meeting-player__time--current">{format(current, safeDuration >= 3600)}</time>
 
               <div
                 className="meeting-player__scrubber"
-                style={{ ["--player-progress" as string]: `${(progress * 100).toFixed(3)}%` }}
-                onMouseMove={(event) => {
+                onPointerMove={(event) => {
                   const rect = event.currentTarget.getBoundingClientRect();
                   if (rect.width <= 0) return;
-                  const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-                  setHoverPreview({ ratio, seconds: ratio * safeDuration });
+                  setPointer({ ratio: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)), width: rect.width });
                 }}
-                onMouseLeave={() => setHoverPreview(null)}
+                onPointerLeave={() => setPointer(null)}
               >
-                <div className="meeting-player__track" aria-hidden="true">
-                  <div className="meeting-player__fill" />
-                  <span className="meeting-player__thumb" />
-                </div>
-                {hoverPreview && (
-                  <span
-                    className="meeting-player__tooltip"
-                    style={{ left: `${(hoverPreview.ratio * 100).toFixed(2)}%` }}
+                <SoundscapeTrack
+                  speech={speech}
+                  waveform={waveform}
+                  markers={markers}
+                  durationMs={durationMs}
+                  progress={progress}
+                  pointer={pointer?.ratio ?? null}
+                  scrubbing={scrubbing}
+                />
+                {pointer && (
+                  <div
+                    className={`meeting-player__peek ${pointedSpeech || pointedMarker ? "has-text" : ""}`}
+                    style={{ ["--peek-at" as string]: `${(pointer.ratio * 100).toFixed(2)}%` }}
                     aria-hidden="true"
                   >
-                    {format(hoverPreview.seconds, safeDuration >= 3600)}
-                  </span>
+                    <span className="meeting-player__peek-head">
+                      <time>{format(pointedMs / 1000, safeDuration >= 3600)}</time>
+                      {pointedSpeech && (
+                        <b style={{ color: `var(--speaker-${speakerColor(pointedSpeech.speakerId)})` }}>{pointedSpeech.speakerName}</b>
+                      )}
+                    </span>
+                    {pointedMarker && <strong>{pointedMarker.text}</strong>}
+                    {pointedSpeech && <p>{pointedSpeech.text}</p>}
+                  </div>
                 )}
                 <input
                   tabIndex={tabIndex}
@@ -314,12 +362,17 @@ export function MeetingPlayer({
                   max={safeDuration}
                   step="0.1"
                   value={Math.min(current, safeDuration)}
+                  aria-valuetext={[format(current, safeDuration >= 3600), currentSpeaker].filter(Boolean).join("，")}
                   onPointerDown={() => setScrubbing(true)}
                   onPointerUp={() => setScrubbing(false)}
                   onPointerCancel={() => setScrubbing(false)}
                   onBlur={() => setScrubbing(false)}
                   onChange={(event) => {
-                    const value = Number(event.target.value);
+                    const raw = Number(event.target.value);
+                    // 用指针点到结论标记附近时吸附到出处；键盘微调不吸附。
+                    // 按滑块步长向上取整，落点不会早于那一段的开头。
+                    const marker = scrubbing ? markerNear(raw * 1000) : null;
+                    const value = marker ? Math.min(safeDuration, Math.ceil(marker.ms / 100) / 10) : raw;
                     if (audioRef.current) audioRef.current.currentTime = value;
                     setCurrent(value);
                     onTimeChange(value * 1000);
