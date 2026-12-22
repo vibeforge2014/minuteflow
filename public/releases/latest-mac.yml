@@ -1,8 +1,8 @@
-version: 0.1.72
+version: 0.1.73
 files:
-  - url: https://zensoft.top/minuteflow/dl/v0.1.72/MinuteFlow-0.1.72-macOS-arm64.zip
-    sha512: FXtX/3f5WMAmSnF/QReIjlw40+yyzBqYx8RNYj2+inoarAgSODxl9v7LHTBDmOxlkmI5cgiOxkTu2jiwMeZZ5w==
-    size: 201474783
-path: https://zensoft.top/minuteflow/dl/v0.1.72/MinuteFlow-0.1.72-macOS-arm64.zip
-sha512: FXtX/3f5WMAmSnF/QReIjlw40+yyzBqYx8RNYj2+inoarAgSODxl9v7LHTBDmOxlkmI5cgiOxkTu2jiwMeZZ5w==
-releaseDate: '2026-12-21T01:18:14.986Z'
+  - url: https://zensoft.top/minuteflow/dl/v0.1.73/MinuteFlow-0.1.73-macOS-arm64.zip
+    sha512: p/2+Yh7XcjPx10sjIsyHd0o8xlAZ3Xi9PAYDNe+bUXaVljCfJb4VURJlWUGL266abAeW86GLaGlo9IoPD74tpA==
+    size: 201494806
+path: https://zensoft.top/minuteflow/dl/v0.1.73/MinuteFlow-0.1.73-macOS-arm64.zip
+sha512: p/2+Yh7XcjPx10sjIsyHd0o8xlAZ3Xi9PAYDNe+bUXaVljCfJb4VURJlWUGL266abAeW86GLaGlo9IoPD74tpA==
+releaseDate: '2026-12-22T10:26:01.128Z'
