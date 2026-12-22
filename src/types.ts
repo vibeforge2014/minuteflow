@@ -1250,13 +1250,11 @@ export interface MeetingAPI {
     getPermissions(): Promise<SystemPermissionStatus>;
     requestMicrophone(): Promise<SystemPermissionValue>;
     openSettings(kind?: "microphone" | "screen"): Promise<void>;
-    /** macOS：从引导浮层把当前 .app 作为文件拖入系统设置的权限列表。 */
-    startAppDrag(): void;
-    /** macOS：在访达中定位当前 .app，供键盘操作或“+”文件选择器作为拖拽退路。 */
+    /** macOS：在访达中定位当前 .app，供列表下方的“+”文件选择器添加。 */
     revealApplication(): Promise<void>;
     /** macOS：持久化权限引导恢复标记后安全重启应用。 */
     relaunchForPermissionSetup(): Promise<{ relaunching: true }>;
-    /** 关闭系统设置上方的权限拖拽引导浮层。 */
+    /** 关闭系统设置上方的权限引导浮层。 */
     closePermissionHelper(): void;
     onSuspend(callback: () => void): () => void;
     onResume(callback: () => void): () => void;

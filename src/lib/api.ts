@@ -1002,7 +1002,6 @@ const browserApi: MeetingAPI = {
     async getPermissions() { return { microphone: "granted", screen: "granted", systemAudioRequired: false, systemAudioPickerHint: false }; },
     async requestMicrophone() { return "granted"; },
     async openSettings() {},
-    startAppDrag() {},
     async revealApplication() {},
     async relaunchForPermissionSetup() { return { relaunching: true as const }; },
     closePermissionHelper() {},

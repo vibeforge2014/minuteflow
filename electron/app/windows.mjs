@@ -164,8 +164,8 @@ export function currentMacApplicationPath() {
 }
 
 /**
- * 在系统设置上方显示一个不抢焦点的拖拽助手。用户可把真实 .app 文件拖入
- * 「屏幕与系统音频录制」列表；这比让用户自行寻找安装目录更直接。
+ * 在系统设置上方显示一个不抢焦点的引导浮层：提示打开「录屏与系统录音」列表里的开关，
+ * 并提供重启与「在访达中显示」（配合列表下方的「+」）。
  */
 export async function showPermissionHelper() {
   if (process.platform !== "darwin") return;
@@ -199,6 +199,8 @@ export async function showPermissionHelper() {
     skipTaskbar: true,
     show: false,
     hasShadow: true,
+    // 浮层出现时焦点在系统设置：不接收首次点击的话，第一次点按钮只会激活窗口。
+    acceptFirstMouse: true,
     webPreferences: {
       preload: path.join(currentDirectory, "preload.cjs"),
       contextIsolation: true,

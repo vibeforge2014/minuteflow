@@ -11,7 +11,7 @@ import { lazy, StrictMode, Suspense, useEffect } from "react";
 import { createRoot, type Root as ReactRoot } from "react-dom/client";
 import { api, isElectronRuntime } from "./lib/api";
 import { MarketingSite } from "./MarketingSite";
-import { PermissionDragHelper } from "./components/PermissionDragHelper";
+import { PermissionHelper } from "./components/PermissionHelper";
 import "./styles/tokens.css";
 import "./styles/app.css";
 import "./styles/live-flow.css";
@@ -28,7 +28,7 @@ if (requestedSurface) document.documentElement.dataset.surface = requestedSurfac
 
 function Root() {
   if (requestedSurface === "permission-helper") {
-    return <PermissionDragHelper />;
+    return <PermissionHelper />;
   }
   // 本地浏览器开发预览桌面 UI 的开关：DEV 模式且 URL 带 ?preview=desktop 时也渲染桌面工作台。
   const isLocalDesktopPreview = import.meta.env.DEV && new URLSearchParams(window.location.search).get("preview") === "desktop";

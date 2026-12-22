@@ -5,10 +5,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowClockwise,
-  ArrowRight,
   Check,
   CheckCircle,
-  GearSix,
   Microphone,
   Monitor,
   Power,
@@ -275,7 +273,7 @@ export function SystemPermissionsDialog({
           step={2}
           icon={<Monitor size={21} />}
           title="系统音频"
-          description="macOS 把它归在“屏幕与系统音频录制”中，但 MinuteFlow 不保存屏幕画面。"
+          description="macOS 把它归在“录屏与系统录音”中，但 MinuteFlow 不保存屏幕画面。"
           value={status.systemAudioRequired ? status.screen : "granted"}
           current={phase === "screen-settings" || phase === "restart" || phase === "verify"}
           waiting={phase === "screen-settings" && screenSettingsOpened}
@@ -283,20 +281,17 @@ export function SystemPermissionsDialog({
         />
 
         {phase === "screen-settings" && (
-          <section className="permission-wall__stage permission-wall__drag-guide" aria-label="把 MinuteFlow 添加到系统设置">
-            <div className="permission-wall__drag-copy">
-              <strong>{screenSettingsOpened ? "在系统设置中完成这 3 步" : "打开设置后，按这 3 步添加"}</strong>
+          <section className="permission-wall__stage permission-wall__switch-guide" aria-label="在系统设置中允许 MinuteFlow">
+            <div className="permission-wall__switch-copy">
+              <strong>{screenSettingsOpened ? "在系统设置中完成这 2 步" : "打开设置后，完成这 2 步"}</strong>
               <ol>
-                <li>从置顶小浮层按住 MinuteFlow 图标</li>
-                <li>拖到“屏幕与系统音频录制”的应用列表</li>
-                <li>打开右侧开关；如果列表自动开启，直接进行下一步</li>
+                <li>在“录屏与系统录音”列表里找到 MinuteFlow</li>
+                <li>打开右侧开关，再回来重启</li>
               </ol>
-              <p>拖不动时，可点浮层里的“在访达中显示”，再用列表下方的“+”添加。</p>
+              <p>列表里没有时，点浮层里的“在访达中显示”，再用列表下方的“+”添加。</p>
             </div>
-            <div className="permission-wall__drag-route" aria-hidden="true">
-              <div><BrandMark size={32} /><strong>MinuteFlow</strong></div>
-              <ArrowRight size={18} weight="bold" />
-              <div><GearSix size={26} weight="duotone" /><span><strong>系统设置</strong><small>屏幕与系统音频录制</small></span></div>
+            <div className="permission-wall__switch-row" aria-hidden="true">
+              <BrandMark size={28} /><strong>MinuteFlow</strong><i />
             </div>
           </section>
         )}

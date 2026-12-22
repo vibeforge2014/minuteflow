@@ -1,9 +1,7 @@
 /** system:* IPC 通道。由 ipc/index.mjs 统一注册，全部经 trustedHandle 校验发送方。 */
-import { app, ipcMain, nativeImage, shell, systemPreferences } from "electron";
-import path from "node:path";
+import { app, desktopCapturer, ipcMain, shell, systemPreferences } from "electron";
 import { totalmem, cpus } from "node:os";
 import { execFile } from "node:child_process";
-import { currentDirectory } from "../app/paths.mjs";
 import { senderIsTrusted, trustedHandle } from "../app/guards.mjs";
 import { loadPreferences, persistPreferences } from "../app/preferences.mjs";
 import { currentMacApplicationPath, showPermissionHelper } from "../app/windows.mjs";
@@ -12,6 +10,20 @@ import { runtime } from "../app/state.mjs";
 // system:hardware — 本机芯片与内存（本地模型推荐用）：macOS 读 sysctl 的芯片名，
 // Windows/其他回退 CPU 型号字符串；进程内缓存，硬件不会在会话中变化。
 let cachedHardwareInfo = null;
+
+/**
+ * 向系统申请一次屏幕录制：macOS 会把应用登记进「录屏与系统录音」列表，用户只需打开开关。
+ * 只在用户点「打开系统设置」时调用；未授权时申请本来就会失败，等待有上限。
+ */
+async function registerForScreenCapture() {
+  if (systemPreferences.getMediaAccessStatus("screen") === "granted") return;
+  let timer;
+  await Promise.race([
+    desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 0, height: 0 } }).catch(() => []),
+    new Promise((resolve) => { timer = setTimeout(resolve, 1500); })
+  ]);
+  clearTimeout(timer);
+}
 
 export function registerSystemIpc() {
   // system:get-permissions — 查询系统麦克风/屏幕权限状态（按平台返回差异字段），
@@ -70,6 +82,7 @@ export function registerSystemIpc() {
   trustedHandle("system:open-settings", async (_event, kind = "microphone") => {
     if (process.platform === "darwin") {
       const pane = kind === "screen" ? "Privacy_ScreenCapture" : "Privacy_Microphone";
+      if (kind === "screen") await registerForScreenCapture();
       await shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${pane}`);
       if (kind === "screen") await showPermissionHelper();
       return;
@@ -80,16 +93,7 @@ export function registerSystemIpc() {
     return shell.openExternal("ms-settings:privacy-microphone");
   });
 
-  ipcMain.on("system:start-app-drag", (event) => {
-    if (!senderIsTrusted(event) || process.platform !== "darwin") return;
-    const iconPath = path.join(currentDirectory, "..", "assets", "app-icon.png");
-    event.sender.startDrag({
-      file: currentMacApplicationPath(),
-      icon: nativeImage.createFromPath(iconPath).resize({ width: 64, height: 64 })
-    });
-  });
-
-  // system:reveal-application — 拖拽不可用或仅用键盘时，在访达中定位真实 .app；
+  // system:reveal-application — 列表里没有应用时，在访达中定位真实 .app；
   // 用户随后可通过系统设置列表下方的“+”完成添加，不要求辅助功能权限。
   trustedHandle("system:reveal-application", async () => {
     if (process.platform !== "darwin") return;

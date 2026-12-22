@@ -6,7 +6,7 @@
  * the two paths separate lets React preserve state during UI edits and ensures
  * privileged code is always reloaded from a fresh Electron process.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { watch } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -166,6 +166,11 @@ async function main() {
     }
   });
 
+  // 上面的 require("electron") 可能刚下载好二进制：启动前补齐权限声明与签名，否则系统权限授不进去。
+  spawnSync(process.execPath, [path.join(projectDirectory, "scripts", "patch-dev-electron-plist.mjs")], {
+    cwd: projectDirectory,
+    stdio: "inherit"
+  });
   await waitForDevelopmentServer();
   startElectron();
   fileWatcher = watch(electronDirectory, { recursive: true }, (_eventType, fileName) => {

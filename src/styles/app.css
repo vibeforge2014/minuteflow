@@ -3074,7 +3074,7 @@ button.transcription-status.is-error { color: var(--accent-text); background: va
   animation: permission-stage-enter 220ms cubic-bezier(.2, .8, .2, 1) both;
 }
 
-.permission-wall__drag-guide {
+.permission-wall__switch-guide {
   display: grid;
   grid-template-columns: minmax(220px, 1fr) auto;
   align-items: center;
@@ -3108,7 +3108,7 @@ button.transcription-status.is-error { color: var(--accent-text); background: va
 .permission-wall__verify p,
 .permission-wall__success p { margin: 5px 0 0; color: var(--ink-soft); font-size: var(--text-data); line-height: 1.55; }
 
-.permission-wall__drag-copy > span {
+.permission-wall__switch-copy > span {
   display: block;
   margin-bottom: 4px;
   color: var(--accent-text);
@@ -3117,32 +3117,24 @@ button.transcription-status.is-error { color: var(--accent-text); background: va
   letter-spacing: .06em;
 }
 
-.permission-wall__drag-copy > strong { color: var(--ink-soft); font-size: 14px; }
-.permission-wall__drag-copy > ol { display: grid; gap: 4px; margin: 8px 0 0; padding-left: 18px; color: var(--ink-soft); font-size: var(--text-data); line-height: 1.45; }
-.permission-wall__drag-copy > p { display: flex; align-items: flex-start; gap: 5px; margin: 8px 0 0; color: var(--red); font-size: var(--text-state); line-height: 1.45; }
-.permission-wall__drag-copy > p svg { flex: 0 0 auto; margin-top: 1px; }
+.permission-wall__switch-copy > strong { color: var(--ink-soft); font-size: 14px; }
+.permission-wall__switch-copy > ol { display: grid; gap: 4px; margin: 8px 0 0; padding-left: 18px; color: var(--ink-soft); font-size: var(--text-data); line-height: 1.45; }
+.permission-wall__switch-copy > p { display: flex; align-items: flex-start; gap: 5px; margin: 8px 0 0; color: var(--red); font-size: var(--text-state); line-height: 1.45; }
+.permission-wall__switch-copy > p svg { flex: 0 0 auto; margin-top: 1px; }
 
-.permission-wall__drag-route {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.permission-wall__drag-route > div {
-  min-height: 54px;
+.permission-wall__switch-row {
+  min-width: 210px;
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 9px 11px;
-  color: var(--ink-soft);
-  background: var(--surface-raised);
+  padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 11px;
 }
 
-.permission-wall__drag-route > svg { color: light-dark(#d4775f, rgb(238 151 129)); }
-.permission-wall__drag-route strong { display: block; color: var(--ink-soft); font-size: var(--text-data); }
-.permission-wall__drag-route small { display: block; margin-top: 3px; color: var(--ink-muted); font-size: var(--text-state); white-space: nowrap; }
+.permission-wall__switch-row strong { flex: 1; color: var(--ink-soft); font-size: var(--text-data); }
+.permission-wall__switch-row i { position: relative; width: 30px; height: 18px; background: var(--green); border-radius: 999px; }
+.permission-wall__switch-row i::after { content: ""; position: absolute; top: 2px; right: 2px; width: 14px; height: 14px; background: white; border-radius: 50%; }
 
 .permission-wall__error {
   display: flex;
@@ -3190,7 +3182,7 @@ button.transcription-status.is-error { color: var(--accent-text); background: va
   to { opacity: 1; transform: translateY(0); }
 }
 
-/* macOS 系统设置上方的小型拖拽助手窗口。 */
+/* macOS 系统设置上方的权限引导浮层。 */
 html[data-surface="permission-helper"],
 html[data-surface="permission-helper"] body,
 html[data-surface="permission-helper"] #root {
@@ -3200,6 +3192,9 @@ html[data-surface="permission-helper"] #root {
 }
 
 .permission-helper {
+  /* 浮层在两种外观下都是深底：固定取为深底写的那组颜色，次要文字单独提亮。 */
+  color-scheme: light;
+  --ink-muted: #b9b2ab;
   position: relative;
   width: min(calc(100% - 12px), 768px);
   height: min(calc(100% - 12px), 164px);
@@ -3225,20 +3220,13 @@ html[data-surface="permission-helper"] #root {
   display: flex;
   align-items: center;
   gap: 11px;
-  padding: 11px 14px 11px 8px;
+  padding: 11px 14px;
   color: light-dark(#f7f7f8, rgb(114 113 113));
   background: rgba(255, 255, 255, .1);
   border: 1px solid rgba(255, 255, 255, .18);
   border-radius: 14px;
-  cursor: grab;
-  transition: transform 150ms ease, background 150ms ease, border-color 150ms ease;
 }
 
-.permission-helper__app:hover { background: rgba(255, 255, 255, .14); border-color: rgba(255, 255, 255, .3); transform: translateY(-1px); }
-.permission-helper__app:active,
-.permission-helper__app.is-dragging { cursor: grabbing; transform: scale(.98); }
-.permission-helper__app:disabled { cursor: default; opacity: .78; }
-.permission-helper__app > svg { flex: 0 0 auto; color: var(--ink-muted); }
 .permission-helper__app img { flex: 0 0 auto; border-radius: 10px; box-shadow: 0 6px 16px light-dark(rgba(0, 0, 0, .26), rgb(0 0 0 / 0.704)); }
 .permission-helper__app span { min-width: 0; text-align: left; }
 .permission-helper__app strong { display: block; overflow: hidden; font-size: 15px; text-overflow: ellipsis; white-space: nowrap; }
@@ -3263,7 +3251,7 @@ html[data-surface="permission-helper"] #root {
     padding: 12px 38px 12px 12px;
   }
 
-  .permission-helper__app { min-height: 68px; padding: 8px 10px 8px 6px; }
+  .permission-helper__app { min-height: 68px; padding: 8px 10px; }
   .permission-helper__arrow { width: 26px; }
   .permission-helper__copy > strong { font-size: 12px; }
   .permission-helper__copy > span { margin-top: 4px; font-size: var(--text-state); line-height: 1.35; }
@@ -3278,8 +3266,7 @@ html[data-surface="permission-helper"] #root {
   gap: 6px;
   padding: 10px 34px 10px 10px;
 }
-.permission-helper--compact .permission-helper__app { min-height: 60px; gap: 7px; padding: 6px 7px 6px 4px; }
-.permission-helper--compact .permission-helper__app > svg { width: 14px; }
+.permission-helper--compact .permission-helper__app { min-height: 60px; gap: 7px; padding: 6px 7px; }
 .permission-helper--compact .permission-helper__app img { width: 38px; height: 38px; }
 .permission-helper--compact .permission-helper__app strong { font-size: 12px; }
 .permission-helper--compact .permission-helper__app small { margin-top: 3px; font-size: var(--text-state); }
@@ -3297,8 +3284,7 @@ html[data-surface="permission-helper"] #root {
     padding: 10px 34px 10px 10px;
   }
 
-  .permission-helper__app { min-height: 60px; gap: 7px; padding: 6px 7px 6px 4px; }
-  .permission-helper__app > svg { width: 14px; }
+  .permission-helper__app { min-height: 60px; gap: 7px; padding: 6px 7px; }
   .permission-helper__app img { width: 38px; height: 38px; }
   .permission-helper__app strong { font-size: 12px; }
   .permission-helper__app small { margin-top: 3px; font-size: var(--text-state); }

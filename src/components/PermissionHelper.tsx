@@ -1,12 +1,15 @@
-import { useEffect, useState, type DragEvent } from "react";
-import { ArrowUp, CheckCircle, DotsSixVertical, FolderOpen, Power, WarningCircle, X } from "@phosphor-icons/react";
+import { useEffect, useState } from "react";
+import { ArrowUp, CheckCircle, FolderOpen, Power, WarningCircle, X } from "@phosphor-icons/react";
 import { api } from "../lib/api";
 import { BrandMark } from "./BrandMark";
 
-type HelperState = "idle" | "dragging" | "dropped" | "restarting" | "success";
+type HelperState = "idle" | "restarting" | "success";
 
-/** macOS 系统设置上方的置顶浮层：把当前 .app 真实拖入权限列表。 */
-export function PermissionDragHelper() {
+/**
+ * macOS 系统设置上方的置顶浮层。打开设置时主进程已把应用登记进列表，用户只需打开开关再重启；
+ * 列表里没有时用「+」添加。系统列表不接收拖入的应用，这里不提供拖拽。
+ */
+export function PermissionHelper() {
   const previewParameters = import.meta.env.DEV ? new URLSearchParams(window.location.search) : null;
   const previewState = parseHelperPreviewState(previewParameters?.get("helperState") ?? null);
   const previewWidth = previewParameters?.get("helperWidth") === "560" ? 560 : undefined;
@@ -30,13 +33,6 @@ export function PermissionDragHelper() {
     return () => window.clearTimeout(timer);
   }, [previewState, state]);
 
-  const startDrag = (event: DragEvent<HTMLButtonElement>) => {
-    event.preventDefault();
-    setError(null);
-    setState("dragging");
-    api.system.startAppDrag();
-  };
-
   const revealApplication = async () => {
     setError(null);
     try {
@@ -53,7 +49,7 @@ export function PermissionDragHelper() {
       await api.system.relaunchForPermissionSetup();
       if (api.system.platform === "web") setState("success");
     } catch (relaunchError) {
-      setState("dropped");
+      setState("idle");
       setError(relaunchError instanceof Error ? relaunchError.message : "无法重新启动，请手动退出后再打开 MinuteFlow。");
     }
   };
@@ -62,26 +58,17 @@ export function PermissionDragHelper() {
   const copy = helperCopy(state, applicationName);
 
   return (
-    <main className={`permission-helper permission-helper--${state}${previewWidth ? " permission-helper--compact" : ""}`} style={previewWidth ? { width: previewWidth } : undefined} aria-label="MinuteFlow 权限拖拽助手">
-      <button
-        className={`permission-helper__app ${state === "dragging" ? "is-dragging" : ""}`}
-        draggable={state !== "restarting" && state !== "success"}
-        onDragStart={startDrag}
-        onDragEnd={() => setState("dropped")}
-        aria-label={`拖动 ${applicationName} 到系统设置应用列表`}
-        aria-describedby="permission-helper-instruction"
-        disabled={state === "restarting" || state === "success"}
-      >
-        <DotsSixVertical size={18} weight="bold" />
+    <main className={`permission-helper permission-helper--${state}${previewWidth ? " permission-helper--compact" : ""}`} style={previewWidth ? { width: previewWidth } : undefined} aria-label="MinuteFlow 权限引导">
+      <div className="permission-helper__app">
         <BrandMark size={42} />
         <span><strong>{applicationName}</strong><small>{copy.tile}</small></span>
-      </button>
+      </div>
       {state === "success" ? <CheckCircle className="permission-helper__arrow" size={32} weight="fill" /> : <ArrowUp className="permission-helper__arrow" size={32} weight="bold" />}
       <div className="permission-helper__copy">
-        <strong id="permission-helper-instruction" role="status" aria-live="polite">{copy.title}</strong>
+        <strong role="status" aria-live="polite">{copy.title}</strong>
         <span>{copy.description}</span>
         <div className="permission-helper__fallback">
-          {state === "dropped" && <button className="is-primary" type="button" onClick={relaunch}><Power size={14} />开关已打开，重启</button>}
+          {state === "idle" && <button className="is-primary" type="button" onClick={relaunch}><Power size={14} />开关已打开，重启</button>}
           {state !== "success" && <button type="button" onClick={revealApplication} disabled={state === "restarting"}><FolderOpen size={14} />在访达中显示</button>}
           <small><CheckCircle size={14} weight="fill" />不需要辅助功能权限</small>
         </div>
@@ -95,22 +82,12 @@ export function PermissionDragHelper() {
 }
 
 function parseHelperPreviewState(value: string | null): HelperState | null {
-  return value && ["idle", "dragging", "dropped", "restarting", "success"].includes(value)
+  return value && ["idle", "restarting", "success"].includes(value)
     ? value as HelperState
     : null;
 }
 
 function helperCopy(state: HelperState, applicationName: string) {
-  if (state === "dragging") return {
-    tile: "继续向上拖动",
-    title: "移到应用列表后松手",
-    description: "放入列表后打开右侧开关。"
-  };
-  if (state === "dropped") return {
-    tile: "已完成拖动",
-    title: `现在打开 ${applicationName} 右侧开关`,
-    description: "打开开关后再重启。"
-  };
   if (state === "restarting") return {
     tile: "正在保存进度",
     title: "正在重新启动 MinuteFlow…",
@@ -122,8 +99,8 @@ function helperCopy(state: HelperState, applicationName: string) {
     description: "引导即将自动关闭。"
   };
   return {
-    tile: "按住并向上拖动",
-    title: "拖到“屏幕与系统音频录制”的应用列表",
-    description: "出现后打开右侧开关；拖不动时用列表下方的“+”添加。"
+    tile: "在列表中找到它",
+    title: `打开 ${applicationName} 右侧的开关`,
+    description: "列表里没有时，用下方的“+”添加。"
   };
 }

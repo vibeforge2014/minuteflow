@@ -12,7 +12,7 @@ import { lazy, StrictMode, Suspense } from "react";
 import { createRoot, type Root as ReactRoot } from "react-dom/client";
 import { api, isElectronRuntime } from "./lib/api";
 import { App } from "./App";
-import { PermissionDragHelper } from "./components/PermissionDragHelper";
+import { PermissionHelper } from "./components/PermissionHelper";
 import "./styles/tokens.css";
 import "./styles/app.css";
 import "./styles/live-flow.css";
@@ -33,7 +33,7 @@ const requestedSurface = params.get("surface");
 if (requestedSurface) document.documentElement.dataset.surface = requestedSurface;
 
 function Root() {
-  if (requestedSurface === "permission-helper") return <PermissionDragHelper />;
+  if (requestedSurface === "permission-helper") return <PermissionHelper />;
   if (ConceptGallery && !isElectronRuntime && params.get("library") === "compare") {
     return <Suspense fallback={null}><ConceptGallery /></Suspense>;
   }
