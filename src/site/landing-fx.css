@@ -39,6 +39,11 @@
   50%, 100% { opacity: 0; }
 }
 
+/* 标题是首屏第一个元素，上方留白由容器决定。 */
+.hero .fx-headline {
+  margin-top: 0;
+}
+
 .fx-headline__line {
   display: block;
 }

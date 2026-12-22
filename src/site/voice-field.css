@@ -45,7 +45,7 @@
   position: absolute;
   left: 0;
   right: 0;
-  top: clamp(92px, 13.5vh, 150px);
+  top: clamp(116px, 17.5vh, 200px);
   padding-inline: 18px;
   opacity: calc(1 - var(--leave));
   transform: translateY(calc(var(--leave) * -70px)) scale(calc(1 - var(--leave) * 0.05));
@@ -189,8 +189,8 @@
 .is-field.is-departed .fx-voicebar { visibility: hidden; }
 
 @media (max-height: 760px) and (min-width: 721px) {
-  .is-field .hero__content { top: 84px; }
-  .is-field .hero__content h1 { margin: 16px 0 12px; font-size: clamp(2.8rem, 8.6vh, 4.2rem); }
+  .is-field .hero__content { top: 100px; }
+  .is-field .hero__content h1 { margin: 0 0 12px; font-size: clamp(2.8rem, 8.6vh, 4.2rem); }
   .is-field .hero__actions { margin-top: 18px; }
   .is-field .hero__meta { margin-top: 14px; }
 }
@@ -198,8 +198,8 @@
 @media (max-width: 720px) {
   .fx-hero.is-field { height: 280vh; }
   .is-field .product-stage { width: calc(100vw - 28px); }
-  .is-field .hero__content { top: 88px; }
-  .is-field .hero__content h1 { margin: 16px 0 12px; }
+  .is-field .hero__content { top: 116px; }
+  .is-field .hero__content h1 { margin: 0 0 12px; }
   .is-field .hero__actions { margin-top: 20px; gap: 8px; }
   .is-field .hero__meta { display: none; }
   .is-field .fx-float--caption { bottom: -150px; }

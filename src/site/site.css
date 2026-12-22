@@ -387,14 +387,6 @@ html.marketing-mode body.site-menu-open {
   backdrop-filter: blur(16px);
 }
 
-.status-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: light-dark(#37a85d, rgb(86 182 114));
-  box-shadow: 0 0 0 4px light-dark(rgba(55, 168, 93, 0.12), rgb(90 185 117 / 0.192));
-}
-
 .hero h1 {
   margin: 26px 0 22px;
   color: light-dark(#161311, rgb(233 228 225));

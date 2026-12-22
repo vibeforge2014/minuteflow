@@ -90,10 +90,6 @@ function HeroScene({ field, onLost }: { field: boolean; onLost: () => void }) {
         {field && <SoundField progress={progress} stageRef={stageRef} onLost={onLost} />}
 
         <div className="hero__content">
-          <div className="eyebrow-chip fx-rise" style={rise(0)}>
-            <span className="status-dot" />
-            本地优先 · 为中文会议而生
-          </div>
           <h1 className="fx-headline" aria-label={headline.join("")}>
             {headline.map((line, lineIndex) => (
               <span className="fx-headline__line" key={line} aria-hidden="true">
