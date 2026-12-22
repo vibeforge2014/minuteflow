@@ -61,6 +61,8 @@ Build app UI in `src/`. Keep `.openai/hosting.json`, `worker/index.js`, `scripts
 - The public product site uses an Apple-inspired, restrained visual language: system typography, lightweight document surfaces, translucent floating navigation, immediate press feedback, critically damped-feeling transitions, and full reduced-motion/transparency support.
 - 官网首页采用滚动驱动的产品叙事：Hero 粒子声场（见下条）、置顶滚动演示「逐句转写 → 声纹与校对 → 核验纪要」（原话连线到纪要条目）、每格带可运行小演示的能力 Bento、可亲手拨动的隐私数据流开关。动效只表达来处、因果与层级，滚动绑定零缓动，指针交互走弹簧，减弱动态效果时全部停在可读终态。
 - 用户反馈（2026-12-22）：官网要敢于炫技。首页主角是零依赖的 WebGL2 粒子声场（`src/site/gl/`）：首屏是三位发言人各有颜色的 3D 声谱地形，滚动时粒子起飞并逐像素拼成真实产品截图，再交接给 DOM 里的 `<img>`；结尾同一片粒子凝成品牌标志。炫技集中在这一条「声音 → 文档」的线索上，其他区块保持克制，截图切换用一道扫光显影。粒子位置只由滚动进度和粒子编号推导，不保存逐粒子状态，因此可任意倒放。「对它说句话」只在点击后打开麦克风，仅做频谱分析，不录制、不上传；滚走、切后台或停止时立即释放。WebGL2 不可用、上下文丢失、视口过矮或减弱动态效果时，回退到声波带与放平窗口的静态版，内容一致。
+- 官网宣传片「声音成文」（`promo/voice/`）与首页共用同一条线索和同一份合成声谱：开场是米白纸面上的「新建会议」按钮，按下后声音涌出，此后一批粒子贯穿全片：声谱地形 → 产品窗口 → 声纹环 → 结论连回原话 → 本机球壳 → 图标。画面由 `seek(t)` 确定性推导，时刻只在 `timeline.mjs` 里改，配乐随之对齐；界面一律用 `src/assets` 的真实截图，配乐纯程序合成。换片后重新压制 `src/assets/film/` 的网页版，封面取第一帧。用户否决过以一条声线缓慢抖动开场的版本，从六个小样里选了按钮开场。
+- 用户反馈（2026-12-22）：官网首屏标题上方不放标语标签，标题不带光标竖条；页脚不写公司名，收款主体只在定价、条款与购买页说明。宣传片同样遵守。
 - 官网使用「桌面版个人授权」描述价格与购买权益，首页用「查看定价」引导。官网顶部和页脚导航不展示 GitHub。平台卡片采用当前 Electron、SwiftUI 应用的真实界面截图，可使用示例会议数据，不能用 CSS 占位图代替。
 - On macOS, the Electron title bar must reserve clear space for the native close/minimize/zoom controls; product branding and interactive elements must never overlap the traffic lights.
 - Desktop transcription setup should prioritize guided presets: discover local Whisper models, support GGML/GGUF through whisper.cpp and OpenAI Whisper `.pt` checkpoints through the Python runtime, offer verified in-app model downloads, and retain an advanced manual-path fallback.

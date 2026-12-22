@@ -1,8 +1,9 @@
 /**
  * 宣传片：Hero 里的「观看宣传片」按钮，点开后播放器从按钮的位置展开到屏幕中央，关闭时缩回按钮。
  *
- * 视频只在打开时才加载（约 7 MB）。展开与收回用同一组弹簧曲线，减弱动态效果时只做淡入淡出。
- * 源片与导出脚本在 promo/（node promo/render.mjs），这里放的是压到网页用的版本。
+ * 视频只在打开时才加载（约 17 MB）。展开与收回用同一组弹簧曲线，减弱动态效果时只做淡入淡出。
+ * 现用影片「声音成文」的源码在 promo/voice/（node promo/voice/render.mjs 导出），这里放的是压到网页用的版本；封面取影片第一帧，开播时无缝接上。
+ * promo/index.html 是上一版影片，留作参考。
  */
 import { useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
