@@ -3,7 +3,7 @@
  * 路由：#hash + pathname 混合——首页（#/)、规格页（#/specs/<section>）、
  * 定价/条款/隐私/退款为独立路径页（/pricing/ 等，由托管层直接服务 HTML）。
  * 使用原生文档滚动（与 Electron 固定视口工作台隔离），不提供浏览器版会议演示。
- * 首页区块：Hero（声波带 + 随滚动放平的产品窗）、置顶滚动叙事、四视图实机截图、
+ * 首页区块：Hero（粒子声场拼成产品窗）、置顶滚动叙事、四视图实机截图、
  * 能力 Bento、可拨动的隐私数据流、平台对比、结尾 CTA；另有规格页、政策页四件套与页脚。
  */
 import { useEffect, useLayoutEffect, useState } from "react";

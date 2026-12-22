@@ -1,0 +1,309 @@
+/**
+ * 粒子声场：Hero 置顶场景、「对它说句话」、截图切换的扫描转场与结尾标志。
+ * 只在 WebGL2 可用且未减弱动态效果时启用（.is-field），否则沿用 landing-fx.css 的静态版。
+ */
+
+.fx-field {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
+/* ———————————————— Hero 置顶场景 ———————————————— */
+
+.fx-hero.is-field {
+  --p: 0;
+  height: 330vh;
+  min-height: 0;
+  padding: 0;
+  overflow: visible;
+}
+
+/* 网格底纹只铺首屏高度，不被整段滚动拉长。 */
+.fx-hero.is-field::before {
+  bottom: auto;
+  height: 100vh;
+}
+
+.is-field .fx-hero__pin {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  height: 100svh;
+  overflow: hidden;
+}
+
+.is-field .fx-field {
+  z-index: 1;
+}
+
+.is-field .hero__content {
+  --leave: clamp(0, calc((var(--p) - 0.04) / 0.2), 1);
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: clamp(92px, 13.5vh, 150px);
+  padding-inline: 18px;
+  opacity: calc(1 - var(--leave));
+  transform: translateY(calc(var(--leave) * -70px)) scale(calc(1 - var(--leave) * 0.05));
+}
+
+.is-field .hero__content,
+.is-field .fx-voicebar {
+  pointer-events: none;
+}
+
+.is-field .hero__content :is(a, button) {
+  pointer-events: auto;
+}
+
+.is-field .product-stage {
+  position: absolute;
+  z-index: 2;
+  /* 用自动边距居中：粒子按布局位置拼图，不能依赖 transform / translate。 */
+  inset: 64px 0 0;
+  height: fit-content;
+  /* 截图 16:10，窗口整体（含标题栏）始终完整落在页头下方。 */
+  width: min(1160px, calc(100vw - 48px), calc((100svh - 190px) * 1.6));
+  margin: auto;
+}
+
+.is-field .fx-stage__tilt {
+  transform-origin: 50% 50%;
+  transform:
+    rotateX(calc(var(--ry) * var(--p) * 1deg))
+    rotateY(calc(var(--rx) * var(--p) * 1deg));
+}
+
+/* —— 交接：粒子拼好的画面淡出，同一位置的真实截图淡入 —— */
+.is-field .product-stage,
+.is-field .fx-window {
+  pointer-events: none;
+}
+
+.is-field .fx-window,
+.is-field .product-stage__glow {
+  /* 保留肉眼不可见的底值：浏览器提前绘制好窗口，交接那一帧不会卡顿。 */
+  opacity: max(0.002, var(--handoff, 0));
+  will-change: opacity;
+}
+
+.is-field .fx-float {
+  opacity: max(0.002, var(--p));
+  will-change: opacity, transform;
+}
+
+/* ———————————————— 对它说句话 ———————————————— */
+
+.fx-voicebar {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  bottom: max(26px, env(safe-area-inset-bottom));
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  padding: 5px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-inline: auto;
+  color: var(--site-ink);
+  background: light-dark(rgba(255, 253, 251, 0.88), rgb(32 29 27 / 0.86));
+  border: 1px solid var(--site-line);
+  border-radius: 999px;
+  box-shadow: 0 14px 38px light-dark(rgba(42, 28, 18, 0.14), rgb(0 0 0 / 0.42));
+  font-size: 13px;
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+}
+
+.fx-voicebar__who {
+  padding-left: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.fx-voicebar__who i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--tone-a);
+  transition: background 260ms ease;
+}
+
+.fx-voicebar__who[data-tone="b"] i { background: var(--tone-b); }
+.fx-voicebar__who[data-tone="c"] i { background: var(--tone-c); }
+
+.fx-voicebar button {
+  flex: none;
+  min-height: 38px;
+  padding: 0 17px 0 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--site-ink);
+  background: light-dark(#ffffff, rgb(56 50 45));
+  border: 1px solid var(--site-line);
+  border-radius: 999px;
+  font: inherit;
+  font-weight: 640;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: transform var(--spring-snappy-duration, 300ms) var(--spring-snappy, ease-out), background 160ms ease;
+}
+
+.fx-voicebar button svg { color: var(--site-accent-strong); }
+.fx-voicebar button:hover { background: light-dark(#fdf0e8, rgb(68 60 54)); }
+.fx-voicebar button:active { transform: scale(0.96); }
+.fx-voicebar button:disabled { cursor: progress; }
+
+.fx-voicebar button:focus-visible {
+  outline: 2px solid var(--site-accent-strong);
+  outline-offset: 2px;
+}
+
+.fx-voicebar button[aria-pressed="true"],
+.fx-voicebar button[aria-pressed="true"]:hover {
+  color: white;
+  background: light-dark(#c65138, #c9583c);
+  border-color: transparent;
+}
+
+.fx-voicebar button[aria-pressed="true"] svg { color: white; }
+
+.fx-voicebar__note { padding-right: 14px; line-height: 1.45; }
+.fx-voicebar__note:empty { display: none; }
+
+/* 随首屏文案一起离场。用 visibility 收尾，离场后按钮不再可点、可聚焦。 */
+.is-field .fx-voicebar {
+  translate: -50% calc(clamp(0, var(--p) / 0.1, 1) * 24px);
+  filter: opacity(calc(1 - clamp(0, var(--p) / 0.1, 1)));
+}
+
+.is-field.is-departed .fx-voicebar { visibility: hidden; }
+
+@media (max-height: 760px) and (min-width: 721px) {
+  .is-field .hero__content { top: 84px; }
+  .is-field .hero__content h1 { margin: 16px 0 12px; font-size: clamp(2.8rem, 8.6vh, 4.2rem); }
+  .is-field .hero__actions { margin-top: 18px; }
+  .is-field .hero__meta { margin-top: 14px; }
+}
+
+@media (max-width: 720px) {
+  .fx-hero.is-field { height: 280vh; }
+  .is-field .product-stage { width: calc(100vw - 28px); }
+  .is-field .hero__content { top: 88px; }
+  .is-field .hero__content h1 { margin: 16px 0 12px; }
+  .is-field .hero__actions { margin-top: 20px; gap: 8px; }
+  .is-field .hero__meta { display: none; }
+  .is-field .fx-float--caption { bottom: -150px; }
+}
+
+/* ———————————————— 纪要连线上的流光 ———————————————— */
+
+.fx-links .fx-links__spark {
+  stroke: light-dark(#ffffff, #fff1ea);
+  stroke-width: 2.6;
+  stroke-dasharray: 0.09px 0.91px;
+  stroke-dashoffset: 0.09px;
+  opacity: var(--t);
+  filter: drop-shadow(0 0 5px var(--site-accent));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .fx-story[data-step="2"] .fx-links__spark {
+    animation: fx-spark 1.9s cubic-bezier(0.5, 0, 0.4, 1) infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fx-links .fx-links__spark { display: none; }
+}
+
+@keyframes fx-spark {
+  to { stroke-dashoffset: -0.91px; }
+}
+
+/* ———————————————— 截图切换：一道光扫过，新界面随之显影 ———————————————— */
+
+@property --sweep {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+
+html.fx-sweeping::view-transition-old(root),
+html.fx-sweeping::view-transition-new(root) {
+  animation: none;
+}
+
+html.fx-sweeping .site-header { view-transition-name: site-header; }
+html.fx-sweeping .showcase-panels > :not([hidden]) .showcase-frame { view-transition-name: showcase-frame; }
+
+html.fx-sweeping::view-transition-group(showcase-frame) { animation-duration: 1ms; }
+html.fx-sweeping::view-transition-image-pair(showcase-frame) { isolation: auto; }
+
+html.fx-sweeping::view-transition-old(showcase-frame) {
+  animation: fx-sweep-under 720ms linear both;
+  mix-blend-mode: normal;
+}
+
+html.fx-sweeping::view-transition-new(showcase-frame) {
+  --angle: 100deg;
+  animation: fx-sweep 720ms cubic-bezier(0.45, 0.05, 0.2, 1) both;
+  mix-blend-mode: normal;
+  mask-image: linear-gradient(var(--angle), #000 calc(var(--sweep) - 16%), transparent var(--sweep));
+  -webkit-mask-image: linear-gradient(var(--angle), #000 calc(var(--sweep) - 16%), transparent var(--sweep));
+}
+
+/* 往左切换时光也从右往左走，方向与标签滑块一致。 */
+html.fx-sweeping[data-sweep="back"]::view-transition-new(showcase-frame) { --angle: -100deg; }
+
+@keyframes fx-sweep {
+  from { --sweep: 0%; filter: brightness(1.5) saturate(1.3); }
+  to { --sweep: 116%; filter: none; }
+}
+
+@keyframes fx-sweep-under {
+  to { filter: brightness(0.7) saturate(0.6); }
+}
+
+/* ———————————————— 结尾标志 ———————————————— */
+
+.closing-cta.fx-cta {
+  min-height: 780px;
+  padding-top: 172px;
+  padding-bottom: 150px;
+}
+
+/* 入口先加载本文件、后加载 site.css，覆盖基础布局时选择器要多写一级。 */
+.closing-cta.fx-cta > .fx-field--closing {
+  position: absolute;
+  z-index: 0;
+}
+
+.closing-cta.fx-cta > :not(.closing-cta__orb, .fx-field) { z-index: 1; }
+
+.fx-closing-mark {
+  width: 140px;
+  height: 140px;
+  margin-bottom: 24px;
+  display: grid;
+  place-items: center;
+}
+
+@media (max-width: 720px) {
+  .closing-cta.fx-cta {
+    min-height: 720px;
+    padding-top: 90px;
+    padding-bottom: 150px;
+  }
+
+  .fx-closing-mark { width: 120px; height: 120px; }
+}

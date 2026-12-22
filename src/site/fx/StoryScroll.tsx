@@ -11,7 +11,7 @@
  */
 import { useCallback, useEffect, useRef } from "react";
 import type { CSSProperties } from "react";
-import { pinnedRange, useScrollProgress } from "../fx";
+import { layoutBox, pinnedRange, useScrollProgress } from "../fx";
 
 type Part = string | { mark: string; id: string; s: number } | { fix: [string, string]; s: number };
 
@@ -52,19 +52,6 @@ const steps = ["逐句转写", "声纹与校对", "核验纪要"];
 
 /** 局部进度窗口：--s 起点、--l 时长（以整段滚动进度计）。 */
 const at = (s: number, l = 0.05) => ({ "--s": s, "--l": l }) as CSSProperties;
-
-/** 元素在 ancestor 内的布局位置（offset 链累加，忽略 transform）。 */
-function layoutBox(element: HTMLElement, ancestor: HTMLElement) {
-  let x = 0;
-  let y = 0;
-  let node: HTMLElement | null = element;
-  while (node && node !== ancestor) {
-    x += node.offsetLeft;
-    y += node.offsetTop;
-    node = node.offsetParent as HTMLElement | null;
-  }
-  return { x, y, width: element.offsetWidth, height: element.offsetHeight };
-}
 
 export function StoryScroll() {
   const sectionRef = useRef<HTMLElement>(null);
@@ -181,6 +168,7 @@ export function StoryScroll() {
               <g key={item.from}>
                 <circle className="fx-k fx-links__start" style={at(item.s - 0.015, 0.01)} data-start={item.from} r={3} />
                 <path className="fx-k" style={at(item.s - 0.015, 0.045)} data-from={item.from} pathLength={1} />
+                <path className="fx-k fx-links__spark" style={at(item.s + 0.03, 0.02)} data-from={item.from} pathLength={1} />
                 <circle className="fx-k" style={at(item.s + 0.025, 0.02)} data-from={item.from} r={3.5} />
               </g>
             ))}

@@ -12,6 +12,9 @@ import type { RefObject } from "react";
 
 export const clamp = (value: number, min = 0, max = 1) => Math.min(max, Math.max(min, value));
 
+/** 进度 value 在 [from, to] 区间内的局部进度（0–1）。 */
+export const ramp = (value: number, from: number, to: number) => clamp((value - from) / (to - from));
+
 export function prefersReducedMotion() {
   return typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 }
@@ -161,7 +164,7 @@ export function useInView<T extends Element>(ref: RefObject<T | null>, rootMargi
   return inView;
 }
 
-const finePointer = () => window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+export const finePointer = () => window.matchMedia("(hover: hover) and (pointer: fine)").matches;
 
 /**
  * 指针倾斜：指针在元素上的位置映射为 --rx / --ry（度），离开后弹簧回正。
@@ -311,6 +314,21 @@ export function resolveColor(element: Element, cssValue: string) {
   const color = getComputedStyle(probe).color;
   probe.remove();
   return color;
+}
+
+export const prefersDark = () => window.matchMedia("(prefers-color-scheme: dark)").matches;
+
+/** 元素在 ancestor 内的布局位置（offset 链累加，忽略 transform）。 */
+export function layoutBox(element: HTMLElement, ancestor: HTMLElement) {
+  let x = 0;
+  let y = 0;
+  let node: HTMLElement | null = element;
+  while (node && node !== ancestor) {
+    x += node.offsetLeft;
+    y += node.offsetTop;
+    node = node.offsetParent as HTMLElement | null;
+  }
+  return { x, y, width: element.offsetWidth, height: element.offsetHeight };
 }
 
 /** 系统浅/深色切换时回调（画布需要重新取色）。 */
