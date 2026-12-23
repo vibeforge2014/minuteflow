@@ -404,6 +404,7 @@ export async function correctTranscriptWithLLM(profile, apiKey, meeting, {
       userPrompt: prompt,
       temperature: 0.1,
       maxTokens: 4_096,
+      effort: "low",
       signal,
       label: "转写语义校对失败"
     });

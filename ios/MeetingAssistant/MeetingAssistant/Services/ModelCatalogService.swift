@@ -40,16 +40,19 @@ struct ModelServicePreset: Identifiable, Hashable {
   /// 预设端点的域名（空端点为 nil）。
   var host: String? { Self.host(of: baseURL) }
 
+  /// 尚未配置过总结模型时的默认值，与 OpenAI 预设一致。
+  static let defaultSummaryModel = "gpt-6.1-terra"
+
   /// AI 总结常用预设（模型 id 与桌面端 providerPresets 保持一致）。
   static let summaryPresets: [ModelServicePreset] = [
     .init(name: "DeepSeek", baseURL: "https://api.deepseek.com/v1", model: "deepseek-flash", group: .domestic),
     .init(name: "通义千问", baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", group: .domestic),
     .init(name: "豆包", baseURL: "https://ark.cn-beijing.volces.com/api/v3", model: "doubao-seed-2-0-lite-260215", group: .domestic),
     .init(name: "智谱 GLM", baseURL: "https://open.bigmodel.cn/api/paas/v4", model: "glm-5.3", group: .domestic),
-    .init(name: "Kimi", baseURL: "https://api.moonshot.cn/v1", model: "kimi-k2.6", group: .domestic),
+    .init(name: "Kimi", baseURL: "https://api.moonshot.cn/v1", model: "kimi-k3.1-pro", group: .domestic),
     .init(name: "MiniMax", baseURL: "https://api.minimaxi.com/v1", model: "minimax-m3", group: .domestic),
     .init(name: "SiliconFlow", baseURL: "https://api.siliconflow.cn/v1", model: "Pro/zai-org/GLM-4.7", group: .domestic),
-    .init(name: "OpenAI", baseURL: "https://api.openai.com/v1", model: "gpt-5-mini", group: .international),
+    .init(name: "OpenAI", baseURL: "https://api.openai.com/v1", model: defaultSummaryModel, group: .international),
     .init(name: "Claude", baseURL: "https://api.anthropic.com/v1", model: "claude-sonnet-4-6", group: .international),
     .init(
       name: "Gemini",

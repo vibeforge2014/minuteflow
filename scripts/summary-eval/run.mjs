@@ -12,6 +12,7 @@
  *
  * 评测集：
  *   smoke    eval/asr/smoke/cases.json 的 8 场虚构会议 + eval/summary/gold.json 的标准答案；
+ *   long     eval/summary/long.json：几十句的虚构会议，含改口、撤回、更正数字、当场答复；
  *   private  eval/summary/private/<id>/case.json（不入库）：
  *            {"title": "项目周会", "lines": [["张伟", "……"], ...], "gold": { decisions, notDecisions, actionItems, numbers }}
  */
@@ -58,6 +59,10 @@ async function loadCases() {
       if (gold.cases[item.id]) cases.push({ id: item.id, title: item.title, lines: item.lines, gold: gold.cases[item.id] });
     }
   }
+  if (args.set === "long" || args.set === "all") {
+    const long = JSON.parse(await readFile(path.join(root, "eval/summary/long.json"), "utf8"));
+    cases.push(...long.cases);
+  }
   if (args.set === "private" || args.set === "all") {
     const directory = path.join(root, "eval/summary/private");
     for (const entry of await readdir(directory, { withFileTypes: true }).catch(() => [])) {
@@ -96,7 +101,7 @@ async function main() {
     let summary;
     try {
       summary = await runSummaryPipeline(profile, apiKey, {
-        title: item.title, participants: [], goals: [], notes: [], transcript, previousSummary: {}
+        title: item.title, participants: item.participants ?? [], goals: [], notes: [], transcript, previousSummary: {}
       }, { final: true, qualityMode: args.quality });
     } catch (error) {
       log(`  ${item.id.padEnd(22)} 失败：${error instanceof Error ? error.message : error}`);
@@ -117,6 +122,8 @@ async function main() {
   log(`期限正确        ${percent(total.dueAccuracy)}`);
   log(`编造的负责人    ${total.inventedOwners} / ${total.actionItemsProduced}`);
   log(`数字召回        ${percent(total.numberRecall)}`);
+  log(`过时信息残留    ${total.staleItems} / ${total.staleChecks}`);
+  log(`证据覆盖        ${percent(total.evidenceCoverage)}`);
   log(`未落地的数字    ${total.ungroundedMetrics}`);
 
   const createdAt = new Date().toISOString();
@@ -133,10 +140,10 @@ async function main() {
   if (args.baseline) {
     const before = JSON.parse(await readFile(path.resolve(args.baseline), "utf8")).total;
     const worse = [];
-    for (const key of ["decisionRecall", "actionRecall", "numberRecall", "ownerAccuracy"]) {
+    for (const key of ["decisionRecall", "actionRecall", "numberRecall", "ownerAccuracy", "evidenceCoverage"]) {
       if (before[key] != null && total[key] != null && total[key] < before[key] - 0.05) worse.push(`${key} ${percent(before[key])} → ${percent(total[key])}`);
     }
-    for (const key of ["falseDecisions", "inventedOwners"]) {
+    for (const key of ["falseDecisions", "inventedOwners", "staleItems"]) {
       if (total[key] > (before[key] ?? 0)) worse.push(`${key} ${before[key] ?? 0} → ${total[key]}`);
     }
     if (worse.length) {

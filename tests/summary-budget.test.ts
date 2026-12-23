@@ -15,6 +15,9 @@ describe("纪要输入预算", () => {
     expect(summaryContextTokens({ model: "doubao-pro-128k" })).toBe(128_000);
     expect(summaryContextTokens({ model: "deepseek-chat" })).toBe(64_000);
     expect(summaryContextTokens({ model: "some-gateway-model" })).toBe(32_000);
+    for (const model of ["deepseek-flash", "gpt-6.1-terra", "claude-sonnet-5-6", "kimi-k3.1-pro", "glm-5.3", "doubao-seed-2-0-lite-260215"]) {
+      expect(summaryInputBudgetChars({ model })).toBe(MAX_SUMMARY_INPUT_CHARS);
+    }
   });
 
   it("小窗口模型的预算不低于旧阈值，大窗口模型有上限", () => {

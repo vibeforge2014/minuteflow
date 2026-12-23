@@ -154,14 +154,14 @@ export const providerPresets: Record<string, Partial<ModelProfile>> = {
     kind: "llm",
     transport: "openai-chat",
     baseUrl: "https://api.openai.com/v1",
-    model: "gpt-5-mini"
+    model: "gpt-6.1-terra"
   },
   anthropic: {
     name: "Anthropic Claude",
     kind: "llm",
     transport: "openai-chat",
     baseUrl: "https://api.anthropic.com",
-    model: "claude-sonnet-4-6",
+    model: "claude-sonnet-5-6",
     options: { timeoutMs: 60_000, apiFlavor: "anthropic" }
   },
   gemini: {
@@ -212,7 +212,7 @@ export const providerPresets: Record<string, Partial<ModelProfile>> = {
     kind: "llm",
     transport: "openai-chat",
     baseUrl: "https://api.moonshot.cn/v1",
-    model: "kimi-k2.6"
+    model: "kimi-k3.1-pro"
   },
   minimax: {
     name: "MiniMax",

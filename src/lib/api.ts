@@ -619,7 +619,7 @@ const browserApi: MeetingAPI = {
       // 预览孪生：返回与该档案预设相称的示例列表（含当前模型），让下拉交互可演示。
       await new Promise((resolve) => setTimeout(resolve, 350));
       if (profile.options.apiFlavor === "anthropic") {
-        return { models: ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-6"] };
+        return { models: ["claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5"] };
       }
       if (profile.options.apiFlavor === "gemini") {
         return { models: ["gemini-3.6-flash", "gemini-3.6-pro", "gemini-3.6-flash-lite"] };
@@ -633,7 +633,7 @@ const browserApi: MeetingAPI = {
           sizes: { "qwen3.5:9b": 6.1 * gb, "qwen3-vl:4b": 3.1 * gb, "deepseek-r1:8b": 4.9 * gb, "llama3.2:3b": 2.0 * gb }
         };
       }
-      return { models: [...new Set([...seed, "gpt-4.1-mini", "deepseek-chat", "qwen-plus", "kimi-k2.6"])] };
+      return { models: [...new Set([...seed, "gpt-6.1-terra", "deepseek-flash", "qwen-plus", "kimi-k3.1-pro"])] };
     },
     async deleteSecret() {},
     async scanLocal() {

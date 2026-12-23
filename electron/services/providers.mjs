@@ -1,6 +1,8 @@
 import { transcriptionComputeMode, transcriptionDecodingOptions, transcriptionGpuBackend, whisperCliDecodingArgs, whisperCpuThreads, pythonDecodingOptions } from "../../shared/transcription-options.mjs";
 import { summaryTemplateById } from "../../shared/summary-templates.mjs";
 import { summaryInputBudgetChars } from "../../shared/summary-budget.mjs";
+import { modelCapabilities } from "./llm-capabilities.mjs";
+import { FINAL_SUMMARY_SCHEMA, KEY_POINTS_SCHEMA, ROLLING_SUMMARY_SCHEMA } from "./summary-schemas.mjs";
 /**
  * 转录与纪要的模型调用层（Electron 主进程 / 服务层）。
  * 封装三类能力：远程 OpenAI 兼容接口的转录与纪要（含 New API 网关预设、
@@ -236,64 +238,176 @@ function requestSignal(signal, timeoutMs) {
     : AbortSignal.timeout(timeoutMs);
 }
 
-/** 调用 Anthropic Messages API（x-api-key 头 + anthropic-version），副作用：网络请求。
-    extraBody.stream=true 时返回原始 Response（SSE 流），由调用方逐行读取。 */
-async function requestAnthropic(profile, apiKey, prompt, maxTokens = 8_192, signal, extraBody = {}, label = "总结模型请求失败") {
-  const response = await fetch(nativeProviderEndpoint(profile, "v1/messages", profile.options?.chatEndpoint), {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": apiKey,
-      "anthropic-version": "2023-06-01",
-      ...(profile.options?.headers ?? {})
-    },
-    body: JSON.stringify({
-      model: profile.model,
-      max_tokens: maxTokens,
-      temperature: 0.2,
-      system: "只输出可解析的 JSON。",
-      messages: [{ role: "user", content: prompt }],
-      ...extraBody
-    }),
-    signal: requestSignal(signal, profile.options?.timeoutMs ?? (extraBody.stream ? 300_000 : 60_000))
-  });
-  if (!response.ok) throw new Error(`${label}：${friendlyHttpError(
-    response.status,
-    await response.text(),
-    response.headers?.get?.("x-request-id") ?? response.headers?.get?.("request-id")
-  )}`);
-  return extraBody.stream ? response : response.json();
+const modelProtocol = (profile) =>
+  ["anthropic", "gemini"].includes(profile.options?.apiFlavor) ? profile.options.apiFlavor : "openai";
+
+/**
+ * 决定一次请求带哪些参数。返回的计划可以被逐项关掉（见 dropRejectedParameters），
+ * 网关或模型不认某个参数时只去掉那一项，其余能力保留。
+ * @param {object} profile 模型档案
+ * @param {{ effort?: "low"|"medium"|"high", temperature?: number, maxTokens?: number, schema?: object,
+ *   json?: boolean, think?: boolean, stream?: boolean }} options
+ *   think 只对官方 DeepSeek 有意义：普通纪要关闭思考，事实核验打开。
+ */
+function planModelRequest(profile, { effort, temperature, maxTokens, schema, json = true, think = false, stream = true }) {
+  const protocol = modelProtocol(profile);
+  const capabilities = modelCapabilities(profile);
+  const plan = {
+    protocol,
+    stream,
+    format: !json ? null : schema && capabilities.schema ? "schema" : "json",
+    temperature: capabilities.sampling ? temperature : undefined,
+    effort: effort ? capabilities.effort?.(effort) : undefined,
+    thinking: undefined,
+    maxTokens: undefined
+  };
+  if (protocol !== "openai") {
+    // 原生协议必须写明输出上限，且思考内容也计入其中：按模型能力给足，长纪要才不会写到一半被截断。
+    plan.maxTokens = Math.max(maxTokens ?? 0, capabilities.maxOutput);
+    if (capabilities.adaptiveThinking && plan.effort && plan.effort !== "low") {
+      plan.thinking = { type: "adaptive" };
+      plan.temperature = undefined;
+    }
+    return plan;
+  }
+  if (new URL(apiUrl(profile, "chat/completions", profile.options?.chatEndpoint)).origin === "https://api.deepseek.com") {
+    plan.thinking = { type: think ? "enabled" : "disabled" };
+    if (think) {
+      plan.temperature = undefined;
+      plan.effort = "high";
+    } else {
+      plan.maxTokens = maxTokens;
+    }
+  }
+  return plan;
 }
 
-/** 调用 Gemini generateContent API（x-goog-api-key 头，强制 JSON MIME 输出），副作用：网络请求。
-    extraBody.stream=true 时改走 streamGenerateContent?alt=sse 并返回原始 Response。 */
-async function requestGemini(profile, apiKey, prompt, maxTokens = 8_192, signal, extraBody = {}, label = "总结模型请求失败") {
-  const model = encodeURIComponent(profile.model);
-  const action = extraBody.stream ? "streamGenerateContent?alt=sse" : "generateContent";
-  const response = await fetch(nativeProviderEndpoint(profile, `v1beta/models/${model}:${action}`, profile.options?.chatEndpoint), {
-    method: "POST",
+/** 按协议把计划组装成 HTTP 请求。 */
+function buildModelRequest(profile, apiKey, plan, { system, messages, schema }) {
+  const optional = (key, value) => (value === undefined || value === null ? {} : { [key]: value });
+  const customHeaders = profile.options?.headers ?? {};
+  if (plan.protocol === "anthropic") {
+    const outputConfig = {
+      ...optional("effort", plan.effort),
+      ...(plan.format === "schema" ? { format: { type: "json_schema", schema } } : {})
+    };
+    return {
+      url: nativeProviderEndpoint(profile, "v1/messages", profile.options?.chatEndpoint),
+      headers: { "Content-Type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01", ...customHeaders },
+      body: {
+        model: profile.model,
+        max_tokens: plan.maxTokens,
+        ...optional("temperature", plan.temperature),
+        ...optional("thinking", plan.thinking),
+        ...(Object.keys(outputConfig).length ? { output_config: outputConfig } : {}),
+        ...(plan.stream ? { stream: true } : {}),
+        ...optional("system", system),
+        messages
+      }
+    };
+  }
+  if (plan.protocol === "gemini") {
+    const action = plan.stream ? "streamGenerateContent?alt=sse" : "generateContent";
+    return {
+      url: nativeProviderEndpoint(profile, `v1beta/models/${encodeURIComponent(profile.model)}:${action}`, profile.options?.chatEndpoint),
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey, ...customHeaders },
+      body: {
+        ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
+        contents: messages.map(({ role, content }) => ({ role: role === "assistant" ? "model" : "user", parts: [{ text: content }] })),
+        generationConfig: {
+          ...optional("temperature", plan.temperature),
+          maxOutputTokens: plan.maxTokens,
+          ...(plan.effort ? { thinkingConfig: { thinkingLevel: plan.effort } } : {}),
+          ...(plan.format ? { responseMimeType: "application/json" } : {}),
+          ...(plan.format === "schema" ? { responseJsonSchema: schema } : {})
+        }
+      }
+    };
+  }
+  return {
+    url: apiUrl(profile, "chat/completions", profile.options?.chatEndpoint),
     headers: {
       "Content-Type": "application/json",
-      "x-goog-api-key": apiKey,
-      ...(profile.options?.headers ?? {})
+      // 部分网关依据 Accept 决定是否走 SSE。
+      ...(plan.stream ? { Accept: "text/event-stream" } : {}),
+      ...authorizationHeaders(profile, apiKey),
+      ...customHeaders
     },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: "只输出可解析的 JSON。" }] },
-      contents: [{ role: "user", parts: [{ text: prompt }] }],
-      generationConfig: {
-        temperature: 0.2,
-        maxOutputTokens: maxTokens,
-        responseMimeType: "application/json"
-      }
-    }),
-    signal: requestSignal(signal, profile.options?.timeoutMs ?? (extraBody.stream ? 300_000 : 60_000))
-  });
-  if (!response.ok) throw new Error(`${label}：${friendlyHttpError(
-    response.status,
-    await response.text(),
-    response.headers?.get?.("x-request-id") ?? response.headers?.get?.("request-id")
-  )}`);
-  return extraBody.stream ? response : response.json();
+    body: {
+      model: profile.model,
+      ...optional("temperature", plan.temperature),
+      ...optional("thinking", plan.thinking),
+      ...optional("reasoning_effort", plan.effort),
+      ...optional("max_tokens", plan.maxTokens),
+      ...(plan.stream ? { stream: true } : {}),
+      ...(plan.format === "schema"
+        ? { response_format: { type: "json_schema", json_schema: { name: "meeting_minutes", strict: true, schema } } }
+        : plan.format === "json" ? { response_format: { type: "json_object" } } : {}),
+      messages: [...(system ? [{ role: "system", content: system }] : []), ...messages]
+    }
+  };
+}
+
+/** 原生协议的输出上限被拒绝时退回的保守值；这两个协议里它是必填项，不能直接去掉。 */
+const LEGACY_NATIVE_MAX_TOKENS = 8_192;
+
+const PARAMETER_ERROR_PATTERNS = {
+  format: /response_?(?:format|json_?schema|mime_?type)|output_(?:config\.)?format|json_schema|structured.?output|schema/i,
+  stream: /(?<!up)stream/i,
+  temperature: /temperature|sampling/i,
+  effort: /effort|thinking.?(?:level|config)/i,
+  thinking: /thinking/i,
+  maxTokens: /max_(?:output_|completion_)?tokens/i
+};
+
+/**
+ * 服务端拒绝了请求参数时，从计划里去掉被点名的那几项；报错没有点名就一次退到最小请求体。
+ * @returns {boolean} 有没有去掉东西；没有可去掉的就不该再重试。
+ */
+function dropRejectedParameters(plan, status, bodyText) {
+  if ([401, 403, 429].includes(status)) return false;
+  const required = plan.protocol !== "openai";
+  const drop = {
+    // 先从 Schema 退到普通 JSON 模式，再不行才完全去掉；Claude 没有普通 JSON 模式。
+    format: () => { plan.format = plan.format === "schema" && plan.protocol !== "anthropic" ? "json" : null; },
+    stream: () => { plan.stream = false; },
+    temperature: () => { plan.temperature = undefined; },
+    effort: () => { plan.effort = undefined; },
+    thinking: () => { plan.thinking = undefined; },
+    maxTokens: () => { plan.maxTokens = required ? LEGACY_NATIVE_MAX_TOKENS : undefined; }
+  };
+  const active = Object.keys(drop).filter((key) =>
+    key === "format" ? plan.format && !(plan.protocol === "anthropic" && plan.format === "json")
+      : key === "maxTokens" ? plan.maxTokens && !(required && plan.maxTokens <= LEGACY_NATIVE_MAX_TOKENS)
+        : plan[key]);
+  const named = active.filter((key) => PARAMETER_ERROR_PATTERNS[key].test(bodyText));
+  if (named.length) {
+    named.forEach((key) => drop[key]());
+    return true;
+  }
+  if (![400, 404, 422].includes(status) || !active.length) return false;
+  // 模型名填错或已下线：换参数没有用，直接把原因告诉用户。
+  if (/model.{0,60}(?:not.?found|not exist|deprecated|shut ?down)|模型.{0,20}(?:不存在|已下线)/i.test(bodyText)) return false;
+  active.forEach((key) => drop[key]());
+  if (plan.protocol !== "anthropic") plan.format = null;
+  return true;
+}
+
+/** 非纪要请求（问答、连接测试）的发送：参数被拒绝时去掉后重试，其余错误直接抛出。 */
+async function sendModelRequest(profile, apiKey, plan, message, { signal, label }) {
+  while (true) {
+    const { url, headers, body } = buildModelRequest(profile, apiKey, plan, message);
+    const response = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal });
+    if (response.ok) return response;
+    const bodyText = await response.text();
+    if (dropRejectedParameters(plan, response.status, bodyText)) continue;
+    const reason = friendlyHttpError(
+      response.status,
+      bodyText,
+      response.headers?.get?.("x-request-id") ?? response.headers?.get?.("request-id")
+    );
+    throw new Error(label ? `${label}：${reason}` : reason);
+  }
 }
 
 /**
@@ -468,10 +582,6 @@ export function validateSummary(value) {
 }
 
 /**
- * 在线纪要的最小内容下限：结构合法但所有条目为空视为模型没有完成任务，
- * 抛错走本机兜底，绝不用空结果清掉已有纪要。
- */
-/**
  * 证据编号解析器：把模型抄回的 "S12" / "12" / 原始段落 id 映射回转写段落 id；
  * 无法映射时返回 undefined（证据缺失只影响回溯，不影响条目本身）。
  */
@@ -504,6 +614,10 @@ export function resolveStructuredEvidence(summary, sources) {
   return summary;
 }
 
+/**
+ * 校验在线纪要，并把证据编号换成段落 id。
+ * 结构合法但所有条目为空视为模型没有完成任务，抛错保留已有纪要，绝不用空结果覆盖。
+ */
 export function validateOnlineSummary(value, sources) {
   const summary = validateSummary(value);
   const ids = new Map(sources.filter((source) => source.id).flatMap(({ id, label }) => [[label, id], [id, id]]));
@@ -602,6 +716,14 @@ function summaryDraftContext(previous = {}, onlyLocked = false) {
   }));
 }
 
+/** 去掉导入时的占位名与自动编号，只留真实姓名。 */
+export function namedParticipants(participants) {
+  return (Array.isArray(participants) ? participants : [])
+    .map((name) => String(name ?? "").trim())
+    .filter((name) => name && !/^(?:待识别|我|远端|发言人\s*\d*)$/.test(name))
+    .slice(0, 30);
+}
+
 function buildSummaryRequest(input, final, maxChars = MAX_TRANSCRIPT_PROMPT_CHARS) {
   const source = input.transcript.flatMap((segment, index) => {
     if (!segment.text.trim() || segment.status === "provisional") return [];
@@ -620,6 +742,7 @@ function buildSummaryRequest(input, final, maxChars = MAX_TRANSCRIPT_PROMPT_CHAR
   const transcript = selectSummaryTranscript(source, final || !hasDraft, maxChars);
   const locked = summaryDraftContext(input.previousSummary, true);
   const template = summaryTemplateById(input.template);
+  const participants = namedParticipants(input.participants);
   const prompt = [
     "你在为没有参加会议的同事写简体中文纪要。读完应能直接回答：哪个事项到了什么状态，定下了什么，还卡在哪里，接下来谁做什么。",
     final
@@ -628,6 +751,7 @@ function buildSummaryRequest(input, final, maxChars = MAX_TRANSCRIPT_PROMPT_CHAR
     `本次纪要模板：${template.label}。${template.guidance}`,
     ...(input.meetingTypeGuidance ? [`会议类型聚焦（${input.detectedMeetingType || "自动识别"}）：${input.meetingTypeGuidance}`] : []),
     "每条写成可独立读懂的句子。写出项目、指标或交付物的名称，用具体动作和结果代替「这个、这块、相关工作、持续推进」。保留能说明变化的基线、现值、数量、单位、口径和日期。只有上下文能明确指代时才补出名称。听不清的专名、数字或单位不得猜测；不确定且重要的事实放入未决问题。",
+    "同一事项前后说法不同时，以最后一次确认的为准，只写最终版本：被推翻的方案、被收回或改派的任务、当场更正过的旧数字都不要留在任何一节；会上已经得到回答的问题不再列为未决问题。需要交代变化时，写明「由 A 改为 B」。",
     "只输出一个 JSON 对象。结构：topics, keyPoints, decisions, actionItems, openQuestions, risks, nextSteps。这七个字段是数组，有依据才填写，避免同一句在各节重复。",
     "可增加 overview 字符串：一到两句交代会议范围、整体结果和最重要的限制，省略寒暄、过程性套话与纯议程复述。",
     ...(final ? [
@@ -636,16 +760,20 @@ function buildSummaryRequest(input, final, maxChars = MAX_TRANSCRIPT_PROMPT_CHAR
       '会后可另输出 metrics 数组，记录会上明确说出的关键数字：[{"entity":"对象","metric":"指标名","value":"原文数值与单位","kind":"actual","evidenceSegmentId":"S12"}]。kind 只能是 actual（实际/现值）、target（目标）、forecast（预计）、baseline（基线/上期）。一条只写一个数，value 照抄原文的数字、单位与口径，不换算、不估算、不合并；没有明确数字时省略 metrics。例：原文「华东这季度做了三百二十万，目标四百万」写成两条：{"entity":"华东区","metric":"季度营收","value":"320 万","kind":"actual"} 与 {"entity":"华东区","metric":"季度营收","value":"400 万","kind":"target"}。',
       "按实际讨论命名章节与小结。访谈优先呈现观察、困难和待验证问题；项目会议区分已完成、预计、目标与缺口；涉及规范时保留适用条件和例外。区分已确认事实、建议与未决判断。只有不同对象确实可以按同一组字段并列比较时，才在对应章节添加可选 table 对象，含 columns（2–5 个列标题）和 rows（至少两个同宽字符串数组）。缺失值用空字符串，保留原始单位和统计口径；关键判断的转录依据仍通过 points 提供。"
     ] : []),
+    final
+      ? "书写顺序：先写 topics、discussionSections、metrics，再写 decisions、actionItems、openQuestions、risks、nextSteps，最后根据已写下的内容提炼 keyPoints 和 overview。"
+      : "书写顺序：先写 topics、decisions、actionItems、openQuestions、risks、nextSteps，最后根据已写下的内容提炼 keyPoints 和 overview。",
     [
       "topics：至多 4 个具体议题名称。",
       'keyPoints：优先写 3–6 条关键结果，信息不足时可更少。每项格式为 {"text":"事项短标题｜一句完整结论","evidenceTime":"mm:ss"}。标题写对象或变化，正文约 20–60 字，说明现状、变化或影响；证据时间只从转录行复制，无法定位时省略该字段。',
       "decisions：仅记录明确达成的决定，并写明选择或适用范围。建议、讨论和预估不得记为已决定。",
-      "actionItems：仅记录明确约定的工作。每项包含 title, owner, dueDate, status, done, evidenceSegmentIds。title 写动作加可验收的交付物；保留明确分派的个人或组织，以及原文中的相对期限和明确日期，不能猜测年份或从发言人推定负责人。原文没说清负责人或期限时填「待确认」。status 为 todo 或 done，done 为布尔值。证据来自转录时从行首复制 S 编号。",
+      "actionItems：仅记录明确约定的工作。每项包含 title, owner, dueDate, status, evidenceSegmentIds。title 写动作加可验收的交付物；保留明确分派的个人或组织，以及原文中的相对期限和明确日期，不能猜测年份或从发言人推定负责人。原文没说清负责人或期限时填「待确认」。status 为 todo、in_progress 或 done。证据来自转录时从行首复制 S 编号。",
       "openQuestions 写清哪项信息或选择仍待核实。risks 写具体阻塞、触发条件或影响。nextSteps 只放已提出且有用的后续安排，已有行动项不重复写。录音质量、重听提示和引用免责声明不属于这些栏目。"
     ].join("\n"),
     "写法示例（格式参考，不属于本次会议）：「接口联调｜订单查询接口已通过 8 项测试，退款接口还缺白名单，尚未开始联调。」",
     "用当前会议主题确定纪要重点，结论、决策和行动项须有会议内容支撑。",
     `当前会议主题：${input.title}`,
+    ...(participants.length ? [`参会人：${participants.join("、")}。转写里与名单同音或近音的人名，按名单写法书写；不能据此推定负责人。`] : []),
     `会议目标：${input.goals.join("；") || "未提供"}`,
     `人工笔记：${input.notes.join("；") || "暂无"}`,
     ...(Object.keys(locked).length ? [`人工确认条目：${JSON.stringify(locked)}`] : []),
@@ -751,102 +879,16 @@ export async function refineKeyPointsWithOpenAICompatible(profile, apiKey, input
       ...(keyPointHeadlines?.some((item) => item !== undefined) ? { keyPointHeadlines } : { keyPointHeadlines: undefined })
     };
   };
-  if (profile.options?.apiFlavor === "anthropic" || profile.options?.apiFlavor === "gemini") {
-    const payload = profile.options.apiFlavor === "anthropic"
-      ? await requestAnthropic(profile, apiKey, prompt, 4_096, signal)
-      : await requestGemini(profile, apiKey, prompt, 4_096, signal);
-    const content = extractMessageContent(payload);
-    if (!content) throw new Error("总结模型没有返回内容。");
-    return validate(JSON.parse(extractJson(content)));
-  }
-  const endpoint = apiUrl(profile, "chat/completions", profile.options?.chatEndpoint);
   const timeoutMs = keyPointsRequestTimeoutMs(profile);
-  // 与 summarizeWithOpenAICompatible 对齐：所有兼容回退与网络重试共享同一个总超时预算。
-  const deadline = AbortSignal.timeout(timeoutMs);
-  const generationSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  const timeoutError = () => new Error(`深度提炼请求超时（${Math.round(timeoutMs / 1000)} 秒）：请稍后重试，或在「设置 → AI 总结」换用响应更快的模型。`);
-  let useStream = true;
-  let useResponseFormat = true;
-  let transientRetries = 0;
-  let lastError;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      generationSignal.throwIfAborted();
-      const body = {
-        model: profile.model,
-        temperature: 0.2,
-        ...(useStream ? { stream: true } : {}),
-        messages: [
-          { role: "system", content: "只输出可解析的 JSON。" },
-          { role: "user", content: prompt }
-        ]
-      };
-      if (useResponseFormat) body.response_format = { type: "json_object" };
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(useStream ? { Accept: "text/event-stream" } : {}),
-          ...authorizationHeaders(profile, apiKey),
-          ...(profile.options?.headers ?? {})
-        },
-        body: JSON.stringify(body),
-        signal: generationSignal
-      });
-      if (!response.ok) {
-        const bodyText = await response.text();
-        const error = new Error(`总结模型请求失败：${friendlyHttpError(
-          response.status,
-          bodyText,
-          response.headers?.get?.("x-request-id") ?? response.headers?.get?.("request-id")
-        )}`);
-        const unsupported = [400, 404, 422].includes(response.status)
-          || /response_format|stream/i.test(bodyText);
-        if (unsupported && (useStream || useResponseFormat)) {
-          if (/response_format/i.test(bodyText)) useResponseFormat = false;
-          if (/stream/i.test(bodyText)) useStream = false;
-          if (!/response_format|stream/i.test(bodyText)) {
-            useStream = false;
-            useResponseFormat = false;
-          }
-          error.retry = "immediate";
-        } else if (TRANSIENT_SUMMARY_STATUSES.has(response.status) && transientRetries < 1) {
-          transientRetries += 1;
-          error.retry = "pause";
-        }
-        throw error;
-      }
-      const content = await readSummaryContent(response, useStream);
-      if (!content) {
-        useStream = false;
-        useResponseFormat = false;
-        const empty = new Error("总结模型没有返回内容。");
-        empty.retry = "immediate";
-        throw empty;
-      }
-      return validate(JSON.parse(extractJson(content)));
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      if (deadline.aborted || error?.name === "TimeoutError") throw timeoutError();
-      if (!error.retry && error instanceof TypeError
-        && /fetch failed|network|ECONN|socket|timed out/i.test(String(error.message))
-        && transientRetries < 1) {
-        transientRetries += 1;
-        error.retry = "pause";
-      }
-      if (!error.retry || attempt === 2) throw error;
-      lastError = error;
-      if (error.retry === "pause") {
-        try {
-          await pauseBeforeRetry(900, generationSignal);
-        } catch (abortError) {
-          if (!signal?.aborted && deadline.aborted) throw timeoutError();
-          throw abortError;
-        }
-      }
-    }
-  }
-  throw lastError;
+  return validate(await requestStructuredJson(profile, apiKey, {
+    userPrompt: prompt,
+    maxTokens: undefined,
+    schema: KEY_POINTS_SCHEMA,
+    timeoutMs,
+    timeoutMessage: `深度提炼请求超时（${Math.round(timeoutMs / 1000)} 秒）：请稍后重试，或在「设置 → AI 总结」换用响应更快的模型。`,
+    signal,
+    label: "总结模型请求失败"
+  }));
 }
 
 /** 网关抖动（上游 5xx、限流）值得再试一次；鉴权/参数错误不重试，避免把错误放大成等待。 */
@@ -876,20 +918,75 @@ export function keyPointsRequestTimeoutMs(profile) {
   return Math.max(configured, 300_000);
 }
 
-/**
- * 读取一次纪要响应：SSE 流拼接 choices[0].delta.content，网关忽略 stream 时
- * 按整包 JSON 取 message.content。两种形态都交给同一套 JSON 校验。
- */
-async function readSummaryContent(response, useStream, onOutput, onProgress) {
-  const contentType = response.headers?.get?.("content-type") ?? "";
-  if (!useStream || !contentType.includes("text/event-stream")) {
-    const payload = await response.json();
-    if (payload?.choices?.[0]?.finish_reason === "length") {
-      const error = new Error("总结模型达到输出长度上限，未能返回完整纪要。请更换总结模型后重试。");
-      error.code = "length_limit";
+const FINISH_KINDS = [
+  ["length", /^(?:length|max_tokens|model_context_window_exceeded)$/i],
+  ["refusal", /^(?:refusal|content_filter|safety|prohibited_content|blocklist|recitation|spii)$/i],
+  ["schema", /^schema_enforcement_failed$/i],
+  ["done", /^(?:stop|end_turn)$/i]
+];
+const finishKind = (reason) => FINISH_KINDS.find(([, pattern]) => pattern.test(String(reason ?? "")))?.[0];
+
+/** 把三种协议的一帧流式数据归一成 { content, reasoning, finish }；reasoning 只表示「正在思考」。 */
+function readStreamFrame(protocol, frame) {
+  if (protocol === "anthropic") {
+    if (frame?.type === "error") {
+      const error = new Error(`模型服务中断：${frame.error?.message ?? "连接被服务端关闭"}`);
+      error.retry = "pause";
       throw error;
     }
-    const content = extractMessageContent(payload);
+    return {
+      content: frame?.delta?.type === "text_delta" ? frame.delta.text : "",
+      // 新模型默认不返回思考文字，只有一个空的 thinking 块表示它在思考。
+      reasoning: frame?.content_block?.type === "thinking" || frame?.delta?.type === "thinking_delta",
+      finish: frame?.type === "message_delta" ? finishKind(frame.delta?.stop_reason) : undefined
+    };
+  }
+  if (protocol === "gemini") {
+    const candidate = frame?.candidates?.[0];
+    const parts = candidate?.content?.parts ?? [];
+    return {
+      content: parts.filter((part) => part?.thought !== true).map((part) => part?.text ?? "").join(""),
+      reasoning: parts.some((part) => part?.thought === true) || Number(frame?.usageMetadata?.thoughtsTokenCount) > 0,
+      finish: frame?.promptFeedback?.blockReason ? "refusal" : finishKind(candidate?.finishReason)
+    };
+  }
+  const choice = frame?.choices?.[0];
+  const reasoning = choice?.delta?.reasoning_content ?? choice?.delta?.reasoning;
+  return {
+    content: typeof choice?.delta?.content === "string" ? choice.delta.content : "",
+    reasoning: typeof reasoning === "string" && Boolean(reasoning.trim()),
+    finish: finishKind(choice?.finish_reason)
+  };
+}
+
+function assertUsableFinish(finish) {
+  if (finish === "length") {
+    const error = new Error("总结模型达到输出长度上限，未能返回完整纪要。请更换总结模型后重试。");
+    error.code = "length_limit";
+    throw error;
+  }
+  if (finish === "refusal") throw new Error("模型的安全策略拒绝处理这段内容，请换用其他总结模型后重试。");
+  if (finish === "schema") {
+    const error = new Error("模型没能按要求的结构返回内容。");
+    error.code = "schema_failed";
+    throw error;
+  }
+}
+
+/**
+ * 读取一次纪要响应：SSE 流逐帧拼接正文；服务端忽略 stream 时按整包 JSON 读取。
+ * 三种协议都交给同一套 JSON 校验。
+ */
+async function readSummaryContent(response, plan, onOutput, onProgress) {
+  const contentType = response.headers?.get?.("content-type") ?? "";
+  if (!plan.stream || !contentType.includes("text/event-stream")) {
+    const payload = await response.json();
+    assertUsableFinish(finishKind(
+      payload?.choices?.[0]?.finish_reason ?? payload?.stop_reason ?? payload?.candidates?.[0]?.finishReason
+    ));
+    const content = Array.isArray(payload)
+      ? payload.map((frame) => readStreamFrame(plan.protocol, frame).content).join("")
+      : extractMessageContent(payload);
     if (content) {
       onProgress?.("receiving");
       onOutput?.();
@@ -902,13 +999,11 @@ async function readSummaryContent(response, useStream, onOutput, onProgress) {
   for await (const data of sseDataLines(response)) {
     if (data === "[DONE]") break;
     if (!data) continue;
-    let chunk;
-    try { chunk = JSON.parse(data); } catch { continue; }
-    const delta = chunk?.choices?.[0]?.delta;
-    const parsed = typeof delta?.content === "string" && delta.content
-      ? accumulator.push({ content: delta.content }) : undefined;
-    const reasoning = delta?.reasoning_content ?? delta?.reasoning;
-    if (!receivedContent && !receivedReasoning && (parsed?.reasoning || (typeof reasoning === "string" && reasoning.trim()))) {
+    let payload;
+    try { payload = JSON.parse(data); } catch { continue; }
+    const frame = readStreamFrame(plan.protocol, payload);
+    const parsed = frame.content ? accumulator.push({ content: frame.content }) : undefined;
+    if (!receivedContent && !receivedReasoning && (parsed?.reasoning || frame.reasoning)) {
       receivedReasoning = true;
       onProgress?.("reasoning");
     }
@@ -917,13 +1012,8 @@ async function readSummaryContent(response, useStream, onOutput, onProgress) {
       onProgress?.("receiving");
       onOutput?.();
     }
-    const finishReason = chunk?.choices?.[0]?.finish_reason;
-    if (finishReason === "length") {
-      const error = new Error("总结模型达到输出长度上限，未能返回完整纪要。请更换总结模型后重试。");
-      error.code = "length_limit";
-      throw error;
-    }
-    if (finishReason === "stop") break;
+    assertUsableFinish(frame.finish);
+    if (frame.finish === "done") break;
   }
   return accumulator.finish().content;
 }
@@ -945,106 +1035,71 @@ async function pauseBeforeRetry(ms, signal) {
 }
 
 /**
- * 通用的结构化 JSON 请求通道（复用于语义纠错、分章提取、全局综合、事实核验与局部重生成）。
- * 统一处理 Anthropic / Gemini 原生协议与 OpenAI 兼容 SSE 流式、参数回退、DeepSeek 长度兜底和瞬态重试。
+ * 结构化 JSON 请求通道：整篇纪要、关键结论、分章提取、全局综合、事实核验、局部重写、视觉纪要与转写校对共用。
+ *
+ * - 三种协议都默认走 SSE 流式。不少企业网关对「整包等响应」有 60 秒硬上限，长会议必然被切成 504；
+ *   流式响应持续吐字，不会被代理按空闲切断。
+ * - 参数按模型能力给（思考档位、JSON Schema、采样），被拒绝时只去掉被点名的那一项再试。
+ * - 5xx / 429 / 连接抖动重试一次；空内容或残缺 JSON 最多重试两次。所有重试共享同一个截止时间。
+ *
+ * @param {object} options
+ * @param {"low"|"medium"|"high"} [options.effort] 思考深度，模型不支持时忽略
+ * @param {object} [options.schema] JSON Schema，模型不支持时退回普通 JSON 模式
+ * @param {boolean} [options.think] 官方 DeepSeek 是否开启思考
+ * @param {AbortSignal} [options.sharedSignal] 已含截止时间的信号；传入后不再另设超时
  */
 export async function requestStructuredJson(profile, apiKey, {
   systemPrompt = "只输出可解析的 JSON。",
   userPrompt,
   temperature = 0.2,
   maxTokens = 8_192,
+  effort = "medium",
+  schema,
+  think = false,
+  timeoutMs = summaryRequestTimeoutMs(profile),
+  timeoutMessage,
+  sharedSignal,
   signal,
   onOutput,
   onProgress,
   label = "模型请求失败"
 }) {
-  if (profile.options?.apiFlavor === "anthropic" || profile.options?.apiFlavor === "gemini") {
-    const promptText = systemPrompt && systemPrompt !== "只输出可解析的 JSON。"
-      ? `${systemPrompt}\n\n${userPrompt}`
-      : userPrompt;
-    const payload = profile.options.apiFlavor === "anthropic"
-      ? await requestAnthropic(profile, apiKey, promptText, maxTokens, signal, {}, label)
-      : await requestGemini(profile, apiKey, promptText, maxTokens, signal, {}, label);
-    const content = extractMessageContent(payload);
-    if (!content) throw new Error("模型没有返回内容。");
-    onProgress?.("receiving");
-    onOutput?.();
-    return JSON.parse(extractJson(content));
-  }
-  const endpoint = apiUrl(profile, "chat/completions", profile.options?.chatEndpoint);
-  const destination = new URL(endpoint);
-  const officialDeepSeek = destination.origin === "https://api.deepseek.com";
-  const timeoutMs = summaryRequestTimeoutMs(profile);
-  const deadline = AbortSignal.timeout(timeoutMs);
-  const generationSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  const timeoutError = () => new Error(`${label}：请求超时（${Math.round(timeoutMs / 1000)} 秒），请稍后重试或换用响应更快的模型。`);
-  let useStream = true;
-  let useResponseFormat = true;
-  let useDeepSeekThinking = officialDeepSeek;
-  let useDeepSeekMaxTokens = officialDeepSeek && Number.isFinite(maxTokens);
+  const deadline = sharedSignal ? undefined : AbortSignal.timeout(timeoutMs);
+  const generationSignal = sharedSignal ?? (signal ? AbortSignal.any([signal, deadline]) : deadline);
+  const timeoutError = () => new Error(timeoutMessage
+    ?? `${label}：请求超时（${Math.round(timeoutMs / 1000)} 秒），请稍后重试或换用响应更快的模型。`);
+  const plan = planModelRequest(profile, { effort, temperature, maxTokens, schema, think });
   let transientRetries = 0;
-  let lastError;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  let contentRetries = 0;
+  while (true) {
     try {
       generationSignal.throwIfAborted();
-      const body = {
-        model: profile.model,
-        temperature,
-        ...(useDeepSeekThinking ? { thinking: { type: "disabled" } } : {}),
-        ...(useDeepSeekMaxTokens ? { max_tokens: maxTokens } : {}),
-        ...(useStream ? { stream: true } : {}),
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt }
-        ]
-      };
-      if (useResponseFormat) body.response_format = { type: "json_object" };
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(useStream ? { Accept: "text/event-stream" } : {}),
-          ...authorizationHeaders(profile, apiKey),
-          ...(profile.options?.headers ?? {})
-        },
-        body: JSON.stringify(body),
-        signal: generationSignal
+      const { url, headers, body } = buildModelRequest(profile, apiKey, plan, {
+        system: systemPrompt,
+        messages: [{ role: "user", content: userPrompt }],
+        schema
       });
+      const response = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: generationSignal });
       if (!response.ok) {
         const bodyText = await response.text();
+        // 网关错误页常是整页 HTML（甚至内联 base64 图片）：统一只留状态码、中文归因与可读摘要。
         const error = new Error(`${label}：${friendlyHttpError(
           response.status,
           bodyText,
           response.headers?.get?.("x-request-id") ?? response.headers?.get?.("request-id")
         )}`);
-        const unsupported = [400, 404, 422].includes(response.status)
-          || /response_format|stream|thinking|max_tokens/i.test(bodyText);
-        if (unsupported && (useStream || useResponseFormat || useDeepSeekThinking || useDeepSeekMaxTokens)) {
-          let matchedSpecific = false;
-          if (/response_format/i.test(bodyText) && useResponseFormat) { useResponseFormat = false; matchedSpecific = true; }
-          if (/stream/i.test(bodyText) && useStream) { useStream = false; matchedSpecific = true; }
-          if (/thinking/i.test(bodyText) && useDeepSeekThinking) { useDeepSeekThinking = false; matchedSpecific = true; }
-          if (/max_tokens/i.test(bodyText) && useDeepSeekMaxTokens) { useDeepSeekMaxTokens = false; matchedSpecific = true; }
-          if (!matchedSpecific) {
-            useStream = false;
-            useResponseFormat = false;
-            useDeepSeekThinking = false;
-            useDeepSeekMaxTokens = false;
-          }
-          error.retry = "immediate";
-        } else if (TRANSIENT_SUMMARY_STATUSES.has(response.status) && transientRetries < 1) {
-          transientRetries += 1;
-          error.retry = "pause";
-        }
+        if (dropRejectedParameters(plan, response.status, bodyText)) error.retry = "immediate";
+        else if (TRANSIENT_SUMMARY_STATUSES.has(response.status)) error.retry = "pause";
         throw error;
       }
       onProgress?.("waiting_body");
-      const content = await readSummaryContent(response, useStream, onOutput, onProgress);
+      const content = await readSummaryContent(response, plan, onOutput, onProgress);
       if (!content) {
-        useStream = false;
-        useResponseFormat = false;
-        const empty = new Error("模型没有返回内容。");
-        empty.retry = "immediate";
+        // 声称支持 SSE 却一个字都不给：退回最小请求体再试。
+        plan.stream = false;
+        plan.format = null;
+        const empty = new Error("总结模型没有返回内容。");
+        empty.code = "bad_content";
         throw empty;
       }
       try {
@@ -1052,184 +1107,70 @@ export async function requestStructuredJson(profile, apiKey, {
       } catch (parseError) {
         // 模型偶尔吐出半截或带多余文字的 JSON：同一请求再要一次，而不是让整条流水线失败。
         const invalid = new Error(`${label}：模型返回的内容不是有效的 JSON。`, { cause: parseError });
-        invalid.retry = "immediate";
+        invalid.code = "bad_content";
         throw invalid;
       }
     } catch (error) {
-      if (signal?.aborted) throw error;
-      if (deadline.aborted || error?.name === "TimeoutError") throw timeoutError();
-      if (error?.code === "length_limit" && useDeepSeekMaxTokens) {
-        useDeepSeekMaxTokens = false;
+      if (signal?.aborted || sharedSignal?.aborted) throw error;
+      // 已经等满上限就别再重试，并把英文 DOMException 换成用户能操作的提示。
+      if (deadline?.aborted || error?.name === "TimeoutError") throw sharedSignal ? error : timeoutError();
+      if (error?.code === "length_limit" && plan.protocol === "openai" && plan.maxTokens) {
+        plan.maxTokens = undefined;
+        error.retry = "immediate";
+      }
+      if ((error?.code === "bad_content" || error?.code === "schema_failed") && contentRetries < 2) {
+        contentRetries += 1;
+        if (error.code === "schema_failed") plan.format = plan.protocol === "anthropic" ? null : "json";
         error.retry = "immediate";
       }
       if (!error.retry && error instanceof TypeError
-        && /fetch failed|network|ECONN|socket|timed out/i.test(String(error.message))
-        && transientRetries < 1) {
+        && /fetch failed|network|ECONN|socket|timed out|terminated/i.test(String(error.message))) error.retry = "pause";
+      if (error.retry === "pause") {
+        if (transientRetries >= 1) throw error;
         transientRetries += 1;
-        error.retry = "pause";
       }
-      if (!error.retry || attempt === 2) throw error;
-      lastError = error;
+      if (!error.retry) throw error;
       onProgress?.("retrying");
       if (error.retry === "pause") {
         try {
           await pauseBeforeRetry(900, generationSignal);
         } catch (abortError) {
-          if (!signal?.aborted && deadline.aborted) throw timeoutError();
+          if (!signal?.aborted && deadline?.aborted) throw timeoutError();
           throw abortError;
         }
       }
     }
   }
-  throw lastError;
 }
 
 /**
- * 调用在线模型生成会议纪要（summary:generate 与导入流水线调用）。副作用：网络请求。
- * apiFlavor 为 anthropic / gemini 时走原生协议，其余走 OpenAI 兼容 chat/completions。
- *
- * OpenAI 兼容路径默认用 SSE 流式：不少企业网关（本次实测的内网 aistore 即如此）
- * 对「整包等响应」有 60 秒硬上限，长会议必然在 60 秒被切成 504；流式响应会持续
- * 吐 token，连接不会被代理按空闲切断（同一提示词实测非流式 504、流式 200/91 秒）。
- * 网关不支持 stream / response_format / max_tokens 时按报错信息逐个去掉并重试；
- * 5xx/429/连接抖动原样重试一次；不认 SSE 但返回整包 JSON 的网关也能兜住。
+ * 整篇一次生成会议纪要（滚动纪要，以及模型装得下整场会议时的终稿）。副作用：网络请求。
  * @param {object} profile LLM 模型档案
  * @param {string} apiKey 经 secrets.mjs 解出的密钥
  * @param {object} input 会议上下文
+ * @param {"low"|"medium"|"high"} effort 终稿的思考深度；滚动纪要固定用低档，保证跟得上会议
  * @returns {Promise<object>} 经 validateSummary 归一化后的纪要对象
  */
-export async function summarizeWithOpenAICompatible(profile, apiKey, input, final = false, signal, onOutput, onProgress = undefined) {
+export async function summarizeWithOpenAICompatible(profile, apiKey, input, final = false, signal, onOutput, onProgress = undefined, effort = "medium") {
   // 终稿按模型窗口放宽：装得下整场会议就不抽样。滚动纪要仍用固定上限，保证每轮都快。
   const { prompt, sources } = buildSummaryRequest(
     input,
     final,
     final ? Math.max(MAX_TRANSCRIPT_PROMPT_CHARS, summaryInputBudgetChars(profile)) : MAX_TRANSCRIPT_PROMPT_CHARS
   );
-  if (profile.options?.apiFlavor === "anthropic" || profile.options?.apiFlavor === "gemini") {
-    const payload = profile.options.apiFlavor === "anthropic"
-      ? await requestAnthropic(profile, apiKey, prompt, 8_192, signal)
-      : await requestGemini(profile, apiKey, prompt, 8_192, signal);
-    const content = extractMessageContent(payload);
-    if (!content) throw new Error("总结模型没有返回内容。");
-    onProgress?.("receiving");
-    onOutput?.();
-    return validateOnlineSummary(JSON.parse(extractJson(content)), sources);
-  }
-  const endpoint = apiUrl(profile, "chat/completions", profile.options?.chatEndpoint);
-  const destination = new URL(endpoint);
-  const officialDeepSeek = destination.origin === "https://api.deepseek.com";
   const timeoutMs = summaryRequestTimeoutMs(profile);
-  // 所有兼容性回退与网络重试共享一个截止时间，避免每次重试再等满五分钟。
-  const deadline = AbortSignal.timeout(timeoutMs);
-  const generationSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  const timeoutError = () => new Error(`总结模型请求超时（${Math.round(timeoutMs / 1000)} 秒）：请稍后重试，或在「设置 → AI 总结」换用响应更快的模型。`);
-  let useStream = true;
-  let useResponseFormat = true;
-  let useDeepSeekThinking = officialDeepSeek;
-  let useDeepSeekMaxTokens = officialDeepSeek;
-  let transientRetries = 0;
-  let lastError;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      generationSignal.throwIfAborted();
-      const body = {
-        model: profile.model,
-        temperature: 0.2,
-        // 官方 DeepSeek 的普通纪要直接写结构化正文；若网关/模型报 thinking 不兼容或触及
-        // max_tokens 上限，则在重试中自动剥离对应参数回退。
-        ...(useDeepSeekThinking ? { thinking: { type: "disabled" } } : {}),
-        ...(useDeepSeekMaxTokens ? { max_tokens: final ? 8_192 : 4_096 } : {}),
-        ...(useStream ? { stream: true } : {}),
-        messages: [
-          { role: "system", content: "只输出可解析的 JSON。" },
-          { role: "user", content: prompt }
-        ]
-      };
-      if (useResponseFormat) body.response_format = { type: "json_object" };
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          // 部分网关依据 Accept 决定是否走 SSE。
-          ...(useStream ? { Accept: "text/event-stream" } : {}),
-          ...authorizationHeaders(profile, apiKey),
-          ...(profile.options?.headers ?? {})
-        },
-        body: JSON.stringify(body),
-        signal: generationSignal
-      });
-      if (!response.ok) {
-        const bodyText = await response.text();
-        // 网关错误页常是整页 HTML（甚至内联 base64 图片），直接拼进错误会把几万字符
-        // 塞进 Toast。统一走 friendlyHttpError：只留状态码、中文归因与可读摘要。
-        const error = new Error(`总结模型请求失败：${friendlyHttpError(
-          response.status,
-          bodyText,
-          response.headers?.get?.("x-request-id") ?? response.headers?.get?.("request-id")
-        )}`);
-        const unsupported = [400, 404, 422].includes(response.status)
-          || /response_format|stream|thinking|max_tokens/i.test(bodyText);
-        if (unsupported && (useStream || useResponseFormat || useDeepSeekThinking || useDeepSeekMaxTokens)) {
-          // 报错点名哪个参数就只去掉哪个；泛化的 400 一次退到最小请求体。
-          let matchedSpecific = false;
-          if (/response_format/i.test(bodyText) && useResponseFormat) { useResponseFormat = false; matchedSpecific = true; }
-          if (/stream/i.test(bodyText) && useStream) { useStream = false; matchedSpecific = true; }
-          if (/thinking/i.test(bodyText) && useDeepSeekThinking) { useDeepSeekThinking = false; matchedSpecific = true; }
-          if (/max_tokens/i.test(bodyText) && useDeepSeekMaxTokens) { useDeepSeekMaxTokens = false; matchedSpecific = true; }
-          if (!matchedSpecific) {
-            useStream = false;
-            useResponseFormat = false;
-            useDeepSeekThinking = false;
-            useDeepSeekMaxTokens = false;
-          }
-          error.retry = "immediate";
-        } else if (TRANSIENT_SUMMARY_STATUSES.has(response.status) && transientRetries < 1) {
-          transientRetries += 1;
-          error.retry = "pause";
-        }
-        throw error;
-      }
-      onProgress?.("waiting_body");
-      const content = await readSummaryContent(response, useStream, onOutput, onProgress);
-      if (!content) {
-        // 声称支持 SSE 却一个 token 都不给：退回最小请求体再试一次。
-        useStream = false;
-        useResponseFormat = false;
-        const empty = new Error("总结模型没有返回内容。");
-        empty.retry = "immediate";
-        throw empty;
-      }
-      return validateOnlineSummary(JSON.parse(extractJson(content)), sources);
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      // AbortSignal.timeout 抛的是 TimeoutError：已经等满上限，别再重试一次，
-      // 但要把英文 DOMException 换成用户能看懂、能操作的提示。
-      if (deadline.aborted || error?.name === "TimeoutError") throw timeoutError();
-      // 主动限制了 max_tokens 却在长会议滚动/终稿里触顶截断：去掉 max_tokens 立即重试一次。
-      if (error?.code === "length_limit" && useDeepSeekMaxTokens) {
-        useDeepSeekMaxTokens = false;
-        error.retry = "immediate";
-      }
-      if (!error.retry && error instanceof TypeError
-        && /fetch failed|network|ECONN|socket|timed out/i.test(String(error.message))
-        && transientRetries < 1) {
-        transientRetries += 1;
-        error.retry = "pause";
-      }
-      if (!error.retry || attempt === 2) throw error;
-      lastError = error;
-      onProgress?.("retrying");
-      if (error.retry === "pause") {
-        try {
-          await pauseBeforeRetry(900, generationSignal);
-        } catch (abortError) {
-          if (!signal?.aborted && deadline.aborted) throw timeoutError();
-          throw abortError;
-        }
-      }
-    }
-  }
-  throw lastError;
+  return validateOnlineSummary(await requestStructuredJson(profile, apiKey, {
+    userPrompt: prompt,
+    maxTokens: final ? 8_192 : 4_096,
+    effort: final ? effort : "low",
+    schema: final ? FINAL_SUMMARY_SCHEMA : ROLLING_SUMMARY_SCHEMA,
+    timeoutMs,
+    timeoutMessage: `总结模型请求超时（${Math.round(timeoutMs / 1000)} 秒）：请稍后重试，或在「设置 → AI 总结」换用响应更快的模型。`,
+    signal,
+    onOutput,
+    onProgress,
+    label: "总结模型请求失败"
+  }), sources);
 }
 
 /**
@@ -1288,9 +1229,13 @@ export async function chatWithMeetingContext(profile, apiKey, { question, histor
       "请直接回答最后一条用户问题。"
     ].join("\n\n");
     const isAnthropic = profile.options.apiFlavor === "anthropic";
-    const response = isAnthropic
-      ? await requestAnthropic(profile, apiKey, prompt, 2_048, signal, { stream: true }, "问答模型请求失败")
-      : await requestGemini(profile, apiKey, prompt, 2_048, signal, { stream: true }, "问答模型请求失败");
+    const response = await sendModelRequest(
+      profile,
+      apiKey,
+      planModelRequest(profile, { effort: "low", temperature: 0.3, json: false }),
+      { messages: [{ role: "user", content: prompt }] },
+      { signal: requestSignal(signal, streamTimeoutMs), label: "问答模型请求失败" }
+    );
     const contentType = response.headers.get("content-type") ?? "";
     const emitGeminiChunk = (chunk) => {
       for (const part of (chunk?.candidates ?? []).flatMap((candidate) => candidate?.content?.parts ?? [])) {
@@ -1325,35 +1270,20 @@ export async function chatWithMeetingContext(profile, apiKey, { question, histor
     return finishOrThrow();
   }
 
-  const endpoint = apiUrl(profile, "chat/completions", profile.options?.chatEndpoint);
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      // 部分网关依据 Accept 头决定是否走 SSE；显式声明避免被当普通 JSON 整包返回。
-      "Accept": "text/event-stream",
-      ...authorizationHeaders(profile, apiKey),
-      ...(profile.options?.headers ?? {})
-    },
-    body: JSON.stringify({
-      model: profile.model,
-      temperature: 0.3,
-      stream: true,
+  // 问答不改动各家模型默认的思考设置，只避开会被拒绝的采样参数。
+  const response = await sendModelRequest(
+    profile,
+    apiKey,
+    { protocol: "openai", stream: true, format: null, temperature: modelCapabilities(profile).sampling ? 0.3 : undefined },
+    {
+      system: systemPrompt,
       messages: [
-        { role: "system", content: systemPrompt },
         ...history.map((item) => ({ role: item.role, content: item.text })),
         { role: "user", content: question }
       ]
-    }),
-    signal: requestSignal(signal, streamTimeoutMs)
-  });
-  if (!response.ok) {
-    throw new Error(`问答模型请求失败：${friendlyHttpError(
-      response.status,
-      await response.text(),
-      response.headers.get("x-request-id") ?? response.headers.get("request-id")
-    )}`);
-  }
+    },
+    { signal: requestSignal(signal, streamTimeoutMs), label: "问答模型请求失败" }
+  );
   const contentType = response.headers.get("content-type") ?? "";
   if (contentType.includes("text/event-stream")) {
     for await (const data of sseDataLines(response)) {
@@ -1434,16 +1364,12 @@ export async function generateVisualSummaryWithOpenAICompatible(profile, apiKey,
   const generationSignal = requestSignal(signal, timeoutMs);
   const metadata = { sourceSummaryUpdatedAt: input.summary?.updatedAt, providerProfileId: profile.id };
   try {
-    const first = normalizeGeneratedVisualLayout(JSON.parse(extractJson(
-      await requestVisualSummaryContent(profile, apiKey, prompt, generationSignal)
-    )));
+    const first = normalizeGeneratedVisualLayout(await requestVisualSummary(profile, apiKey, prompt, generationSignal));
     if (!first.needsRetry) return validateVisualSummary(first.draft, metadata);
 
     // 卡片和结论的结构较简单。重试只读取同一份普通纪要，且共用首次生成的截止时间。
     const retryPrompt = `${prompt}\n\n上次有章节缺少布局数据。本次只用 cards 或 callout。每个章节必须有非空 cards 数组或非空 callout 字符串；无法从普通纪要找到内容的章节请省略。`;
-    const retry = normalizeGeneratedVisualLayout(JSON.parse(extractJson(
-      await requestVisualSummaryContent(profile, apiKey, retryPrompt, generationSignal)
-    )));
+    const retry = normalizeGeneratedVisualLayout(await requestVisualSummary(profile, apiKey, retryPrompt, generationSignal));
     if (retry.needsRetry) throw new Error("总结模型没有为部分章节返回可展示的内容，请重试生成视觉纪要。");
     return validateVisualSummary(retry.draft, metadata);
   } catch (error) {
@@ -1454,85 +1380,15 @@ export async function generateVisualSummaryWithOpenAICompatible(profile, apiKey,
   }
 }
 
-async function requestVisualSummaryContent(profile, apiKey, prompt, signal) {
-  let content;
-  if (profile.options?.apiFlavor === "anthropic" || profile.options?.apiFlavor === "gemini") {
-    const payload = profile.options.apiFlavor === "anthropic"
-      ? await requestAnthropic(profile, apiKey, prompt, 8_192, signal)
-      : await requestGemini(profile, apiKey, prompt, 8_192, signal);
-    content = extractMessageContent(payload);
-  } else {
-    const endpoint = apiUrl(profile, "chat/completions", profile.options?.chatEndpoint);
-    // 与普通纪要共用流式策略：企业网关对整包响应常有 60 秒硬上限，视觉纪要
-    // 也必须用 SSE 才能跑完。网关不支持 stream 时按报错回退到最小请求体。
-    let useStream = true;
-    let useResponseFormat = true;
-    let transientRetries = 0;
-    let lastError;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        signal.throwIfAborted();
-        const body = {
-          model: profile.model,
-          temperature: 0.15,
-          ...(useStream ? { stream: true } : {}),
-          messages: [
-            { role: "system", content: "只输出符合要求的视觉纪要 JSON。" },
-            { role: "user", content: prompt }
-          ]
-        };
-        if (useResponseFormat) body.response_format = { type: "json_object" };
-        const response = await fetch(endpoint, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...(useStream ? { Accept: "text/event-stream" } : {}),
-            ...authorizationHeaders(profile, apiKey),
-            ...(profile.options?.headers ?? {})
-          },
-          body: JSON.stringify(body),
-          signal
-        });
-        if (!response.ok) {
-          const bodyText = await response.text();
-          const error = new Error(`视觉纪要模型请求失败：${friendlyHttpError(
-            response.status,
-            bodyText,
-            response.headers?.get?.("x-request-id") ?? response.headers?.get?.("request-id")
-          )}`);
-          const unsupported = [400, 404, 422].includes(response.status)
-            || /response_format|stream/i.test(bodyText);
-          if (unsupported && (useStream || useResponseFormat)) {
-            if (/response_format/i.test(bodyText)) useResponseFormat = false;
-            if (/stream/i.test(bodyText) || !/response_format|stream/i.test(bodyText)) {
-              useStream = false;
-              useResponseFormat = false;
-            }
-            error.retry = "immediate";
-          } else if (TRANSIENT_SUMMARY_STATUSES.has(response.status) && transientRetries < 1) {
-            transientRetries += 1;
-            error.retry = "pause";
-          }
-          throw error;
-        }
-        content = await readSummaryContent(response, useStream);
-        if (content) break;
-        useStream = false;
-        useResponseFormat = false;
-        const empty = new Error("视觉纪要模型没有返回内容。");
-        empty.retry = "immediate";
-        throw empty;
-      } catch (error) {
-        if (signal?.aborted || !error.retry || attempt === 2) throw error;
-        lastError = error;
-        if (error.retry === "pause") await pauseBeforeRetry(900, signal);
-      }
-    }
-    if (!content && lastError) throw lastError;
-  }
-  if (!content) throw new Error("视觉纪要模型没有返回内容。");
-  return content;
-}
+/** 首次生成与布局补齐共用同一个已含截止时间的信号。 */
+const requestVisualSummary = (profile, apiKey, prompt, sharedSignal) => requestStructuredJson(profile, apiKey, {
+  systemPrompt: "只输出符合要求的视觉纪要 JSON。",
+  userPrompt: prompt,
+  temperature: 0.15,
+  effort: "low",
+  sharedSignal,
+  label: "视觉纪要模型请求失败"
+});
 
 /** 按中英文句末标点（。！？!?…）切分句子，供本地规则纪要做句子级匹配。 */
 function splitSentences(text) {
@@ -2373,38 +2229,23 @@ async function testLlmProfileConnection(profile, apiKey) {
       visualSummaryVerifiedFingerprint: visualSummaryProfileFingerprint(profile)
     };
   }
-  if (profile.options?.apiFlavor === "anthropic" || profile.options?.apiFlavor === "gemini") {
-    const payload = profile.options.apiFlavor === "anthropic"
-      ? await requestAnthropic(profile, apiKey, "只回复 OK", 16)
-      : await requestGemini(profile, apiKey, "只回复 OK", 16);
-    if (!extractMessageContent(payload)) throw new Error("连接成功，但模型没有返回消息内容。");
-    return { ok: true, message: "模型调用成功，原生接口可用。" };
-  }
-  const response = await fetch(apiUrl(profile, "chat/completions", profile.options?.chatEndpoint), {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...authorizationHeaders(profile, apiKey),
-      ...(profile.options?.headers ?? {})
+  const native = modelProtocol(profile) !== "openai";
+  // 会思考的模型先写思考内容，只给几个字的输出上限会得到空回复，被误判为接口不兼容。
+  const response = await sendModelRequest(
+    profile,
+    apiKey,
+    {
+      ...planModelRequest(profile, { effort: "low", json: false, stream: false }),
+      thinking: undefined,
+      maxTokens: native ? 2_048 : undefined
     },
-    body: JSON.stringify({
-      model: profile.model,
-      messages: [{ role: "user", content: "只回复 OK" }],
-      max_tokens: 4,
-      temperature: 0
-    }),
-    signal: AbortSignal.timeout(20_000)
-  });
-  if (!response.ok) {
-    throw new Error(friendlyHttpError(
-      response.status,
-      await response.text(),
-      response.headers.get("x-request-id") ?? response.headers.get("request-id")
-    ));
+    { messages: [{ role: "user", content: "只回复 OK" }] },
+    { signal: AbortSignal.timeout(60_000) }
+  );
+  if (!extractMessageContent(await response.json())) {
+    throw new Error(native ? "连接成功，但模型没有返回消息内容。" : "连接成功，但模型没有返回兼容的消息内容。");
   }
-  const payload = await response.json();
-  if (!extractMessageContent(payload)) throw new Error("连接成功，但模型没有返回兼容的消息内容。");
-  return { ok: true, message: "模型调用成功，接口兼容。" };
+  return { ok: true, message: native ? "模型调用成功，原生接口可用。" : "模型调用成功，接口兼容。" };
 }
 
 export async function testModelProfile(profile, apiKey) {
@@ -2647,6 +2488,7 @@ function extractMessageContent(payload, depth = 0) {
   }
   if (Array.isArray(payload.candidates)) {
     return payload.candidates.flatMap((candidate) => candidate?.content?.parts ?? [])
+      .filter((part) => part?.thought !== true)
       .map((part) => part?.text ?? "")
       .join("");
   }
