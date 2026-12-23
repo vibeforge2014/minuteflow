@@ -125,7 +125,7 @@ struct TaskModelSettingsView: View {
 
           HStack {
             Button("保存密钥") {
-              saveKey(apiKey, account: keychainAccount)
+              Task { await saveKeyAndAskConsent() }
             }
             .buttonStyle(.borderless)
             .disabled(apiKey.isEmpty)
@@ -329,9 +329,9 @@ struct TaskModelSettingsView: View {
   private var footerText: String {
     switch task {
     case .summary:
-      "密钥仅保存在系统钥匙串。AI 问答复用此模型，只发送当前会议的纪要与转录文本。"
+      "密钥仅保存在系统钥匙串。AI 问答与校对复用此模型；发送会议内容前会征得你同意。"
     case .transcription:
-      "密钥仅保存在系统钥匙串。使用 OpenAI 兼容的 /audio/transcriptions 接口。"
+      "密钥仅保存在系统钥匙串。使用 OpenAI 兼容的 /audio/transcriptions 接口；发送录音前会征得你同意。"
     }
   }
 
@@ -357,11 +357,29 @@ struct TaskModelSettingsView: View {
         try KeychainService().save(key, account: account)
         if task == .summary { preferences.summaryProvider = .openAICompatible }
       }
-      statusMessage = "已安全保存到系统钥匙串"
+      statusMessage = Self.keySavedMessage
     } catch {
       statusMessage = error.localizedDescription
     }
   }
+
+  /// 保存密钥后随即说明会发送什么并征得同意，之后录音中的自动纪要才能直接运行。
+  private func saveKeyAndAskConsent() async {
+    saveKey(apiKey, account: keychainAccount)
+    let savedMessage = statusMessage
+    guard savedMessage == Self.keySavedMessage else { return }
+    // 先问同意，再显示保存结果，避免两个弹窗叠在一起。
+    statusMessage = nil
+    do {
+      try await RemoteAIConsent.shared.require(
+        task == .summary ? .text : .audio, baseURL: baseURLBinding.wrappedValue)
+      statusMessage = savedMessage
+    } catch {
+      statusMessage = "密钥已保存。你同意之前，不会发送会议内容。"
+    }
+  }
+
+  private static let keySavedMessage = "已安全保存到系统钥匙串"
 
   /// 先保存 Key，再用一次最小请求验证连通性（总结任务走纪要通道并顺带
   /// 验证视觉结构）。

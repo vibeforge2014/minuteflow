@@ -323,6 +323,12 @@ struct SettingsView: View {
       Label("API Key 仅保存在系统钥匙串", systemImage: "key.fill")
       Label("iOS 仅录制麦克风，不捕获其他 App 的系统音频", systemImage: "iphone")
       NavigationLink {
+        RemoteAIConsentView()
+      } label: {
+        Label("第三方 AI 授权", systemImage: "hand.raised")
+      }
+      .accessibilityIdentifier("remote-ai-consent")
+      NavigationLink {
         RecentlyDeletedView()
       } label: {
         Label("最近删除", systemImage: "trash")

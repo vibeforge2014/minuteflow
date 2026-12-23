@@ -78,6 +78,7 @@ struct RemoteWhisperService {
     guard let endpoint = endpoint(baseURL: preferences.transcriptionBaseURL) else {
       throw RemoteWhisperError.invalidEndpoint
     }
+    try await RemoteAIConsent.shared.require(.audio, baseURL: preferences.transcriptionBaseURL)
 
     // 优先请求 verbose_json 获取时间片；明确不支持该格式的兼容网关退回普通 JSON。
     let responseFormats: [String?] = ["verbose_json", nil]

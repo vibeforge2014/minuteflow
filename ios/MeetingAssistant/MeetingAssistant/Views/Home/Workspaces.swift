@@ -47,14 +47,13 @@ struct PhoneWorkspaceView: View {
         }
       }
       // 截图驱动：UI_TESTING_INITIAL=minutes/transcript/chat 时直接进入第一场会议（Release 下为空操作）。
-      .task {
+      // 演示会议在首帧之后才写入，任务要随列表从空变为非空重新执行，否则只会看到启动时的空列表。
+      .task(id: meetings.isEmpty) {
         guard let route = UITestingLauncher.initialRoute,
-          ["minutes", "transcript", "chat"].contains(route.rawValue)
+          ["minutes", "transcript", "chat"].contains(route.rawValue),
+          let first = meetings.first
         else { return }
-        for _ in 0..<50 where meetings.isEmpty {
-          try? await Task.sleep(for: .milliseconds(100))
-        }
-        if let first = meetings.first { appState.open(meetingID: first.id) }
+        appState.open(meetingID: first.id)
       }
     }
   }

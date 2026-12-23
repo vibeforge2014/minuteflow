@@ -318,7 +318,12 @@ struct OnboardingView: View {
         Button("继续") {
           do {
             try saveTranscriptionConfiguration()
-            advance()
+            guard preferences.transcriptionProvider == .remoteWhisper else { return advance() }
+            // 不同意也可以继续，首次使用时会再问。
+            Task {
+              try? await RemoteAIConsent.shared.require(.audio, baseURL: preferences.transcriptionBaseURL)
+              advance()
+            }
           } catch { errorMessage = error.localizedDescription }
         }
         .buttonStyle(.borderedProminent)
@@ -329,7 +334,10 @@ struct OnboardingView: View {
         Button("保存并完成") {
           do {
             try saveSummaryConfiguration()
-            preferences.hasCompletedOnboarding = true
+            Task {
+              try? await RemoteAIConsent.shared.require(.text, baseURL: preferences.summaryBaseURL)
+              preferences.hasCompletedOnboarding = true
+            }
           } catch { errorMessage = error.localizedDescription }
         }
         .buttonStyle(.borderedProminent)
