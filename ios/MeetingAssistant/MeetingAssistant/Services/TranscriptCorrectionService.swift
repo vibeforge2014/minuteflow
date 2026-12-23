@@ -555,6 +555,7 @@ enum TranscriptCorrectionService {
     guard let endpoint = TranscriptCorrectionClient.endpoint(baseURL: preferences.summaryBaseURL) else {
       throw SummaryServiceError.invalidEndpoint
     }
+    try await RemoteAIConsent.shared.require(.text, baseURL: preferences.summaryBaseURL)
     let client = TranscriptCorrectionClient(endpoint: endpoint, apiKey: apiKey, model: preferences.summaryModel)
 
     let ordered = meeting.orderedSegments

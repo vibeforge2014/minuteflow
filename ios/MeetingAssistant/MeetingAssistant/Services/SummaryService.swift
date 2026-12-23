@@ -53,6 +53,8 @@ struct SummaryService {
 
   /// 网络会话配置（测试注入桩协议用）。
   var sessionConfiguration: URLSessionConfiguration = .ephemeral
+  /// 第三方 AI 授权（测试可注入）。
+  var consent: RemoteAIConsent = .shared
 
   // MARK: - 请求/响应 DTO
 
@@ -108,7 +110,8 @@ struct SummaryService {
   ///   - preferences: 决定远程接口参数。
   /// - Returns: 结构化的 SummaryDraft。
   /// - 副作用：读取 Keychain API Key 并流式请求总结模型。
-  func summarize(
+  /// - 仅供连接测试发送内置示例；真实会议内容走 completeJSON，发送前会检查授权。
+  private func summarize(
     transcript: String,
     notes: String,
     preferences: AppPreferences
@@ -179,6 +182,7 @@ struct SummaryService {
     guard preferences.visualSummaryIsVerified else {
       throw SummaryServiceError.visualSummaryNotVerified
     }
+    try await consent.require(.text, baseURL: preferences.summaryBaseURL)
     return try await requestVisualSummary(
       title: title,
       participants: participants,
@@ -238,6 +242,7 @@ struct SummaryService {
     temperature: Double = 0.2
   ) async throws -> String {
     let context = try chatContext(preferences: preferences)
+    try await consent.require(.text, baseURL: preferences.summaryBaseURL)
     let content = try await requestChatCompletion(
       endpoint: context.endpoint,
       apiKey: context.apiKey,

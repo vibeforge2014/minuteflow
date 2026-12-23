@@ -27,6 +27,9 @@ enum MeetingSummaryRunner {
     preferences: AppPreferences,
     onStage: @escaping @MainActor (String) -> Void
   ) async throws -> SummaryOutcome {
+    // 先确认配置与授权：后面的自动校对会忽略失败，不能让它吞掉「不允许」后再问一次。
+    _ = try SummaryService().chatContext(preferences: preferences)
+    try await RemoteAIConsent.shared.require(.text, baseURL: preferences.summaryBaseURL)
     let quality: ProcessingQuality = meeting.status == .recording ? .fast : preferences.processingQuality
     // 与桌面端一致：标准/高精度档生成会后纪要前，若转写尚未校对，先自动跑一轮 AI 校对
     // （保留原稿可恢复）；校对失败不阻断纪要生成。
@@ -120,6 +123,8 @@ final class FinalSummaryCenter {
           self?.stages[id] = stage
         }
       } catch is CancellationError {
+      } catch RemoteAIConsentError.declined {
+        // 用户刚选择了不允许，不再重复提示；保留「继续录音」的提示条。
       } catch {
         if !Task.isCancelled {
           appState.showToast("最终纪要未能生成：\(error.localizedDescription)", tone: .warning)
