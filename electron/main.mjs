@@ -42,6 +42,7 @@ import { installCrashGuard } from "./services/crash-guard.mjs";
 import { recoverInterruptedRecordings } from "./services/recording-recovery.mjs";
 import {
   appleSpeechDefaultProfile,
+  checkAppleSpeech,
   shouldSeedAppleSpeechProfile
 } from "./services/apple-speech.mjs";
 import { managedFfmpegPath } from "./services/local-models.mjs";
@@ -130,7 +131,9 @@ app.whenReady().then(async () => {
   // 出厂初始化最多一次。用户删除最后一个档案后，空列表是合法状态。
   if (process.platform === "darwin" && !preferences.appleSpeechBootstrapCompleted) {
     const sttCount = listModelProfiles().filter((profile) => profile.kind === "stt").length;
-    if (shouldSeedAppleSpeechProfile(process.platform, sttCount, preferences.appleSpeechBootstrapCompleted)) {
+    // 只读能力检查，不弹权限框；限时 5 秒，避免拖慢首次开窗。
+    const support = sttCount === 0 ? await checkAppleSpeech(preferences.transcriptionLanguage, 5_000) : undefined;
+    if (shouldSeedAppleSpeechProfile(process.platform, sttCount, preferences.appleSpeechBootstrapCompleted, support)) {
       saveModelProfile(appleSpeechDefaultProfile());
     }
     await persistPreferences({ ...preferences, appleSpeechBootstrapCompleted: true }).catch((error) => {

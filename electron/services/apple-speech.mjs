@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
+import { APPLE_ON_DEVICE_UNSUPPORTED } from "../../shared/transcription-options.mjs";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -22,8 +23,12 @@ const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
  * 出厂默认判定：macOS 且用户还没有任何 stt 档案时，预启用 Apple 语音识别，
  * 让新装用户第一次录音即实时转写（零下载零配置）。已有 Whisper/在线配置的老用户
  * 与非 macOS 平台不受影响。
+ * 系统明确表示不能在本机识别时不预置：默认设置不上传音频，预置后每段录音都会识别失败，
+ * 引导却显示已配置。检查本身没有结果时仍预置，真正识别时 helper 会再拦一次。
+ * @param {{available: boolean, supportsOnDevice?: boolean}} [support] checkAppleSpeech 的结果
  */
-export function shouldSeedAppleSpeechProfile(platform, sttProfileCount, initialized = false) {
+export function shouldSeedAppleSpeechProfile(platform, sttProfileCount, initialized = false, support = undefined) {
+  if (support?.available && support.supportsOnDevice === false) return false;
   return platform === "darwin" && sttProfileCount === 0 && !initialized;
 }
 
@@ -122,11 +127,18 @@ export function parseHelperOutput(stdout) {
   };
 }
 
+/** 解析 check 模式的输出：它没有转写文本，不能交给 parseHelperOutput（会被当成 no_speech）。 */
+export function parseCheckOutput(stdout) {
+  const payload = JSON.parse(stdout.trim().split("\n").filter(Boolean).pop() ?? "");
+  if (payload?.ok !== true) throw new Error(payload?.message || "Apple 语音识别检查失败。");
+  return payload;
+}
+
 /**
  * 运行 helper 一次（check 或 transcribe），带硬超时与取消支持。
  * @returns {Promise<object>} 解析后的 JSON payload
  */
-function runHelper(helperPath, args, timeoutMs, signal) {
+function runHelper(helperPath, args, timeoutMs, signal, parse = parseHelperOutput) {
   return new Promise((resolve, reject) => {
     let stdout = "";
     let stderr = "";
@@ -152,7 +164,7 @@ function runHelper(helperPath, args, timeoutMs, signal) {
     child.once("error", (error) => finish(() => reject(error)));
     child.once("close", () => finish(() => {
       try {
-        resolve(parseHelperOutput(stdout));
+        resolve(parse(stdout));
       } catch (error) {
         if (stderr.trim()) {
           error.message = `${error.message}（${stderr.trim().slice(0, 200)}）`;
@@ -178,14 +190,14 @@ export function speechFixturePath() {
  * 检查 Apple Speech 在当前机器的可用性（权限状态 + 语言支持）。
  * 不触发权限弹窗：notDetermined 只如实上报，由设置页测试按钮在用户主动时触发。
  */
-export async function checkAppleSpeech(language = "zh-CN") {
+export async function checkAppleSpeech(language = "zh-CN", timeoutMs = 45_000) {
   const helperPath = appleSpeechHelperPath();
   if (!helperPath) {
     return { available: false, reason: "missing_helper" };
   }
   const locale = mapLanguageToLocale(language);
   try {
-    const payload = await runHelper(helperPath, ["check", "--locale", locale], 45_000);
+    const payload = await runHelper(helperPath, ["check", "--locale", locale], timeoutMs, undefined, parseCheckOutput);
     return {
       available: true,
       locale,
@@ -219,6 +231,7 @@ export async function transcribeWithAppleSpeech(profile, audio, fileName, langua
   const prepared = await options.prepareAudio
     ? await options.prepareAudio(audio, fileName)
     : { audio, fileName };
+  const locale = mapLanguageToLocale(language);
   const token = randomUUID();
   const inputPath = path.join(tmpdir(), `mf-speech-${token}.wav`);
   await mkdir(tmpdir(), { recursive: true });
@@ -226,7 +239,7 @@ export async function transcribeWithAppleSpeech(profile, audio, fileName, langua
   try {
     // 单块识别时限：默认 55 秒（8–10 秒块），导入的 30 秒长块由调用方放宽到 100 秒。
     const timeoutMs = Math.min(Math.max(Number(options.timeoutMs) || 55_000, 10_000), 300_000);
-    const args = ["transcribe", inputPath, "--locale", mapLanguageToLocale(language), "--timeout", String(Math.round(timeoutMs / 1000))];
+    const args = ["transcribe", inputPath, "--locale", locale, "--timeout", String(Math.round(timeoutMs / 1000))];
     if (options.allowServer) args.push("--allow-server");
     const payload = await runHelper(helperPath, args, timeoutMs + 10_000, options.signal);
     return {
@@ -240,6 +253,9 @@ export async function transcribeWithAppleSpeech(profile, audio, fileName, langua
     // 常见环境问题给出可行动文案；超时兜底提示听写资源。
     if (error.appleSpeechCode === "timeout") {
       error.message = "Apple 语音识别超时。请到 系统设置 → 键盘 → 听写 下载对应语言的离线资源后重试。";
+    }
+    if (error.appleSpeechCode === "on_device_unsupported") {
+      error.message = `${APPLE_ON_DEVICE_UNSUPPORTED}（${locale}），音频没有发送。请在「设置 → 转录设置 → Apple 语音识别」打开「使用 Apple 在线识别」（音频会发送至 Apple），或改用本地 Whisper。`;
     }
     throw error;
   } finally {

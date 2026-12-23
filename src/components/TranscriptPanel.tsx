@@ -61,6 +61,7 @@ import type { WorkspaceStage } from "../lib/workspace";
 import { mergeTranscriptResult } from "../lib/meeting-merge";
 import { createBottomFollower } from "../lib/motion";
 import { useMeetingRefine, useRefineStore } from "../store/refineStore";
+import { isAppleOnDeviceUnsupported } from "../../shared/transcription-options.mjs";
 
 export interface TranscriptJump {
   ms: number;
@@ -105,6 +106,8 @@ interface TranscriptViewProps {
 }
 
 export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, splitWorkspace = stage === "live", onChange, onPatch, playbackMs = 0, playbackPlaying = false, onSeek, emptyActionLabel, onEmptyAction, jumpTarget, summaryBusy, transcriptionFailure, transcriptionIsLocal = false, onUseLocalWhisper, onChooseTranscriptionService, onDismissTranscriptionFailure, onRetryImport, onCancelImport, onSkipDiarization, onRetranscribe, onConfigureTranscription }: TranscriptViewProps) {
+  /** 所选语言不能在本机识别：横幅直接给出完整处理办法，不套用网络或密钥的说法。 */
+  const appleOnDeviceUnsupported = isAppleOnDeviceUnsupported(transcriptionFailure?.message);
   /** 段落批量改写（查找替换 / 撤销）走 store：在最新转写上执行，不会被渲染快照覆盖。 */
   const patchTranscript = useMeetingStore((state) => state.patchTranscript);
   /** 正在重命名的说话人 id（显示浮层输入框）。 */
@@ -1045,15 +1048,19 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
         <section className="transcription-failure content-status-enter" role="alert">
           <span className="transcription-failure__icon"><WarningCircle size={19} weight="fill" /></span>
           <div className="transcription-failure__body">
-            <strong>{transcriptionIsLocal ? "本地转写暂时没有结果" : "在线转写暂时不可用"}</strong>
-            <p>
-              {transcriptionIsLocal
-                ? "本机模型可能尚未下载完成或正在加载。"
-                : "网络、密钥或服务额度可能有问题。"}
-              连续 {transcriptionFailure.consecutive} 次转写没有结果，录音和音频存档不受影响。
-              {!transcriptionIsLocal && stage === "live" ? "改用本地 Whisper 会从下一段起生效。" : ""}
-            </p>
-            {transcriptionFailure.message && (
+            <strong>{appleOnDeviceUnsupported ? "实时转写不可用" : transcriptionIsLocal ? "本地转写暂时没有结果" : "在线转写暂时不可用"}</strong>
+            {appleOnDeviceUnsupported ? (
+              <p>{transcriptionFailure.message}录音不受影响；换好转写方式后，漏掉的内容会在录音结束后补转。</p>
+            ) : (
+              <p>
+                {transcriptionIsLocal
+                  ? "本机模型可能尚未下载完成或正在加载。"
+                  : "网络、密钥或服务额度可能有问题。"}
+                连续 {transcriptionFailure.consecutive} 次转写没有结果，录音和音频存档不受影响。
+                {!transcriptionIsLocal && stage === "live" ? "改用本地 Whisper 会从下一段起生效。" : ""}
+              </p>
+            )}
+            {transcriptionFailure.message && !appleOnDeviceUnsupported && (
               <small title={transcriptionFailure.message}>{transcriptionFailure.message}</small>
             )}
             <div className="transcription-failure__actions">
@@ -1061,7 +1068,7 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
                 {transcriptionIsLocal ? "检查本地 Whisper" : "改用本地 Whisper"}
               </button>
               <button type="button" className="button button--small" onClick={onChooseTranscriptionService}>
-                {transcriptionIsLocal ? "改用在线服务" : "更换转写服务"}
+                {appleOnDeviceUnsupported ? "打开 Apple 语音识别设置" : transcriptionIsLocal ? "改用在线服务" : "更换转写服务"}
               </button>
               <button type="button" className="text-button" onClick={onDismissTranscriptionFailure}>暂时忽略</button>
             </div>

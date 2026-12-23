@@ -6,7 +6,7 @@
 //
 // stdout 恒为单行 JSON：
 //   成功 {"ok":true,"onDeviceUsed":true,"text":"…","segments":[{"start":0,"end":480,"text":"好的"},…]}
-//   失败 {"ok":false,"code":"not_authorized|locale_unsupported|timeout|read_failed|…","message":"…"}
+//   失败 {"ok":false,"code":"not_authorized|locale_unsupported|on_device_unsupported|timeout|read_failed|…","message":"…"}
 // 时间戳一律毫秒；check 模式输出 {"ok":true,"authorization":"authorized","supportsOnDevice":true}。
 //
 // 实现要点（实测踩坑）：主线程必须持续运转 RunLoop，Speech 框架的回调才会送达——
@@ -68,17 +68,8 @@ while index < args.count {
   index += 1
 }
 
-// 授权：notDetermined 时发起请求并等 TCC 弹窗结果（归属父 app 的
-// NSSpeechRecognitionUsageDescription）；denied/restricted 直接给出可读错误。
 var status = SFSpeechRecognizer.authorizationStatus()
-if status == .notDetermined {
-  SFSpeechRecognizer.requestAuthorization { _ in }
-  let deadline = Date().addingTimeInterval(30)
-  while Date() < deadline && SFSpeechRecognizer.authorizationStatus() == .notDetermined {
-    RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.1))
-  }
-  status = SFSpeechRecognizer.authorizationStatus()
-}
+// check 只读能力，首次启动时也会调用：必须排在授权请求之前，不能弹系统权限框。
 if command == "check" {
   guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale)) else {
     emit(["ok": true, "authorization": String(describing: status), "supportsOnDevice": false, "localeAvailable": false])
@@ -89,6 +80,16 @@ if command == "check" {
     "supportsOnDevice": recognizer.supportsOnDeviceRecognition,
     "localeAvailable": recognizer.isAvailable
   ])
+}
+// 授权：notDetermined 时发起请求并等 TCC 弹窗结果（归属父 app 的
+// NSSpeechRecognitionUsageDescription）；denied/restricted 直接给出可读错误。
+if status == .notDetermined {
+  SFSpeechRecognizer.requestAuthorization { _ in }
+  let deadline = Date().addingTimeInterval(30)
+  while Date() < deadline && SFSpeechRecognizer.authorizationStatus() == .notDetermined {
+    RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.1))
+  }
+  status = SFSpeechRecognizer.authorizationStatus()
 }
 guard status == .authorized else {
   fail("not_authorized", "macOS 语音识别权限未开启。请在 系统设置 → 隐私与安全性 → 语音识别 中允许 MinuteFlow。")
@@ -105,6 +106,11 @@ guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: locale)) el
 if !recognizer.isAvailable {
   fail("locale_unsupported", "语音识别「\(locale)」当前不可用，请稍后重试。")
 }
+// 隐私边界：用户没有打开在线识别时，音频不能离开设备。系统只在支持本机识别时才遵守
+// requiresOnDeviceRecognition，不支持时会忽略它并改走 Apple 服务器，所以必须在创建任务前退出。
+if !allowServer && !recognizer.supportsOnDeviceRecognition {
+  fail("on_device_unsupported", "此 Mac 无法在本机识别「\(locale)」，且未打开在线识别。")
+}
 
 let url = URL(fileURLWithPath: wavPath)
 let request = SFSpeechURLRecognitionRequest(url: url)
@@ -112,12 +118,10 @@ request.shouldReportPartialResults = true
 if #available(macOS 13.0, *) {
   request.addsPunctuation = true
 }
-let onDeviceCapable = recognizer.supportsOnDeviceRecognition
-if onDeviceCapable && !allowServer {
-  // 默认强制本机识别：离线可用、音频不出设备。资源缺失时任务会静默停滞，
-  // 由下方超时兜底并提示用户到系统设置下载听写资源。
-  request.requiresOnDeviceRecognition = true
-}
+// 默认强制本机识别：离线可用、音频不出设备。资源缺失时任务会静默停滞，
+// 由下方超时兜底并提示用户到系统设置下载听写资源。
+let onDeviceOnly = !allowServer
+request.requiresOnDeviceRecognition = onDeviceOnly
 
 final class Collector: @unchecked Sendable {
   var segments: [[String: Any]] = []
@@ -162,7 +166,7 @@ if !finished.isFinished {
   if partialText.isEmpty {
     fail("timeout", "语音识别超时。若反复出现，请在 系统设置 → 键盘 → 听写 中下载「\(locale)」的离线资源。")
   }
-  emit(["ok": true, "onDeviceUsed": onDeviceCapable, "text": partialText, "segments": collector.segments, "partial": true])
+  emit(["ok": true, "onDeviceUsed": onDeviceOnly, "text": partialText, "segments": collector.segments, "partial": true])
 }
 collector.lock.lock()
 defer { collector.lock.unlock() }
@@ -173,7 +177,7 @@ if let message = collector.errorMessage {
   if !collector.text.isEmpty {
     emit([
       "ok": true,
-      "onDeviceUsed": onDeviceCapable,
+      "onDeviceUsed": onDeviceOnly,
       "text": collector.text,
       "segments": collector.segments,
       "partial": true
@@ -184,7 +188,7 @@ if let message = collector.errorMessage {
 }
 emit([
   "ok": true,
-  "onDeviceUsed": onDeviceCapable,
+  "onDeviceUsed": onDeviceOnly,
   "text": collector.text,
   "segments": collector.segments
 ])

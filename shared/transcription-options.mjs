@@ -1,4 +1,14 @@
 /** Per-profile transcription settings shared by renderer and main process. */
+
+/**
+ * 未打开在线识别、系统又不能在本机识别所选语言时的错误文案开头。IPC 只保留错误文字，
+ * 渲染层靠这段文字认出它：重试不会恢复，需要用户改设置。
+ */
+export const APPLE_ON_DEVICE_UNSUPPORTED = "Apple 语音识别无法在本机识别所选语言";
+export function isAppleOnDeviceUnsupported(message) {
+  return String(message ?? "").includes(APPLE_ON_DEVICE_UNSUPPORTED);
+}
+
 export function transcriptionComputeMode(value) {
   return value === "cpu" || value === "gpu" ? value : "auto";
 }

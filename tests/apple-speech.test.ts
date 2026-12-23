@@ -4,7 +4,7 @@
  *
  */
 import { describe, expect, it } from "vitest";
-import { mapLanguageToLocale, parseHelperOutput, shouldSeedAppleSpeechProfile } from "../electron/services/apple-speech.mjs";
+import { mapLanguageToLocale, parseCheckOutput, parseHelperOutput, shouldSeedAppleSpeechProfile } from "../electron/services/apple-speech.mjs";
 
 describe("mapLanguageToLocale", () => {
   it("空值与 auto 默认中文（首发语言优先级）", () => {
@@ -123,5 +123,20 @@ describe("shouldSeedAppleSpeechProfile（出厂默认）", () => {
     expect(shouldSeedAppleSpeechProfile("darwin", 0, true)).toBe(false);
     expect(shouldSeedAppleSpeechProfile("win32", 0)).toBe(false);
     expect(shouldSeedAppleSpeechProfile("linux", 0)).toBe(false);
+  });
+
+  it("系统明确不能在本机识别时不预置；检查没有结果时照常预置", () => {
+    expect(shouldSeedAppleSpeechProfile("darwin", 0, false, { available: true, supportsOnDevice: false })).toBe(false);
+    expect(shouldSeedAppleSpeechProfile("darwin", 0, false, { available: true, supportsOnDevice: true })).toBe(true);
+    expect(shouldSeedAppleSpeechProfile("darwin", 0, false, { available: false })).toBe(true);
+    expect(shouldSeedAppleSpeechProfile("win32", 0, false, { available: false })).toBe(false);
+  });
+});
+
+describe("parseCheckOutput", () => {
+  it("能力检查没有转写文本也能解析，不会被当成没有语音", () => {
+    expect(parseCheckOutput('{"ok":true,"supportsOnDevice":false,"localeAvailable":true}\n'))
+      .toMatchObject({ supportsOnDevice: false, localeAvailable: true });
+    expect(() => parseCheckOutput("")).toThrow();
   });
 });

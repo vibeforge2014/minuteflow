@@ -12,3 +12,5 @@ export function pythonDecodingOptions(profile: {transport: string; options?: obj
 export type TranscriptionComputeMode = "auto" | "cpu" | "gpu";
 export function transcriptionComputeMode(value: unknown): TranscriptionComputeMode;
 export function transcriptionGpuBackend(profile: { transport: string; options?: { executablePath?: string } }, platform: string, arch?: string): "metal" | "vulkan" | "cuda" | "external" | undefined;
+export const APPLE_ON_DEVICE_UNSUPPORTED: string;
+export function isAppleOnDeviceUnsupported(message: unknown): boolean;

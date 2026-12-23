@@ -9,6 +9,7 @@
  */
 import { shouldShowTranscriptionPlaceholder } from "./audio-activity";
 import { resolveTranscriptionLanguage } from "../lib/transcription-presets";
+import { isAppleOnDeviceUnsupported } from "../../shared/transcription-options.mjs";
 import { api } from "../lib/api";
 import { GATE_MAX_HOLD_MS, LiveTranscriptGate } from "../lib/live-transcript-gate";
 import { LIVE_CHUNK_FALLBACK_MS, LIVE_CHUNK_MAX_MS, PauseEndpointer } from "../lib/pause-endpointer";
@@ -142,9 +143,11 @@ function notReadyFailureMessage(error: unknown) {
  * 4xx 配置类失败（密钥错误、端点不存在、模型名无效、文件被拒）重试也不会成功：
  * 主进程的错误文案带「转录模型请求失败：<status>」，据此跳过 1.5s/5s/15s 退避，
  * 让用户尽快看到「改用本地 Whisper」的提示。模型未就绪不在此列——它走补转队列。
+ * Apple 语音识别不能在本机识别所选语言时同样如此：音频已归档，漏段在停录后补转。
  */
 function isTerminalTranscriptionFailure(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
+  if (isAppleOnDeviceUnsupported(message)) return true;
   const status = Number(/转录模型请求失败：(\d{3})/.exec(message)?.[1] ?? 0);
   return status >= 400 && status < 500 && status !== 408 && status !== 429;
 }
