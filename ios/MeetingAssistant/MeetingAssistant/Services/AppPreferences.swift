@@ -171,7 +171,7 @@ final class AppPreferences {
     summaryBaseURL =
       defaults.string(forKey: Key.summaryBaseURL)
       ?? "https://api.openai.com/v1"
-    summaryModel = defaults.string(forKey: Key.summaryModel) ?? "gpt-5-mini"
+    summaryModel = defaults.string(forKey: Key.summaryModel) ?? ModelServicePreset.defaultSummaryModel
     visualSummaryEnabled = defaults.bool(forKey: Key.visualSummaryEnabled)
     visualSummaryVerifiedFingerprint = defaults.string(forKey: Key.visualSummaryVerifiedFingerprint) ?? ""
     transcriptionProvider =

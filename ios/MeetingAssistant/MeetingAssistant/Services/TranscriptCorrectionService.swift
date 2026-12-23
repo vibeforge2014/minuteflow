@@ -468,23 +468,6 @@ struct TranscriptCorrectionClient {
   let apiKey: String
   let model: String
 
-  private struct Message: Encodable {
-    let role: String
-    let content: String
-  }
-
-  private struct Request: Encodable {
-    let model: String
-    let messages: [Message]
-    let temperature: Double
-    let responseFormat: [String: String]?
-
-    enum CodingKeys: String, CodingKey {
-      case model, messages, temperature
-      case responseFormat = "response_format"
-    }
-  }
-
   private struct Response: Decodable {
     struct Choice: Decodable {
       struct Body: Decodable { let content: String? }
@@ -505,7 +488,7 @@ struct TranscriptCorrectionClient {
     return components.url
   }
 
-  /// 发送一次请求；网关不认 response_format 时剥离后重试一次。
+  /// 发送一次请求；可选参数按模型能力发送，被 400/422 拒绝时去掉报错点名的参数重试。
   func complete(system: String, user: String) async throws -> String {
     let config = URLSessionConfiguration.ephemeral
     config.timeoutIntervalForRequest = 120
@@ -513,28 +496,28 @@ struct TranscriptCorrectionClient {
     let session = URLSession(configuration: config)
     defer { session.finishTasksAndInvalidate() }
 
-    var useResponseFormat = true
-    for attempt in 0..<2 {
+    var options = ChatRequestOptions.make(model: model, temperature: 0.1, jsonObject: true)
+    while true {
       var request = URLRequest(url: endpoint)
       request.httpMethod = "POST"
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
       request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
       request.httpBody = try JSONEncoder().encode(
-        Request(
+        ChatCompletionRequestBody(
           model: model,
-          messages: [Message(role: "system", content: system), Message(role: "user", content: user)],
-          temperature: 0.1,
-          responseFormat: useResponseFormat ? ["type": "json_object"] : nil
+          messages: [
+            ChatCompletionMessage(role: "system", content: system),
+            ChatCompletionMessage(role: "user", content: user),
+          ],
+          options: options
         )
       )
       let (data, response) = try await session.data(for: request)
       guard let http = response as? HTTPURLResponse else { throw SummaryServiceError.invalidResponse }
       guard (200..<300).contains(http.statusCode) else {
         let body = String(data: data, encoding: .utf8) ?? ""
-        if useResponseFormat && attempt == 0
-          && ([400, 404, 422].contains(http.statusCode) || body.lowercased().contains("response_format"))
-        {
-          useResponseFormat = false
+        if let next = options.fallback(status: http.statusCode, body: body) {
+          options = next
           continue
         }
         throw SummaryServiceError.server("AI 校对请求失败（\(http.statusCode)）：\(body.prefix(200))")
@@ -544,7 +527,6 @@ struct TranscriptCorrectionClient {
       }
       return decoded.choices.first?.message?.content ?? ""
     }
-    throw SummaryServiceError.invalidResponse
   }
 }
 

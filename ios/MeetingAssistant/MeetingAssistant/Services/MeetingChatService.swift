@@ -320,29 +320,19 @@ final class MeetingChatStore {
       ChatMeetingContext(meeting: meeting, liveParagraphs: liveParagraphs)
     )
     // 对话历史：近 8 轮（更早的轮次省略，避免上下文膨胀）；不带空白/被停止的空回答。
-    let historyMessages: [MeetingChatStore.Message] = [
-      MeetingChatStore.Message(role: "system", content: context)
+    let historyMessages: [ChatCompletionMessage] = [
+      ChatCompletionMessage(role: "system", content: context)
     ] + history.dropLast(2).filter { !$0.targetText.isEmpty }.suffix(8).map { turn in
-      MeetingChatStore.Message(role: turn.role, content: turn.targetText)
-    } + [MeetingChatStore.Message(role: "user", content: question)]
-
-    let body = Self.ChatRequestBody(
-      model: preferences.summaryModel,
-      messages: historyMessages,
-      stream: true
-    )
-    var request = URLRequest(url: endpoint)
-    request.httpMethod = "POST"
-    request.timeoutInterval = 90
-    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-    request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-    request.httpBody = try JSONEncoder().encode(body)
+      ChatCompletionMessage(role: turn.role, content: turn.targetText)
+    } + [ChatCompletionMessage(role: "user", content: question)]
+    let model = preferences.summaryModel
 
     // 网络流放进独立 Task：「停止」取消它即可中止请求。
     let streamTask = Task<Void, Error> { @MainActor [weak self] in
       guard let self else { return }
-      try await self.streamAnswer(request: request, meetingID: meetingID, answerID: answerID)
+      let bytes = try await Self.openAnswerStream(
+        endpoint: endpoint, apiKey: apiKey, model: model, messages: historyMessages)
+      try await self.streamAnswer(bytes, meetingID: meetingID, answerID: answerID)
     }
     streamTasks[meetingID] = streamTask
     do {
@@ -371,31 +361,63 @@ final class MeetingChatStore {
     }
   }
 
-  /// 读取 SSE 流并把正文增量交给打字机。
-  private func streamAnswer(request: URLRequest, meetingID: UUID, answerID: UUID) async throws {
-    var stripReasoning = ThinkingStreamStripper()
-    let (bytes, response) = try await URLSession.shared.bytes(for: request)
-    guard let http = response as? HTTPURLResponse else {
-      throw MeetingChatError.invalidResponse
-    }
-    guard (200..<300).contains(http.statusCode) else {
+  /// 发起问答请求并返回成功响应的字节流；可选参数按模型能力发送，
+  /// 被 400/422 拒绝时去掉报错点名的参数重试（每次至少少一个，必然结束）。
+  static func openAnswerStream(
+    endpoint: URL,
+    apiKey: String,
+    model: String,
+    messages: [ChatCompletionMessage],
+    session: URLSession = .shared
+  ) async throws -> URLSession.AsyncBytes {
+    var options = ChatRequestOptions.make(model: model, temperature: 0.4, stream: true)
+    while true {
+      var request = URLRequest(url: endpoint)
+      request.httpMethod = "POST"
+      request.timeoutInterval = 90
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+      request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+      request.httpBody = try JSONEncoder().encode(
+        ChatCompletionRequestBody(model: model, messages: messages, options: options))
+
+      let (bytes, response) = try await session.bytes(for: request)
+      guard let http = response as? HTTPURLResponse else {
+        throw MeetingChatError.invalidResponse
+      }
+      if (200..<300).contains(http.statusCode) { return bytes }
+
       var serverText = ""
       for try await line in bytes.lines {
         serverText += line
-        if serverText.count > 400 { break }
+        if serverText.count > 4_000 { break }
+      }
+      if let next = options.fallback(status: http.statusCode, body: serverText) {
+        options = next
+        continue
       }
       throw MeetingChatError.server(
         "问答请求失败（\(http.statusCode)）：\(serverText.isEmpty ? "请稍后重试" : String(serverText.prefix(200)))"
       )
     }
+  }
 
+  /// 读取回答并把正文增量交给打字机；响应不是 SSE 时按整包 JSON 解析。
+  private func streamAnswer(
+    _ bytes: URLSession.AsyncBytes, meetingID: UUID, answerID: UUID
+  ) async throws {
+    var stripReasoning = ThinkingStreamStripper()
+    var wholeBody = ""
     var sawSSE = false
     var sawAnyContent = false
     for try await rawLine in bytes.lines {
       try Task.checkCancellation()
       let line = rawLine.trimmingCharacters(in: .whitespaces)
       guard !line.isEmpty else { continue }
-      guard line.hasPrefix("data:") else { continue }
+      guard line.hasPrefix("data:") else {
+        if !sawSSE { wholeBody += line + "\n" }
+        continue
+      }
       sawSSE = true
       let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
       if payload == "[DONE]" { break }
@@ -414,7 +436,14 @@ final class MeetingChatStore {
       }
     }
     try Task.checkCancellation()
-    // 收尾：冲刷半截思维链标记；网关忽略 stream 参数时回退整包解析。
+    // 最小请求体不带 stream，部分网关也会忽略它：此时响应是整包 JSON。
+    if !sawSSE, let answer = Self.wholeAnswer(from: wholeBody) {
+      sawAnyContent = true
+      if let visible = stripReasoning.push(answer) {
+        appendToTurn(meetingID: meetingID, turnID: answerID, delta: visible)
+      }
+    }
+    // 收尾：冲刷半截思维链标记。
     if let tail = stripReasoning.flush() {
       appendToTurn(meetingID: meetingID, turnID: answerID, delta: tail)
     }
@@ -605,27 +634,27 @@ final class MeetingChatStore {
       : body
   }
 
-  // MARK: - 请求/响应 DTO
+  // MARK: - 响应 DTO
 
-  /// chat 消息载荷。
-  struct Message: Encodable {
-    let role: String
-    let content: String
+  /// 非流式响应（choices[0].message.content）。
+  private struct WholeResponse: Decodable {
+    struct Choice: Decodable {
+      struct Message: Decodable {
+        let content: String?
+      }
+      let message: Message?
+    }
+    let choices: [Choice]
   }
 
-  /// chat/completions 流式请求体。
-  struct ChatRequestBody: Encodable {
-    let model: String
-    let messages: [Message]
-    let stream: Bool
-    let temperature: Double
-
-    init(model: String, messages: [Message], stream: Bool) {
-      self.model = model
-      self.messages = messages
-      self.stream = stream
-      temperature = 0.4
-    }
+  /// 从整包 JSON 响应取回答正文；不是该格式或内容为空时返回 nil。
+  static func wholeAnswer(from body: String) -> String? {
+    guard
+      let response = try? JSONDecoder().decode(WholeResponse.self, from: Data(body.utf8)),
+      let content = response.choices.first?.message?.content,
+      !content.isEmpty
+    else { return nil }
+    return content
   }
 
   /// SSE 增量块（choices[0].delta.content）。
