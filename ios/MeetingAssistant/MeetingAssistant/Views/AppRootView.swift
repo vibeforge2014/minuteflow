@@ -42,6 +42,8 @@ struct AppRootView: View {
   @State private var stagedImport: StagedImport?
   /// 每场会议上次自动纪要时的实时文本长度。
   @State private var autoSummaryLiveLength: [UUID: Int] = [:]
+  /// 已提示过「需要同意」的录音会议。
+  @State private var consentHintShown: Set<UUID> = []
 
   // MARK: - 视图内容
 
@@ -200,6 +202,24 @@ struct AppRootView: View {
   /// 后台导入：完成后提示并可一键打开；纪要失败单独提示（转写已保存）。
   private func runImport(_ staged: StagedImport, options: ImportOptions) {
     Task {
+      var options = options
+      do {
+        // 开始前一次问清，避免转写到一半才弹窗；不同意发送文字时只转写、不生成纪要。
+        if preferences.transcriptionProvider == .remoteWhisper {
+          try await RemoteAIConsent.shared.require(.audio, baseURL: preferences.transcriptionBaseURL)
+        }
+        if options.autoSummarize && preferences.summaryProvider == .openAICompatible {
+          do {
+            try await RemoteAIConsent.shared.require(.text, baseURL: preferences.summaryBaseURL)
+          } catch is RemoteAIConsentError {
+            options.autoSummarize = false
+          }
+        }
+      } catch {
+        importCoordinator.discard(staged)
+        importCoordinator.errorMessage = error.localizedDescription
+        return
+      }
       do {
         let meeting = try await importCoordinator.importStaged(
           staged,
@@ -297,6 +317,15 @@ struct AppRootView: View {
     let newSegments = meeting.transcriptSegments.count - meeting.summarySourceSegmentCount
     // 与桌面端一致：约 30 秒新语音（按 80 字估算）或 4 段新定稿才触发。
     guard liveLength - previous >= 80 || newSegments >= 4 else { return }
+    // 录音中不弹窗打断：给一条可点的提示，每场会议一次；结束录音后生成终稿时会正式询问。
+    guard RemoteAIConsent.shared.isGranted(.text, baseURL: preferences.summaryBaseURL) else {
+      if consentHintShown.insert(meeting.id).inserted {
+        appState.showToast("自动纪要需要你同意发送会议内容", actionTitle: "查看") {
+          Task { try? await RemoteAIConsent.shared.require(.text, baseURL: preferences.summaryBaseURL) }
+        }
+      }
+      return
+    }
     autoSummaryLiveLength[meeting.id] = liveLength
     do {
       let template = meeting.summaryTemplateID.isEmpty

@@ -492,6 +492,8 @@ struct MeetingDocumentView: View {
       }
     } catch is CancellationError {
       return
+    } catch RemoteAIConsentError.declined {
+      return
     } catch {
       if !Task.isCancelled { summaryError = error.localizedDescription }
     }
@@ -521,6 +523,8 @@ struct MeetingDocumentView: View {
       markUpdated()
       appState.showToast("已更新 \(points.count) 条关键结论")
     } catch is CancellationError {
+      return
+    } catch RemoteAIConsentError.declined {
       return
     } catch {
       if !Task.isCancelled { summaryError = error.localizedDescription }
@@ -566,6 +570,8 @@ struct MeetingDocumentView: View {
       try meeting.apply(visualSummary: visual)
       try modelContext.save()
       showsVisualPoster = true
+    } catch RemoteAIConsentError.declined {
+      return
     } catch {
       summaryError = error.localizedDescription
     }

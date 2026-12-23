@@ -295,6 +295,11 @@ final class MeetingChatStore {
     else {
       throw MeetingChatError.invalidEndpoint
     }
+    try await RemoteAIConsent.shared.require(.text, baseURL: preferences.summaryBaseURL)
+    // 等待同意期间可能已有另一条提问开始作答。
+    guard !streamingMeetingIDs.contains(meetingID) else {
+      throw MeetingChatError.busyStreaming
+    }
 
     // 记录用户提问（立即可见，不铺字）。
     var history = turns(for: meetingID)
