@@ -1812,7 +1812,7 @@ describe("model provider compatibility", () => {
       options: { apiFlavor: "gemini" }
     }, "gemini-secret", summaryInput);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(String(url)).toBe("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent");
+    expect(String(url)).toBe("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:streamGenerateContent?alt=sse");
     expect(new Headers(init?.headers).get("x-goog-api-key")).toBe("gemini-secret");
   });
 

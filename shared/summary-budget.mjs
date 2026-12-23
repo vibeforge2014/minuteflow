@@ -23,9 +23,10 @@ export const MIN_SUMMARY_INPUT_CHARS = 4_500;
 /** 预算上限：再长的会议也分章，避免单次请求过慢、输出触顶。 */
 export const MAX_SUMMARY_INPUT_CHARS = 120_000;
 
+/** 自上而下取第一个匹配。窗口达到 200k 就已超过 MAX_SUMMARY_INPUT_CHARS，更大的不再细分。 */
 const KNOWN_CONTEXT_FAMILIES = [
-  [/gemini|claude/i, 200_000],
-  [/gpt-(?:4o|4\.1|4-turbo|5)|\bo[134](?:-|$)|qwen-(?:plus|turbo|long|flash)|qwen3|glm-(?:4|5)|kimi|grok|minimax|abab/i, 128_000],
+  [/gemini|claude|gpt-(?:4\.1|[5-9]|latest)|kimi-k[2-9]|glm-(?:5\.[2-9]|[6-9])|minimax-m[3-9]|deepseek-(?:flash|pro|v[4-9])|doubao-seed-[2-9]/i, 200_000],
+  [/gpt-4(?:o|-turbo)|\bo[134](?:-|$)|qwen-(?:plus|max|turbo|long|flash)|qwen[3-9]|glm-(?:4|5)|kimi|grok|minimax|abab/i, 128_000],
   [/deepseek/i, 64_000]
 ];
 

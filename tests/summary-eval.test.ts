@@ -55,6 +55,23 @@ describe("纪要评测打分", () => {
     expect(guessed).toMatchObject({ ownerAccuracy: 0, dueAccuracy: 0, inventedOwners: 0 });
   });
 
+  it("撤回的任务、已答复的问题、更正前的数字和听错的人名算过时信息", () => {
+    const stale = {
+      notActions: [{ all: [["包装厂"]] }], resolvedQuestions: [{ all: [["电池"]] }], staleNumbers: [["620万"]], names: [{ wrong: "周民", right: "周敏" }]
+    };
+    expect(scoreSummary({
+      actionItems: [{ title: "联系包装厂", owner: "周民" }], openQuestions: ["电池容量是多少"], keyPoints: ["完成六百二十万"]
+    }, stale, transcript)).toMatchObject({ staleItems: 4, staleChecks: 4 });
+    expect(scoreSummary({ keyPoints: ["完成 680 万"] }, stale, transcript).staleItems).toBe(0);
+  });
+
+  it("「一月十号」与「1月10日」的写法都能对上，none 排除否定说法", () => {
+    expect(matchesGold("一月十号之前签合同", { all: [["1月10"]] })).toBe(true);
+    const sharding = { all: [["分库分表"]], none: [["不做"]] };
+    expect(matchesGold("采用分库分表", sharding)).toBe(true);
+    expect(matchesGold("不做分库分表", sharding)).toBe(false);
+  });
+
   it("汇总按条目数加权", () => {
     const total = aggregateSummaryScores([
       scoreSummary({ decisions: ["把 50 万转到小红书和B站"] }, { decisions: gold.decisions }, transcript),
