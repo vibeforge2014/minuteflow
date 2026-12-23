@@ -25,6 +25,7 @@ vi.mock("../src/lib/api", () => ({
 }));
 
 import { MeetingRecorder } from "../src/services/recording";
+import { APPLE_ON_DEVICE_UNSUPPORTED } from "../shared/transcription-options.mjs";
 
 /** 假 MediaRecorder：转写块（64k 码率）在 7.5s 后产出一个自包含块；归档录制器静默。 */
 class FakeMediaRecorder {
@@ -253,6 +254,35 @@ describe("实时转写补转队列", () => {
     const stopping = recorder.stop(38);
     await vi.advanceTimersByTimeAsync(10);
     await stopping;
+  });
+
+  it("Apple 语音识别不能在本机识别所选语言：每块只试一次并提示原因，停录时登记补转", async () => {
+    processChunk.mockRejectedValue(new Error(`${APPLE_ON_DEVICE_UNSUPPORTED}（ja-JP），音频没有发送。`));
+    const { recorder, events } = makeRecorder({ id: "stt-apple" });
+    await recorder.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    // 20 秒内录完两块（各 7.5 秒）：没有退避重试，也没有进入循环补转队列。
+    expect(processChunk).toHaveBeenCalledTimes(2);
+    expect(events.failures.map((failure) => failure.consecutive)).toEqual([1, 2]);
+    expect(events.failures[0].message).toContain(APPLE_ON_DEVICE_UNSUPPORTED);
+    expect(events.failures[0].message).not.toContain("自动补转");
+
+    // 用户改用其他模型后，下一块立即恢复。
+    processChunk.mockResolvedValue({ segments: [], outcome: "silent" });
+    recorder.updateSttProfile({ id: "stt-whisper", kind: "stt", name: "stt-whisper" } as never);
+    await vi.advanceTimersByTimeAsync(3_000);
+    const stopping = recorder.stop(23);
+    await vi.advanceTimersByTimeAsync(10);
+    await stopping;
+    expect(stopRecording).toHaveBeenCalledWith(expect.objectContaining({
+      transcriptionBackfill: expect.objectContaining({
+        sttProfileId: "stt-whisper",
+        ranges: [
+          expect.objectContaining({ track: "microphone", startMs: 0, endMs: 7_500 }),
+          expect.objectContaining({ track: "microphone", startMs: 7_500, endMs: 15_000 })
+        ]
+      })
+    }));
   });
 
   it("暂停截断当前块，恢复时沿用录音时间轴，停录时提交最后一段", async () => {

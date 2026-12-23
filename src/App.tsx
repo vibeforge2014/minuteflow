@@ -54,6 +54,7 @@ import { describeImportProcessing, isActiveImportJob, selectMeetingImportJob, sh
 import { finishPermissionSetup, shouldOpenPermissionSetup, SYSTEM_AUDIO_PERMISSION_REQUIRED } from "./lib/permissions";
 import { applyAppearance } from "./lib/appearance";
 import { withViewTransition } from "./lib/motion";
+import { isAppleOnDeviceUnsupported } from "../shared/transcription-options.mjs";
 
 export function App({ timelinePreview = false }: { timelinePreview?: boolean } = {}) {
   const forceMacPermissionPreview = import.meta.env.DEV
@@ -728,7 +729,7 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
               transcriptionFailure={selectedIsRecording ? recorder.transcriptionFailure : null}
               transcriptionIsLocal={transcriptionIsLocal}
               onUseLocalWhisper={() => openSettings("transcription", "local-whisper")}
-              onChooseTranscriptionService={() => openSettings("transcription", "online-transcription")}
+              onChooseTranscriptionService={() => openSettings("transcription", isAppleOnDeviceUnsupported(recorder.transcriptionFailure?.message) ? "apple-speech" : "online-transcription")}
               onDismissTranscriptionFailure={recorder.dismissTranscriptionFailure}
               onOpenPermissions={() => setPermissionsOpen(true)}
               onGenerateSummary={generateMeetingSummary}

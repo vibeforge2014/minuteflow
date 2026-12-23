@@ -100,7 +100,7 @@ async function transcribeWithSherpaAsrFile(profile, wavPath, language, leadingMs
  * 且本机识别对同一音频存在偶发失败：静默重试一次再交给调用方分类（no_speech 跳过 /
  * 其他错误按原语义处理）。长块（30 秒）把 helper 超时放宽到 100 秒。
  */
-async function transcribeImportChunk(route, profile, audio, chunkIndex, language, signal, audioFilePath, glossary = [], previousText = "", leadingMs = 0) {
+export async function transcribeImportChunk(route, profile, audio, chunkIndex, language, signal, audioFilePath, glossary = [], previousText = "", leadingMs = 0) {
   const fileName = `chunk-${chunkIndex}.wav`;
   const attempts = route === "apple-speech" ? 2 : 1;
   let lastError;
@@ -135,7 +135,8 @@ async function transcribeImportChunk(route, profile, audio, chunkIndex, language
       return await transcribeRemote(profile, readSecret(profile.secretId), audio, fileName, language, glossary, signal, previousText);
     } catch (error) {
       lastError = error;
-      if (signal?.aborted) throw error;
+      // 系统不能在本机识别这种语言时，重试结果相同：直接交给用户改设置或换模型。
+      if (signal?.aborted || error?.appleSpeechCode === "on_device_unsupported") throw error;
     }
   }
   throw lastError;

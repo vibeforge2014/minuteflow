@@ -180,7 +180,7 @@ export default {
     prePackage: async () => {
       // 多入口构建自检：desktop.html 引用的每个资源都必须存在，且不能被
       // siteOnlyAssets 规则误排除——否则打包会成功但用户打开是白屏。
-      const { existsSync, readFileSync } = await import("node:fs");
+      const { existsSync, readFileSync, statSync } = await import("node:fs");
       const { resolve } = await import("node:path");
       const clientDir = resolve("dist", "client");
       const desktopHtml = resolve(clientDir, "desktop.html");
@@ -202,7 +202,9 @@ export default {
       }
       if (!isMac) return;
       const helper = "./resources/bin/mf-apple-speech-darwin-universal";
-      if (!existsSync(helper)) {
+      const helperSource = "./resources/apple-speech/mf-apple-speech.swift";
+      // 源码比产物新时也要重编：helper 负责拦截音频上传，不能把旧二进制打进安装包。
+      if (!existsSync(helper) || statSync(helper).mtimeMs < statSync(helperSource).mtimeMs) {
         console.log("[forge] 构建 Apple Speech helper…");
         execFileSync("bash", ["scripts/build-apple-speech.sh"], { stdio: "inherit" });
       }
