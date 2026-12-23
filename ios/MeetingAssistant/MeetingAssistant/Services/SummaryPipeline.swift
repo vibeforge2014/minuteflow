@@ -39,6 +39,8 @@ struct SummaryRequest {
   var quality: ProcessingQuality
   /// 术语/热词提示（标准写法），让纪要里的专有名词写对。
   var hotwordHint: String = ""
+  /// 会后终稿为 true；录音中的滚动纪要为 false（不发送思考档位）。
+  var isFinal = true
 
   var transcriptText: String {
     (lines.map(\.formatted) + (liveTail.isEmpty ? [] : [liveTail])).joined(separator: "\n")
@@ -64,7 +66,8 @@ struct SummaryRequest {
       liveTail: liveTail,
       template: template,
       quality: quality,
-      hotwordHint: HotwordLibrary.hotwords(for: meeting, preferences: preferences).terms.joined(separator: "、")
+      hotwordHint: HotwordLibrary.hotwords(for: meeting, preferences: preferences).terms.joined(separator: "、"),
+      isFinal: meeting.status != .recording
     )
   }
 }
@@ -90,6 +93,7 @@ enum SummaryPipeline {
   static let chapterMax = 6_000
   static let chapterConcurrency = 3
   static let verifyExcerptLimit = 14_000
+  static let refineExcerptLimit = 24_000
 
   /// 阶段进度文案回调（主线程）。
   typealias Progress = @MainActor (String) -> Void
@@ -238,10 +242,16 @@ enum SummaryPipeline {
 
   // MARK: 提示词
 
+  /// 会上改过口的事项只写最终结果，所有生成与核验提示词共用。
+  static let latestWinsRule = """
+    同一事项以会上最后一次确认的为准：被推翻的方案、收回的任务、更正前的数字、已当场回答的问题都不保留。
+    """
+
   private static let schemaInstruction = """
     只输出严格 JSON，不要 Markdown 围栏。字段：overview（字符串，一句话概括会议）、topics、keyPoints、decisions、\
     actionItems、openQuestions、risks、nextSteps（均为字符串数组）。不要编造负责人或截止日期，会上没说就写「待确认」；\
     无法确认的内容放入 openQuestions。关键结论可在句末用 [mm:ss] 标注依据的转录时间。
+    \(latestWinsRule)
     """
 
   private static func context(_ request: SummaryRequest, type: MeetingTypeGuess) -> String {
@@ -252,6 +262,12 @@ enum SummaryPipeline {
     if !request.agenda.isEmpty { parts.append("议程：\(request.agenda)") }
     if !request.hotwordHint.isEmpty { parts.append("专有名词标准写法：\(request.hotwordHint)") }
     return parts.joined(separator: "\n")
+  }
+
+  /// 转录被截断时提醒模型：纪要里的最终结果可能来自未附上的后半场，不能按前半场改回去。
+  private static func excerptNote(_ request: SummaryRequest, limit: Int) -> String {
+    request.transcriptText.count > limit
+      ? "下面的转录只有会议前半部分，纪要与它不一致时可能是后来改了口，这种情况保留纪要的说法。" : ""
   }
 
   private static let systemPrompt = "你是严谨的中文会议纪要助手，输出结构化、可追溯且不夸大的会议纪要。"
@@ -278,7 +294,7 @@ enum SummaryPipeline {
       我的记录：
       \(request.notes)
       """
-    return try decode(try await service.completeJSON(system: systemPrompt, user: prompt, preferences: preferences))
+    return try decode(try await service.completeJSON(system: systemPrompt, user: prompt, preferences: preferences, isFinal: request.isFinal))
   }
 
   @MainActor
@@ -289,12 +305,13 @@ enum SummaryPipeline {
     let prompt = """
       \(context(request, type: type))
       这是长会议的第 \(index + 1)/\(total) 章，只提取本章内容，不要推测其他章节。
+      本章若推翻、收回、更正或回答了更早的内容，要写明，供合并时更新前面章节。
       \(schemaInstruction)
 
       本章转录：
       \(chapter.joined(separator: "\n"))
       """
-    return try decode(try await service.completeJSON(system: systemPrompt, user: prompt, preferences: preferences))
+    return try decode(try await service.completeJSON(system: systemPrompt, user: prompt, preferences: preferences, isFinal: request.isFinal))
   }
 
   @MainActor
@@ -310,7 +327,7 @@ enum SummaryPipeline {
     let prompt = """
       \(context(request, type: type))
       下面是按章节提取的纪要片段。请合并为一份全局纪要：去重、合并同一事项、保留数字与时间依据，\
-      后面章节推翻前面结论时以后者为准。
+      后面章节推翻、收回、更正或回答了前面的内容时以后者为准，只写最终结果。
       \(schemaInstruction)
 
       \(chapterJSON)
@@ -318,7 +335,7 @@ enum SummaryPipeline {
       我的记录：
       \(request.notes)
       """
-    return try decode(try await service.completeJSON(system: systemPrompt, user: prompt, preferences: preferences))
+    return try decode(try await service.completeJSON(system: systemPrompt, user: prompt, preferences: preferences, isFinal: request.isFinal))
   }
 
   // MARK: 事实核验
@@ -339,7 +356,8 @@ enum SummaryPipeline {
     let excerpt = String(request.transcriptText.prefix(verifyExcerptLimit))
     let prompt = """
       请逐条核对纪要与转录是否一致：数字、负责人、时间、决定是否被夸大或写错，是否遗漏明确的决定或待办。
-      只做必要的定点修订，不要改写措辞。输出严格 JSON：
+      只做必要的定点修订，不要改写措辞。\(latestWinsRule)\(excerptNote(request, limit: verifyExcerptLimit))
+      输出严格 JSON：
       {"issuesFound": 整数, "issuesFixed": 整数, "notes": [无法核实的说明], "summary": 修订后的完整纪要（字段同输入）}
 
       纪要：
@@ -348,7 +366,7 @@ enum SummaryPipeline {
       转录：
       \(excerpt)
       """
-    let json = try await service.completeJSON(system: systemPrompt, user: prompt, preferences: preferences, temperature: 0)
+    let json = try await service.completeJSON(system: systemPrompt, user: prompt, preferences: preferences, isFinal: request.isFinal, temperature: 0)
     guard
       let data = json.data(using: .utf8),
       let payload = try? JSONDecoder().decode(VerificationPayload.self, from: data)
@@ -384,15 +402,16 @@ enum SummaryPipeline {
       \(context(request, type: type))
       请基于完整转录与现有纪要，重新凝练 3–8 条真正重要的关键结论：每条一句话、先结论后依据，\
       保留关键数字，句末用 [mm:ss] 标注依据时间。不要复述过程。
+      \(latestWinsRule)\(excerptNote(request, limit: refineExcerptLimit))
       只输出严格 JSON：{"keyPoints": [字符串]}
 
       现有纪要：
       \(currentSummary)
 
       转录：
-      \(String(request.transcriptText.prefix(24_000)))
+      \(String(request.transcriptText.prefix(refineExcerptLimit)))
       """
-    let json = try await service.completeJSON(system: systemPrompt, user: prompt, preferences: preferences)
+    let json = try await service.completeJSON(system: systemPrompt, user: prompt, preferences: preferences, isFinal: request.isFinal)
     guard
       let data = json.data(using: .utf8),
       let payload = try? JSONDecoder().decode(KeyPointsPayload.self, from: data)

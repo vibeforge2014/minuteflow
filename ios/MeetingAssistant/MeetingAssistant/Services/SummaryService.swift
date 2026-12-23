@@ -5,7 +5,7 @@
 //  纪要生成服务：向 OpenAI 兼容 chat/completions 接口发送转录与笔记，
 //  对齐桌面端 SSE 流式契约（stream:true + delta 拼接 + 300s 预算），
 //  防止企业网关 60s 空闲上限切断长会议请求；网关忽略 stream 时自动按整包 JSON 解码，
-//  不支持 stream/response_format 时自动回退重试一次。
+//  可选参数按模型能力发送，被 400/422 拒绝时去掉报错点名的参数重试（见 ChatModelCapabilities）。
 //  所属层：服务层（网络调用）。
 //
 
@@ -51,35 +51,10 @@ struct SummaryService {
   /// 与桌面端对齐的 300 秒总超时预算（SSE 持续吐 token，避免企业网关 60 秒空闲掐断）。
   private static let requestTimeoutSeconds: TimeInterval = 300
 
+  /// 网络会话配置（测试注入桩协议用）。
+  var sessionConfiguration: URLSessionConfiguration = .ephemeral
+
   // MARK: - 请求/响应 DTO
-
-  /// chat 消息载荷。
-  private struct ChatMessage: Encodable {
-    let role: String
-    let content: String
-  }
-
-  /// chat/completions 请求体（可选 stream 与 response_format，兼容回退时按需剥离）。
-  private struct ChatRequest: Encodable {
-    let model: String
-    let messages: [ChatMessage]
-    let temperature: Double
-    let stream: Bool?
-    let responseFormat: ResponseFormat?
-
-    enum CodingKeys: String, CodingKey {
-      case model
-      case messages
-      case temperature
-      case stream
-      case responseFormat = "response_format"
-    }
-  }
-
-  /// 强制 JSON 输出的 response_format 字段。
-  private struct ResponseFormat: Encodable {
-    let type = "json_object"
-  }
 
   /// 非流式 chat/completions 响应最小模型。
   private struct ChatResponse: Decodable {
@@ -165,6 +140,8 @@ struct SummaryService {
       JSON 字段必须为 topics、keyPoints、decisions、actionItems、openQuestions、risks、nextSteps，
       每个字段都是字符串数组。不要编造负责人或截止日期；无法确认的内容放入 openQuestions。
 
+      \(SummaryPipeline.latestWinsRule)
+
       转录：
       \(transcript)
 
@@ -177,7 +154,8 @@ struct SummaryService {
       model: preferences.summaryModel,
       systemPrompt: "输出结构化、可追溯且不夸大的会议纪要。",
       userPrompt: instruction,
-      temperature: 0.2,
+      options: .make(
+        model: preferences.summaryModel, temperature: 0.2, isFinalSummary: true, jsonObject: true, stream: true),
       errorPrefix: "模型请求失败"
     )
     let jsonText = Self.extractJSONObject(from: content)
@@ -251,10 +229,12 @@ struct SummaryService {
   }
 
   /// 发一次要求严格 JSON 的请求，返回剥掉围栏后的 JSON 文本。
+  /// - Parameter isFinal: 会后终稿为 true，按模型能力带上思考档位；录音中的滚动纪要为 false。
   func completeJSON(
     system: String,
     user: String,
     preferences: AppPreferences,
+    isFinal: Bool,
     temperature: Double = 0.2
   ) async throws -> String {
     let context = try chatContext(preferences: preferences)
@@ -264,7 +244,9 @@ struct SummaryService {
       model: preferences.summaryModel,
       systemPrompt: system,
       userPrompt: user,
-      temperature: temperature,
+      options: .make(
+        model: preferences.summaryModel, temperature: temperature, isFinalSummary: isFinal,
+        jsonObject: true, stream: true),
       errorPrefix: "模型请求失败"
     )
     return Self.extractJSONObject(from: content)
@@ -273,47 +255,43 @@ struct SummaryService {
   // MARK: - 私有方法
 
   /// 专用 300s 会话：URLSession.shared 默认 resource 超时较长但 request 超时仅 60s。
-  private static func makeStreamingSession() -> URLSession {
-    let config = URLSessionConfiguration.ephemeral
-    config.timeoutIntervalForRequest = requestTimeoutSeconds
-    config.timeoutIntervalForResource = requestTimeoutSeconds
+  private func makeStreamingSession() -> URLSession {
+    let config = sessionConfiguration
+    config.timeoutIntervalForRequest = Self.requestTimeoutSeconds
+    config.timeoutIntervalForResource = Self.requestTimeoutSeconds
     return URLSession(configuration: config)
   }
 
   /// 向 OpenAI 兼容端点发 SSE 流式请求并拼接 delta.content；
-  /// 若网关返回非流式 JSON 自动直接解包；若 400/404/422 不认 stream 或 response_format 则剥离重试。
+  /// 若网关返回非流式 JSON 自动直接解包；若 400/422 拒绝了某个可选参数则去掉它重试。
   func requestChatCompletion(
     endpoint: URL,
     apiKey: String,
     model: String,
     systemPrompt: String,
     userPrompt: String,
-    temperature: Double,
+    options initialOptions: ChatRequestOptions,
     errorPrefix: String
   ) async throws -> String {
-    let session = Self.makeStreamingSession()
+    let session = makeStreamingSession()
     defer { session.finishTasksAndInvalidate() }
 
-    var useStream = true
-    var useResponseFormat = true
-    var lastError: Error = SummaryServiceError.invalidResponse
-
-    for attempt in 0..<3 {
-      let body = ChatRequest(
+    // 每次重试都至少少一个可选参数，因此循环必然结束。
+    var options = initialOptions
+    while true {
+      let body = ChatCompletionRequestBody(
         model: model,
         messages: [
-          ChatMessage(role: "system", content: systemPrompt),
-          ChatMessage(role: "user", content: userPrompt),
+          ChatCompletionMessage(role: "system", content: systemPrompt),
+          ChatCompletionMessage(role: "user", content: userPrompt),
         ],
-        temperature: temperature,
-        stream: useStream ? true : nil,
-        responseFormat: useResponseFormat ? ResponseFormat() : nil
+        options: options
       )
       var request = URLRequest(url: endpoint)
       request.httpMethod = "POST"
       request.timeoutInterval = Self.requestTimeoutSeconds
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-      if useStream {
+      if options.stream {
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
       }
       request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
@@ -327,26 +305,16 @@ struct SummaryService {
       if !(200..<300).contains(http.statusCode) {
         let errorData = try await Self.collectData(from: bytes)
         let bodyText = String(data: errorData, encoding: .utf8) ?? "请求失败"
-        let error = SummaryServiceError.server("\(errorPrefix)（\(http.statusCode)）：\(bodyText)")
-        let lower = bodyText.lowercased()
-        let unsupported = [400, 404, 422].contains(http.statusCode)
-          || lower.contains("response_format") || lower.contains("stream")
-        if unsupported && (useStream || useResponseFormat) && attempt < 2 {
-          if lower.contains("response_format") { useResponseFormat = false }
-          if lower.contains("stream") { useStream = false }
-          if !lower.contains("response_format") && !lower.contains("stream") {
-            useStream = false
-            useResponseFormat = false
-          }
-          lastError = error
+        if let next = options.fallback(status: http.statusCode, body: bodyText) {
+          options = next
           continue
         }
-        throw error
+        throw SummaryServiceError.server("\(errorPrefix)（\(http.statusCode)）：\(bodyText)")
       }
 
       let contentType = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
       let content: String
-      if useStream && contentType.contains("text/event-stream") {
+      if options.stream && contentType.contains("text/event-stream") {
         content = try await Self.readSSEContent(from: bytes)
       } else {
         let data = try await Self.collectData(from: bytes)
@@ -361,16 +329,13 @@ struct SummaryService {
       if !trimmed.isEmpty {
         return trimmed
       }
-      // 网关声称支持 SSE 却返回空流：回退最小非流式请求体再试一次。
-      if (useStream || useResponseFormat) && attempt < 2 {
-        useStream = false
-        useResponseFormat = false
-        lastError = SummaryServiceError.invalidResponse
+      // 网关声称支持 SSE 却返回空流：去掉流式与 JSON 模式再试一次。
+      if options.stream || options.jsonObject {
+        options = options.removing([.stream, .responseFormat])
         continue
       }
       throw SummaryServiceError.invalidResponse
     }
-    throw lastError
   }
 
   /// 读取 SSE `data:` 行并拼接 choices[0].delta.content。
@@ -475,7 +440,7 @@ struct SummaryService {
       model: preferences.summaryModel,
       systemPrompt: "只输出符合要求的视觉纪要 JSON。",
       userPrompt: prompt,
-      temperature: 0.15,
+      options: .make(model: preferences.summaryModel, temperature: 0.15, jsonObject: true, stream: true),
       errorPrefix: "视觉纪要请求失败"
     )
     let jsonText = Self.extractJSONObject(from: content)
