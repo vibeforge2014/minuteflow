@@ -82,9 +82,8 @@ struct KeyConclusionsCard: View {
                 .fill(MeetingTheme.primary)
                 .frame(width: 7, height: 7)
                 .padding(.top, 8)
-              TextField("新的结论", text: lineBinding(at: index))
+              WrappingLineField("新的结论", text: lineBinding(at: index))
                 .font(.subheadline)
-                .textFieldStyle(.plain)
               Button {
                 removeLine(at: index)
               } label: {

@@ -91,6 +91,8 @@ struct DocumentCard<Content: View>: View {
       }
       content
     }
+    // 撑满可用宽度：内容较短的卡片（如视觉纪要入口）也与相邻卡片对齐。
+    .frame(maxWidth: .infinity, alignment: .leading)
     .padding(20)
     .cardSurface()
   }
