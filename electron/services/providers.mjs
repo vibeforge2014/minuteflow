@@ -1,6 +1,7 @@
 import { transcriptionComputeMode, transcriptionDecodingOptions, transcriptionGpuBackend, whisperCliDecodingArgs, whisperCpuThreads, pythonDecodingOptions } from "../../shared/transcription-options.mjs";
 import { summaryTemplateById } from "../../shared/summary-templates.mjs";
 import { summaryInputBudgetChars } from "../../shared/summary-budget.mjs";
+import { modelRetirement } from "../../shared/retired-models.mjs";
 import { modelCapabilities } from "./llm-capabilities.mjs";
 import { FINAL_SUMMARY_SCHEMA, KEY_POINTS_SCHEMA, ROLLING_SUMMARY_SCHEMA } from "./summary-schemas.mjs";
 /**
@@ -404,7 +405,8 @@ async function sendModelRequest(profile, apiKey, plan, message, { signal, label 
     const reason = friendlyHttpError(
       response.status,
       bodyText,
-      response.headers?.get?.("x-request-id") ?? response.headers?.get?.("request-id")
+      response.headers?.get?.("x-request-id") ?? response.headers?.get?.("request-id"),
+      profile
     );
     throw new Error(label ? `${label}：${reason}` : reason);
   }
@@ -1086,7 +1088,8 @@ export async function requestStructuredJson(profile, apiKey, {
         const error = new Error(`${label}：${friendlyHttpError(
           response.status,
           bodyText,
-          response.headers?.get?.("x-request-id") ?? response.headers?.get?.("request-id")
+          response.headers?.get?.("x-request-id") ?? response.headers?.get?.("request-id"),
+          profile
         )}`);
         if (dropRejectedParameters(plan, response.status, bodyText)) error.retry = "immediate";
         else if (TRANSIENT_SUMMARY_STATUSES.has(response.status)) error.retry = "pause";
@@ -2092,9 +2095,14 @@ function readableErrorBody(bodyText) {
 }
 
 /** 把 HTTP 错误响应翻译成可操作的中文提示：按状态码区分密钥/地址/限流/服务端四类常见原因，
- *  并尽量带上网关返回的 error.message 与 request id，方便用户拿着凭据去服务商侧排查。 */
-export function friendlyHttpError(status, bodyText, requestId) {
-  const advice = status === 401 || status === 403
+ *  并尽量带上网关返回的 error.message 与 request id，方便用户拿着凭据去服务商侧排查。
+ *  传入 profile 时，已知停用的型号直接说明停用和替代型号；Kimi 对写错的接口路径也返回 404，
+ *  报文是 url.not_found，这种仍按地址错误提示。 */
+export function friendlyHttpError(status, bodyText, requestId, profile) {
+  const retirement = status === 404 && !/url\.not_found/.test(String(bodyText ?? "")) ? modelRetirement(profile) : null;
+  const advice = retirement
+    ? `${retirement.provider} 已停用 ${retirement.model}：请到「设置 → AI 总结」换成 ${retirement.replacement}`
+    : status === 401 || status === 403
     ? "密钥无效或无权限：请检查 API Key 是否正确，以及该密钥是否开通了所填模型"
     : status === 404
       ? "接口地址或模型名不存在：请检查 Base URL 与模型名"

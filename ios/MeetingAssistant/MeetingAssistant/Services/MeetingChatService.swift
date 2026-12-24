@@ -401,9 +401,10 @@ final class MeetingChatStore {
         options = next
         continue
       }
-      throw MeetingChatError.server(
-        "问答请求失败（\(http.statusCode)）：\(serverText.isEmpty ? "请稍后重试" : String(serverText.prefix(200)))"
-      )
+      let reason = ModelRetirement.requestFailure(
+        status: http.statusCode, body: serverText, endpoint: endpoint, model: model)
+        ?? (serverText.isEmpty ? "请稍后重试" : String(serverText.prefix(200)))
+      throw MeetingChatError.server("问答请求失败（\(http.statusCode)）：\(reason)")
     }
   }
 

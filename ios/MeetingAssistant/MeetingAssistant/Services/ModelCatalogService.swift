@@ -5,6 +5,7 @@
 //  模型服务目录（对齐桌面端 src/components/settings/profile-catalog.ts）：
 //  - ModelServicePreset：常用 OpenAI 兼容厂商预设（按 国内 / 国际 / 兼容 分组）与
 //    「粘贴的 Base URL → 已知厂商」识别；
+//  - ModelRetirement：已停用或即将停用的型号与替代型号（对齐桌面端 shared/retired-models.mjs）；
 //  - ModelCatalogService：GET {baseURL}/models 拉取可用模型 id 列表（对齐
 //    electron/services/providers.mjs 的 listRemoteModels / parseModelListPayload）。
 //  所属层：服务层（纯数据 + 无状态网络请求）。
@@ -111,6 +112,62 @@ struct ModelServicePreset: Identifiable, Hashable {
       let items = presets.filter { $0.group == group }
       return items.isEmpty ? nil : (group, items)
     }
+  }
+}
+
+// MARK: - 停用型号
+
+/// 已停用或即将停用的型号。只收录服务商官方公布的停用计划，且只在官方地址上匹配：
+/// 企业网关和其他托管平台上的同名模型有各自的停用时间。
+/// 这里只给出替代型号，不替用户更换，因为新旧型号价格不同。
+/// 规则与查证来源见桌面端 shared/retired-models.mjs，两端同步修改。
+struct ModelRetirement: Equatable {
+  /// 服务商名称。
+  let provider: String
+  /// 用户当前填写的型号。
+  let model: String
+  /// 替代型号。
+  let replacement: String
+  /// 官方公布的停用时间（只到月份，不编造具体日期）。
+  let date: String
+  /// 官方已确认停用；false 表示仍是计划，到期后是否真的停用以服务商为准。
+  let isRetired: Bool
+
+  private static let kimiHosts: Set<String> = ["api.moonshot.cn", "api.moonshot.ai"]
+
+  /// 自上而下取第一个匹配。
+  private static let kimiModels: [(pattern: String, date: String, isRetired: Bool)] = [
+    ("^kimi-k2\\.5(?![0-9])", "2026 年 8 月", true),
+    ("^kimi-k2(?:-|$)", "2026 年 5 月", true),
+    ("^kimi-k2\\.", "2026 年 12 月底", false),
+  ]
+
+  /// 查询某个地址上的型号是否停用；没有命中返回 nil。
+  static func find(baseURL: String, model: String) -> ModelRetirement? {
+    guard let host = ModelServicePreset.host(of: baseURL), kimiHosts.contains(host) else { return nil }
+    let name = model.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard
+      let match = kimiModels.first(where: {
+        name.range(of: $0.pattern, options: [.regularExpression, .caseInsensitive]) != nil
+      })
+    else { return nil }
+    return ModelRetirement(
+      provider: "Kimi", model: name, replacement: "kimi-k3.1-pro",
+      date: match.date, isRetired: match.isRetired)
+  }
+
+  /// 设置页的一行说明。
+  var notice: String {
+    isRetired ? "\(model) 已停用" : "\(model) 计划 \(date)停用，新型号单价更高"
+  }
+
+  /// 请求返回 404 时的说明；不是停用造成的返回 nil，由调用方沿用原来的提示。
+  /// Kimi 对写错的接口路径也返回 404（报文是 url.not_found），那不是型号的问题。
+  static func requestFailure(status: Int, body: String, endpoint: URL, model: String) -> String? {
+    guard status == 404, !body.contains("url.not_found"),
+      let retirement = find(baseURL: endpoint.absoluteString, model: model)
+    else { return nil }
+    return "\(retirement.provider) 已停用 \(retirement.model)，请到「设置 → AI 总结」换成 \(retirement.replacement)"
   }
 }
 

@@ -520,7 +520,9 @@ struct TranscriptCorrectionClient {
           options = next
           continue
         }
-        throw SummaryServiceError.server("AI 校对请求失败（\(http.statusCode)）：\(body.prefix(200))")
+        let reason = ModelRetirement.requestFailure(
+          status: http.statusCode, body: body, endpoint: endpoint, model: model) ?? String(body.prefix(200))
+        throw SummaryServiceError.server("AI 校对请求失败（\(http.statusCode)）：\(reason)")
       }
       guard let decoded = try? JSONDecoder().decode(Response.self, from: data) else {
         throw SummaryServiceError.invalidResponse
