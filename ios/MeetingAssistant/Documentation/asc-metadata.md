@@ -1,4 +1,4 @@
-# App Store Connect 元数据（1.2.1 · zh-Hans）
+# App Store Connect 元数据（1.2.2 · zh-Hans）
 
 应用名（已定）：会议助手 · AI智能纪要
 Bundle ID：com.zqian.meetingassistant
@@ -47,7 +47,8 @@ MinuteFlow 是一款本地优先的 AI 会议助手。说话的时候，纪要�
 • 把会议内容发给在线 AI 服务前先征得你同意，可随时在设置里撤回
 • 会后纪要适配新一代 AI 模型，支持的模型会先思考再写
 • 会上改过主意的事只写最终结论，不再保留被推翻的方案和更正前的数字
-• 更新 OpenAI、Kimi 的推荐模型；仍在使用 gpt-5-mini 或 kimi-k2.6 的，请在「设置 → AI 总结」中手动更换
+• 更新 OpenAI、Kimi 的推荐模型；仍在使用 gpt-5-mini 的，请在「设置 → AI 总结」中手动更换
+• Kimi 计划在 2026 年 12 月底停用 K2 系列模型；仍在使用的，「设置 → AI 总结」会提示，轻点即可换成 kimi-k3.1-pro
 • 修复部分新模型无法生成纪要、问答或校对的问题
 
 ## 链接
