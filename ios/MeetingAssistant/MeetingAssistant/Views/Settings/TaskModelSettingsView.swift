@@ -114,6 +114,10 @@ struct TaskModelSettingsView: View {
               .transition(ContentMotion.insertion(reduceMotion: reduceMotion))
           }
           modelField
+          if let retirement {
+            retirementRow(retirement)
+              .transition(ContentMotion.insertion(reduceMotion: reduceMotion))
+          }
           if let modelListError {
             Label(modelListError, systemImage: "exclamationmark.circle")
               .font(.footnote)
@@ -177,6 +181,7 @@ struct TaskModelSettingsView: View {
     }
     .themedList()
     .animation(reduceMotion ? nil : ContentMotion.content, value: urlSuggestion?.id)
+    .animation(reduceMotion ? nil : ContentMotion.content, value: retirement)
     .animation(reduceMotion ? nil : ContentMotion.content, value: modelListError)
     .navigationTitle(task.title)
     .navigationBarTitleDisplayMode(.inline)
@@ -278,6 +283,41 @@ struct TaskModelSettingsView: View {
       .fontWeight(.semibold)
     }
     .accessibilityElement(children: .combine)
+  }
+
+  /// 当前总结型号的停用信息（转录没有这类型号）。
+  private var retirement: ModelRetirement? {
+    guard task == .summary else { return nil }
+    return ModelRetirement.find(baseURL: preferences.summaryBaseURL, model: preferences.summaryModel)
+  }
+
+  /// 停用说明与更换按钮：只改型号，密钥和其他设置不动；视觉纪要的验证随型号失效，
+  /// 由下方「视觉结构验证」提示重新测试。不自动更换，因为新旧型号价格不同。
+  private func retirementRow(_ retirement: ModelRetirement) -> some View {
+    Label {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(retirement.notice)
+          .font(.footnote)
+          .foregroundStyle(MeetingTheme.warning)
+        Button {
+          withAnimation(reduceMotion ? nil : ContentMotion.content) {
+            preferences.summaryModel = retirement.replacement
+          }
+        } label: {
+          Text("换成 \(retirement.replacement)")
+            .fontWeight(.semibold)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("replace-retired-model-button")
+      }
+    } icon: {
+      Image(systemName: "exclamationmark.circle")
+        .font(.footnote)
+        .foregroundStyle(MeetingTheme.warning)
+        .accessibilityHidden(true)
+    }
   }
 
   /// 模型名输入 + 「获取模型列表」按钮（已有缓存时直接打开列表）。

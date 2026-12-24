@@ -73,6 +73,67 @@ final class SettingsLogicTests: XCTestCase {
     XCTAssertEqual(ModelServicePreset.grouped(ModelServicePreset.transcriptionPresets).map(\.group), [.international, .compatible])
   }
 
+  // MARK: - 停用型号
+
+  func testKimiK2OnOfficialHostsGetsReplacement() {
+    for model in ["kimi-k2.6", "kimi-k2.7-code", "kimi-k2.7-code-highspeed", " Kimi-K2.6 "] {
+      let retirement = ModelRetirement.find(baseURL: "https://api.moonshot.cn/v1", model: model)
+      XCTAssertEqual(retirement?.replacement, "kimi-k3.1-pro", model)
+      XCTAssertEqual(retirement?.isRetired, false, model)
+    }
+    for model in ["kimi-k2.5", "kimi-k2-0905-preview", "kimi-k2-thinking-turbo", "kimi-k2"] {
+      let retirement = ModelRetirement.find(baseURL: "https://api.moonshot.ai/v1/", model: model)
+      XCTAssertEqual(retirement?.replacement, "kimi-k3.1-pro", model)
+      XCTAssertEqual(retirement?.isRetired, true, model)
+    }
+    XCTAssertEqual(
+      ModelRetirement.find(baseURL: "https://api.moonshot.cn/v1", model: "kimi-k2.6")?.notice,
+      "kimi-k2.6 计划 2026 年 12 月底停用，新型号单价更高")
+    XCTAssertEqual(
+      ModelRetirement.find(baseURL: "https://api.moonshot.cn/v1", model: "kimi-k2.5")?.notice, "kimi-k2.5 已停用")
+  }
+
+  func testCurrentModelsAndOtherHostsAreNotRetired() {
+    for model in ["kimi-k3.1-pro", "kimi-k3", "kimi-k20", "moonshotai/kimi-k2.6", ""] {
+      XCTAssertNil(ModelRetirement.find(baseURL: "https://api.moonshot.cn/v1", model: model), model)
+    }
+    for baseURL in [
+      "https://gateway.example.com/v1", "https://api.siliconflow.cn/v1", "https://openrouter.ai/api/v1",
+      "https://api.moonshot.cn.example.com/v1", "https://example.com/api.moonshot.cn/v1", "",
+    ] {
+      XCTAssertNil(ModelRetirement.find(baseURL: baseURL, model: "kimi-k2.6"), baseURL)
+    }
+  }
+
+  func testRetirementReplacementMatchesKimiPreset() {
+    let preset = presets.first { $0.name == "Kimi" }
+    XCTAssertEqual(ModelRetirement.find(baseURL: preset?.baseURL ?? "", model: "kimi-k2.6")?.replacement, preset?.model)
+    // 预设本身不能是停用型号。
+    for preset in presets {
+      XCTAssertNil(ModelRetirement.find(baseURL: preset.baseURL, model: preset.model), preset.name)
+    }
+  }
+
+  @MainActor
+  func testReplacingModelInvalidatesVisualVerificationOnly() throws {
+    let suite = "retired-model-tests"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let preferences = AppPreferences(defaults: defaults)
+    preferences.summaryProvider = .openAICompatible
+    preferences.summaryBaseURL = "https://api.moonshot.cn/v1"
+    preferences.summaryModel = "kimi-k2.6"
+    preferences.visualSummaryEnabled = true
+    preferences.markVisualSummaryVerified()
+    XCTAssertTrue(preferences.visualSummaryIsVerified)
+
+    preferences.summaryModel = "kimi-k3.1-pro"
+    XCTAssertFalse(preferences.visualSummaryIsVerified)
+    XCTAssertTrue(preferences.visualSummaryEnabled)
+    XCTAssertEqual(preferences.summaryBaseURL, "https://api.moonshot.cn/v1")
+    XCTAssertEqual(preferences.summaryProvider, .openAICompatible)
+  }
+
   // MARK: - /models
 
   func testModelsEndpointNormalization() {

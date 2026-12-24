@@ -3,6 +3,7 @@
  *
  * 只收录服务商官方公布的停用计划，并且只在官方地址上匹配：企业网关和其他托管平台上的
  * 同名模型有各自的停用时间。这里只给出替代型号，不替用户更换，因为新旧型号价格不同。
+ * iOS 的同一套规则在 ModelCatalogService.swift 的 ModelRetirement，两端同步修改。
  *
  * Kimi K2（2026-12-23 查证）：
  *   - https://platform.kimi.com/docs/pricing/chat：计划 12 月底下线所有 K2 系列模型，没有写具体日期；

@@ -179,6 +179,48 @@ final class ChatModelCapabilitiesTests: XCTestCase {
     }
   }
 
+  // MARK: - 停用型号的请求错误
+
+  private let kimiEndpoint = URL(string: "https://api.moonshot.cn/v1/chat/completions")!
+  private let modelNotFound =
+    #"{"error":{"message":"Not found the model or Permission denied","type":"resource_not_found_error"}}"#
+  private let retiredAdvice = "Kimi 已停用 kimi-k2.6，请到「设置 → AI 总结」换成 kimi-k3.1-pro"
+
+  func testRetiredModelFailureOnlyExplainsMissingModel() {
+    func reason(_ status: Int, _ body: String, _ endpoint: URL, _ model: String) -> String? {
+      ModelRetirement.requestFailure(status: status, body: body, endpoint: endpoint, model: model)
+    }
+    XCTAssertEqual(reason(404, modelNotFound, kimiEndpoint, "kimi-k2.6"), retiredAdvice)
+    // 接口路径写错、其他状态码、在售型号与其他平台沿用原来的提示。
+    XCTAssertNil(reason(404, #"{"code":5,"error":"url.not_found"}"#, kimiEndpoint, "kimi-k2.6"))
+    XCTAssertNil(reason(401, modelNotFound, kimiEndpoint, "kimi-k2.6"))
+    XCTAssertNil(reason(404, modelNotFound, kimiEndpoint, "kimi-k3.1-pro"))
+    XCTAssertNil(reason(404, modelNotFound, StubProtocol.url, "kimi-k2.6"))
+  }
+
+  @MainActor
+  func testSummaryAndChatExplainRetiredModel() async {
+    StubProtocol.replies = [.init(status: 404, body: modelNotFound), .init(status: 404, body: modelNotFound)]
+    do {
+      _ = try await SummaryService(sessionConfiguration: StubProtocol.configuration).requestChatCompletion(
+        endpoint: kimiEndpoint, apiKey: "test", model: "kimi-k2.6",
+        systemPrompt: "s", userPrompt: "u", options: fullOptions, errorPrefix: "模型请求失败")
+      XCTFail("应当抛出服务端错误")
+    } catch {
+      XCTAssertEqual(error.localizedDescription, "模型请求失败（404）：\(retiredAdvice)")
+    }
+    let session = URLSession(configuration: StubProtocol.configuration)
+    defer { session.finishTasksAndInvalidate() }
+    do {
+      _ = try await MeetingChatStore.openAnswerStream(
+        endpoint: kimiEndpoint, apiKey: "test", model: "kimi-k2.6",
+        messages: [ChatCompletionMessage(role: "user", content: "hi")], session: session)
+      XCTFail("应当抛出服务端错误")
+    } catch {
+      XCTAssertEqual(error.localizedDescription, "问答请求失败（404）：\(retiredAdvice)")
+    }
+  }
+
   @MainActor
   func testChatRequestFallsBackToWholeResponse() async throws {
     let session = URLSession(configuration: StubProtocol.configuration)

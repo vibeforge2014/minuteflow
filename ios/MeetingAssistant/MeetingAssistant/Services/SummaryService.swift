@@ -314,7 +314,9 @@ struct SummaryService {
           options = next
           continue
         }
-        throw SummaryServiceError.server("\(errorPrefix)（\(http.statusCode)）：\(bodyText)")
+        let reason = ModelRetirement.requestFailure(
+          status: http.statusCode, body: bodyText, endpoint: endpoint, model: model) ?? bodyText
+        throw SummaryServiceError.server("\(errorPrefix)（\(http.statusCode)）：\(reason)")
       }
 
       let contentType = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
