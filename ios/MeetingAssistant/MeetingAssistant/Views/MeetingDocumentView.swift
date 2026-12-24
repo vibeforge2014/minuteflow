@@ -673,7 +673,7 @@ struct ActionItemRow: View {
       .accessibilityLabel(item.status == .done ? "标记为未完成" : "标记为完成")
 
       VStack(alignment: .leading, spacing: 8) {
-        TextField("行动项", text: $item.title, axis: .vertical)
+        WrappingLineField("行动项", text: $item.title)
           .strikethrough(item.status == .done)
         HStack(spacing: 12) {
           Label {
