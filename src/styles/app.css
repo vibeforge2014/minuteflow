@@ -11716,6 +11716,12 @@ select {
   transform: scale(0.95);
 }
 
+.settings-dialog .settings-replace-model {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
 .settings-dialog .settings-service-row__delete {
   opacity: 0.42;
   border-radius: 8px;

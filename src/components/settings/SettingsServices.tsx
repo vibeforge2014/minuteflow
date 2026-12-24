@@ -3,23 +3,24 @@ import type { SettingsProfileDraft } from "../../lib/settings-drafts";
 import { summaryProfileDisplayName } from "../../lib/profile-configuration";
 import type { ModelProfile } from "../../types";
 
-export type SettingsServiceItem = { profile: ModelProfile; subtitle: string; issue: boolean; draft?: boolean };
+export type SettingsServiceItem = { profile: ModelProfile; subtitle: string; issue: boolean; draft?: boolean; replacement?: string | null };
 export type SettingsServiceGroup = { title: string; items: SettingsServiceItem[] };
 export type SettingsServiceChoice = { key: string; name: string; description: string; local: boolean; enhancement?: boolean };
 
-export function SettingsServiceList({ groups, onEdit, onDefault, onDelete, switchingId, disabled }: {
-  groups: SettingsServiceGroup[]; onEdit(profile: ModelProfile): void; onDefault(profile: ModelProfile): void; onDelete(profile: ModelProfile): void; switchingId: string | null; disabled: boolean;
+export function SettingsServiceList({ groups, onEdit, onDefault, onDelete, onReplaceModel, switchingId, replacingId, disabled }: {
+  groups: SettingsServiceGroup[]; onEdit(profile: ModelProfile): void; onDefault(profile: ModelProfile): void; onDelete(profile: ModelProfile): void; onReplaceModel(profile: ModelProfile, model: string): void; switchingId: string | null; replacingId: string | null; disabled: boolean;
 }) {
   return <>{groups.filter((group) => group.items.length).map((group) => <section className="settings-service-group" key={group.title}>
     <h3>{group.title}</h3>
     <div className="settings-service-list">
-      {group.items.map(({ profile, subtitle, issue, draft }) => {
+      {group.items.map(({ profile, subtitle, issue, draft, replacement }) => {
         const name = summaryProfileDisplayName(profile);
-        return <div className="settings-service-row" key={profile.id}>
+        return <div className="settings-service-row" key={profile.id} data-profile-id={profile.id}>
         <button type="button" className="settings-service-row__main" aria-label={`编辑 ${name}`} disabled={disabled} onClick={() => onEdit(profile)}>
           <span className="settings-service-row__icon">{profile.kind === "diarization" ? <FingerprintSimple size={21} /> : group.title === "在线服务" ? <Cloud size={21} /> : profile.kind === "stt" ? <Waveform size={21} /> : <Cpu size={21} />}</span>
           <span><strong>{name}</strong>{draft ? <small className="settings-unsaved">未保存更改</small> : subtitle && (issue || subtitle !== name) && <small className={issue ? "is-issue" : undefined}>{subtitle}</small>}</span>
         </button>
+        {replacement && !draft && <button type="button" className="settings-default-action settings-replace-model" disabled={disabled || Boolean(switchingId)} onClick={() => onReplaceModel(profile, replacement)}>{replacingId === profile.id ? "更换中…" : `换成 ${replacement}`}</button>}
         {profile.isDefault ? <span className="settings-default"><i className="settings-default__dot" aria-hidden="true" />默认</span> : <button type="button" className="settings-default-action" disabled={disabled || Boolean(switchingId)} aria-label={`将 ${name} 设为默认`} onClick={() => onDefault(profile)}>{switchingId === profile.id ? "设置中…" : "设为默认"}</button>}
         <button type="button" className="icon-button settings-service-row__delete" disabled={disabled || Boolean(switchingId)} aria-label={`删除 ${name} 的配置`} title="删除配置" onClick={() => onDelete(profile)}><Trash size={17} /></button>
       </div>;

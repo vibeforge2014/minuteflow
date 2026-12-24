@@ -83,6 +83,8 @@ import {
   isLocalServiceProfile,
   providerKeyForProfile,
   profileIssue,
+  replacementModel,
+  withReplacementModel,
   describeTransport,
   whisperModelLabel,
   localProfileName,
@@ -175,6 +177,8 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
   const previousStep = useRef({ open, tab, modelView });
   /** 已保存列表「设为默认」的行级忙碌态，防止连点。 */
   const [switchBusy, setSwitchBusy] = useState<string | null>(null);
+  /** 正在换掉停用型号的档案。 */
+  const [replacingId, setReplacingId] = useState<string | null>(null);
   const [updateState, setUpdateState] = useState<AppUpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   /** 应用内下载安装包：进度来自主进程推送，失败原因与「已打开安装程序」共用同一份状态。 */
@@ -739,6 +743,26 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
     return null;
   };
 
+  /** 开着视觉纪要但当前配置没有通过验证时，保存前发一次真实请求；失败由调用方提示，不落库。 */
+  const verifyVisualSummary = async (profile: ModelProfile, key: string, scope: string): Promise<ModelProfile> => {
+    if (
+      profile.kind !== "llm"
+      || !profile.options.visualSummaryEnabled
+      || profile.options.visualSummaryVerifiedFingerprint === visualFingerprint(profile)
+    ) return profile;
+    pushStatus("正在验证视觉纪要…", "info", scope);
+    const result = await api.models.test(profile, key || undefined);
+    setStatus(null);
+    return {
+      ...profile,
+      options: {
+        ...profile.options,
+        visualSummaryVerifiedAt: result.visualSummaryVerifiedAt,
+        visualSummaryVerifiedFingerprint: result.visualSummaryVerifiedFingerprint
+      }
+    };
+  };
+
   /** 保存档案：密钥随请求送到主进程安全存储，渲染层不再持有明文。
    *  勾选了视觉纪要但未通过真实验证时，保存过程顺带完成验证——失败留在弹窗内给出原因，
    *  杜绝「已保存却静默不生效」；保存成功即关闭弹窗，收回动画就是“已保存”的反馈。 */
@@ -759,23 +783,7 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
     setBusyAction("save");
     setStatus(null);
     try {
-      if (
-        toSave.kind === "llm"
-        && toSave.options.visualSummaryEnabled
-        && toSave.options.visualSummaryVerifiedFingerprint !== visualFingerprint(toSave)
-      ) {
-        pushStatus("正在验证视觉纪要…", "info", keyAtStart);
-        const result = await api.models.test(toSave, key || undefined);
-        toSave = {
-          ...toSave,
-          options: {
-            ...toSave.options,
-            visualSummaryVerifiedAt: result.visualSummaryVerifiedAt,
-            visualSummaryVerifiedFingerprint: result.visualSummaryVerifiedFingerprint
-          }
-        };
-        setStatus(null);
-      }
+      toSave = await verifyVisualSummary(toSave, key, keyAtStart);
       const saved = mergeSavedProfile(await api.models.save(toSave, key || undefined));
       setEditing(saved);
       setApiKey("");
@@ -789,6 +797,30 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
     } finally {
       setBusy(false);
       setBusyAction(null);
+    }
+  };
+
+  /** 把停用型号换成替代型号：只由用户点击触发，因为新旧型号价格不同。 */
+  const replaceModel = async (profile: ModelProfile, model: string) => {
+    if (!profile.id || busy || switchBusy) return;
+    setBusy(true);
+    setReplacingId(profile.id);
+    setStatus(null);
+    try {
+      const saved = mergeSavedProfile(await api.models.save(
+        await verifyVisualSummary(withReplacementModel(profile, model), "", statusKey)
+      ));
+      // 列表页可能还留着这份档案的旧编辑副本，一起清掉。
+      if (editing?.id === saved.id) setEditing(null);
+      await loadProfiles();
+    } catch (error) {
+      pushStatus(error instanceof Error ? error.message : "更换失败", "error");
+    } finally {
+      setBusy(false);
+      setReplacingId(null);
+      requestAnimationFrame(() => dialogRef.current?.querySelector<HTMLElement>(
+        `[data-profile-id="${profile.id}"] .settings-service-row__main`
+      )?.focus());
     }
   };
 
@@ -1184,7 +1216,8 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
     profile,
     draft: Boolean(pendingDrafts[settingsDraftKey(profile, "")]),
     subtitle: profileIssue(profile) ?? (isLocalWhisperTransport(profile.transport) ? `${whisperModelLabel(profile.model)} · 离线识别` : profile.transport === "apple-speech" ? "macOS 内置" : profile.transport === "sense-voice" ? "中英日韩粤 · 离线识别" : profile.transport === "paraformer" ? "Paraformer · 中英离线识别" : profile.transport === "parakeet-tdt" ? `${parakeetVariantLabel(profile.model)} · 离线识别` : profile.transport === "qwen3-asr" ? "实验性 · 需 GPU" : profile.transport === "local-summary" ? "已停用" : profile.model),
-    issue: Boolean(profileIssue(profile))
+    issue: Boolean(profileIssue(profile)),
+    replacement: replacementModel(profile)
   }));
   const serviceGroups = tab === "llm" ? [
     { title: "在本机运行", items: serviceItems(localLlmProfiles) },
@@ -1319,7 +1352,7 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
                     </div>
                     {visibleStatus && <div className={statusClass(visibleStatus.tone)} role={visibleStatus.tone === "error" ? "alert" : "status"}>{visibleStatus.text}</div>}
                     {!!newDrafts.length && <SettingsDraftList drafts={newDrafts} onResume={resumeDraft} onDiscard={discardDraft} />}
-                    <SettingsServiceList groups={serviceGroups} onEdit={editService} onDefault={(profile) => void makeDefaultProfile(profile)} onDelete={(profile) => void deleteProfile(profile)} switchingId={switchBusy} disabled={busy} />
+                    <SettingsServiceList groups={serviceGroups} onEdit={editService} onDefault={(profile) => void makeDefaultProfile(profile)} onDelete={(profile) => void deleteProfile(profile)} onReplaceModel={(profile, model) => void replaceModel(profile, model)} switchingId={switchBusy} replacingId={replacingId} disabled={busy} />
                     {!newDrafts.length && !serviceGroups.some((group) => group.items.length) && <p className="settings-empty">尚未添加{tab === "llm" ? "总结" : "转录"}服务</p>}
                     {tab === "transcription" && !savedDiarizationProfiles.length && <SettingsEnhancementEntry disabled={busy} onClick={() => void addService("sherpa")} />}
                   </div>

@@ -1,4 +1,5 @@
 /** 设置页的服务目录与配置档案辅助：预设服务商、本地引擎判定、档案命名与状态键。纯数据与纯函数，无 React 依赖。 */
+import { modelRetirement } from "../../../shared/retired-models.mjs";
 import { profileConfigurationKey } from "../../lib/profile-configuration";
 import type { ModelProfile } from "../../types";
 
@@ -79,6 +80,13 @@ export const providerKeyForProfile = (profile: ModelProfile): string => {
   return key ?? "";
 };
 
+/** 型号停用只在服务其余配置齐全时提示：还缺密钥时先补密钥，一行只说一件事。 */
+const pendingRetirement = (profile: ModelProfile) =>
+  profile.kind === "llm" && profile.model && profile.secretId ? modelRetirement(profile) : null;
+
+/** 列表行里「换成新型号」的目标型号。 */
+export const replacementModel = (profile: ModelProfile): string | null => pendingRetirement(profile)?.replacement ?? null;
+
 /** 目录副标题里的问题提示：只报需要用户动手的状态，不用正向徽标占位。 */
 export const profileIssue = (profile: ModelProfile): string | null => {
   if (profile.kind === "diarization") {
@@ -88,8 +96,20 @@ export const profileIssue = (profile: ModelProfile): string | null => {
   if (isLocalWhisperTransport(profile.transport) || isLocalAsrTransport(profile.transport)) return profile.options.modelPath ? null : "缺少本地模型";
   if (!profile.model) return "缺少模型名称";
   if (!profile.secretId) return "缺少 API Key";
-  return null;
+  const retirement = pendingRetirement(profile);
+  if (!retirement) return null;
+  return retirement.retired
+    ? `${retirement.model} 已停用`
+    : `${retirement.model} 计划 ${retirement.date}停用，新型号单价更高`;
 };
+
+/** 只换型号，密钥和其他设置不动。名称若就是旧型号名则一起更新；旧的视觉纪要验证随型号失效。 */
+export const withReplacementModel = (profile: ModelProfile, model: string): ModelProfile => ({
+  ...profile,
+  model,
+  name: profile.name.trim() === profile.model.trim() ? model : profile.name,
+  options: invalidateVisualVerification(profile.options)
+});
 
 /** 标题旁的本机/在线标签：把「音频是否离开设备」放在第一眼。 */
 export const describeTransport = (profile: ModelProfile): { text: string; online: boolean } => {
