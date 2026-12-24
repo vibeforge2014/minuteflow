@@ -594,6 +594,8 @@ private struct VisualSummaryCover: View {
             .frame(maxWidth: 920)
             .padding(20)
             .padding(.bottom, 40)
+            // iPad 宽屏：海报居中，底色铺满整个页面。
+            .frame(maxWidth: .infinity)
         }
       }
       .navigationTitle("视觉纪要")
