@@ -77,9 +77,18 @@ private struct VisualSummarySectionView: View {
         if let table = section.table { VisualSummaryTableView(table: table, tone: tone) }
       case .cards:
         if let cards = section.cards {
-          LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 10)], spacing: 10) {
-            ForEach(Array(cards.enumerated()), id: \.offset) { _, card in
-              VisualSummaryCardView(card: card, tone: tone)
+          // 一行放得下就平分宽度，放不下再折行，宽屏右侧不留空列。
+          ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 10) {
+              ForEach(Array(cards.enumerated()), id: \.offset) { _, card in
+                VisualSummaryCardView(card: card, tone: tone)
+                  .frame(minWidth: 190, idealWidth: 190, maxWidth: .infinity)
+              }
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 10)], spacing: 10) {
+              ForEach(Array(cards.enumerated()), id: \.offset) { _, card in
+                VisualSummaryCardView(card: card, tone: tone)
+              }
             }
           }
           .padding(10)
@@ -114,34 +123,42 @@ private struct VisualSummaryTableView: View {
   let tone: Color
 
   var body: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-        GridRow {
-          ForEach(Array(table.columns.enumerated()), id: \.offset) { _, column in
-            Text(column)
-              .font(.caption.weight(.semibold))
-              .frame(minWidth: 118, maxWidth: 190, alignment: .leading)
-              .padding(10)
-              .background(tone.opacity(0.1))
-          }
-        }
-        ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
-          Divider()
-          GridRow {
-            ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-              Text(cell)
-                .font(.caption)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(minWidth: 118, maxWidth: 190, alignment: .topLeading)
-                .padding(10)
-            }
-          }
-        }
+    // 放得下就铺满宽度，放不下再横向滚动。
+    ViewThatFits(in: .horizontal) {
+      grid(maxColumnWidth: .infinity)
+      ScrollView(.horizontal, showsIndicators: false) {
+        grid(maxColumnWidth: 190)
       }
-      .background(MeetingTheme.surfaceRaised, in: RoundedRectangle(cornerRadius: 12))
     }
     .padding(10)
     .background(tone.opacity(0.07), in: RoundedRectangle(cornerRadius: 13))
+  }
+
+  private func grid(maxColumnWidth: CGFloat) -> some View {
+    Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+      GridRow {
+        ForEach(Array(table.columns.enumerated()), id: \.offset) { _, column in
+          Text(column)
+            .font(.caption.weight(.semibold))
+            .frame(minWidth: 118, maxWidth: maxColumnWidth, alignment: .leading)
+            .padding(10)
+            .background(tone.opacity(0.1))
+        }
+      }
+      ForEach(Array(table.rows.enumerated()), id: \.offset) { _, row in
+        Divider()
+        GridRow {
+          ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
+            Text(cell)
+              .font(.caption)
+              .fixedSize(horizontal: false, vertical: true)
+              .frame(minWidth: 118, maxWidth: maxColumnWidth, alignment: .topLeading)
+              .padding(10)
+          }
+        }
+      }
+    }
+    .background(MeetingTheme.surfaceRaised, in: RoundedRectangle(cornerRadius: 12))
   }
 }
 
