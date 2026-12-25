@@ -88,8 +88,13 @@ final class RecordingCoordinator {
   private var sealedParagraphs: [NaturalTranscriptParagraph] = []
   /// 当前识别任务的音频流起点（录音累计秒）；分段时间戳加上它才是录音时间轴。
   private var recognitionStreamStartSeconds = 0
-  /// 上次重建识别任务的时间；用于限制重建频率。
-  private var lastRecognitionRestartDate: Date?
+  /// 当前识别流的开启时间，以及它有没有出过字：决定断掉后怎么重试、从哪里补转。
+  private var recognitionStreamOpenedAt = Date.distantPast
+  private var recognitionStreamProducedText = false
+  /// 识别断掉后的重试节奏与应当提示的原因。
+  private var speechRetry = SpeechRetryPolicy()
+  /// stop 正在等最后一份定稿：此时识别结束不再重建。
+  private var isStopping = false
   /// 录音使用的语言标识（BCP 47）；停止后的缺口回填用同一语言重建识别器。
   private var recordingLocaleIdentifier: String?
   /// 尚未补上实时转录的时间窗起点（录音累计秒）；识别任务重建成功时闭合。
@@ -112,6 +117,8 @@ final class RecordingCoordinator {
   #if DEBUG
   /// UI 测试的模拟麦克风会话（无麦克风的模拟器/CI 上驱动录音界面）。
   @ObservationIgnored private var simulationTask: Task<Void, Never>?
+  /// 还要假装失败几次才放行真实识别（UI_TESTING_SPEECH_FAILURES=<次数>）。
+  @ObservationIgnored private var simulatedStreamFailures = 0
   #endif
   /// 上次触发自动纪要所在的间隔序号。
   private var lastSummaryBoundary = 0
@@ -146,6 +153,9 @@ final class RecordingCoordinator {
   private(set) var timelineOffset: TimeInterval = 0
   /// 麦克风持续约 6 秒没有任何电平（录音中且未暂停）；有声音即恢复 false。
   private(set) var isMicrophoneSilent = false
+
+  /// 录音还在继续但转写用不了的原因；恢复出字即为 nil。
+  var transcriptionIssue: SpeechIssue? { isRecording ? speechRetry.visibleIssue : nil }
 
   /// 会议时间轴上的当前秒数（已有录音时长 + 本段累计）；界面计时与标记都用它。
   var timelineSeconds: TimeInterval {
@@ -210,6 +220,13 @@ final class RecordingCoordinator {
   ) async throws {
     guard !isRecording else { return }
     #if DEBUG
+    if let source = UITestingLauncher.speechFile {
+      try await startSpeechFile(
+        source, meetingID: meetingID, language: language,
+        timelineOffset: timelineOffset, onGapBackfill: onGapBackfill
+      )
+      return
+    }
     if UITestingLauncher.simulatesMicrophone {
       startSimulation(meetingID: meetingID, timelineOffset: timelineOffset)
       return
@@ -249,8 +266,8 @@ final class RecordingCoordinator {
     liveFragmentIDs = [:]
     sealedParagraphs = []
     recognitionStreamStartSeconds = 0
-    lastRecognitionRestartDate = nil
-    speechFinalized = false
+    speechRetry = SpeechRetryPolicy()
+    isStopping = false
     elapsedSeconds = 0
     summaryTick = 0
     lastSummaryBoundary = 0
@@ -271,26 +288,10 @@ final class RecordingCoordinator {
     errorMessage = nil
     self.onGapBackfill = onGapBackfill
 
-    // 流式识别请求：汇报中间结果、自动加标点并带上会议热词。
-    let request = makeRecognitionRequest()
-    recognitionRequest = request
-    recognitionRequestSlot.store(request)
-
-    // 已授权即创建识别任务：识别器暂不可用（联网校验中/识别资产未就绪）时任务
-    // 不会产出文本，但音频缓冲与归档不受影响；秒级守望会在可用后自动重建任务，
-    // 缺口窗口由 stop 后的文件级回填补上——绝不让“模型未就位期间的录音”漏转。
-    if SFSpeechRecognizer.authorizationStatus() == .authorized,
-      let recognizer = SFSpeechRecognizer(locale: Locale(identifier: language))
-    {
-      activeRecognizer = recognizer
-      if !recognizer.isAvailable {
-        markSpeechGapStart()
-      }
-      recognitionTask = recognizer.recognitionTask(
-        with: request,
-        resultHandler: makeRecognitionResultHandler(request: request)
-      )
-    }
+    // 识别用不了（没有权限、资源未就绪、系统听写没开）时录音照常进行：缺口记下来，
+    // 秒级守望持续重试，停止后用归档音频补转。
+    activeRecognizer = SFSpeechRecognizer(locale: Locale(identifier: language))
+    openRecognitionStream()
 
     // 中断/路由观察者：来电、拔耳机、前后台切换后自动恢复音频管线。
     installSessionObserversIfNeeded()
@@ -387,6 +388,7 @@ final class RecordingCoordinator {
       audioEngine.stop()
     }
     audioEngine.inputNode.removeTap(onBus: 0)
+    isStopping = true
     recognitionRequestSlot.endAudio()
     recognitionTask?.finish()
     if recognitionTask != nil, !speechFinalized {
@@ -403,6 +405,7 @@ final class RecordingCoordinator {
     recognitionRequestSlot.store(nil)
     audioFile = nil
     isRecording = false
+    isStopping = false
     isPaused = false
     inputLevel = 0
     resetSilenceDetection()
@@ -542,45 +545,41 @@ final class RecordingCoordinator {
     }
   }
 
-  /// 识别任务缺失（失败后被清空）但录音仍在进行时重建任务。
+  /// 识别任务缺失但录音仍在进行时，到了重试时间就重建。
   private func ensureRecognitionTranscription() {
-    guard isRecording, !isPaused else { return }
-    guard SFSpeechRecognizer.authorizationStatus() == .authorized else { return }
-    if recognitionRequest == nil || recognitionTask == nil {
-      restartRecognitionTranscription()
-    }
+    guard isRecording, !isPaused, !isStopping else { return }
+    guard recognitionTask == nil, speechRetry.isDue(at: Date()) else { return }
+    openRecognitionStream()
   }
 
-  /// 重建流式识别任务：旧请求 endAudio、旧任务 finish，当前草稿整体封存，
-  /// 新任务从当前录音秒数起以平移后的时间轴继续，段落拼接不丢字。
-  /// 识别器暂不可用时清空引用并记下缺口起点，守望循环会在可用后自动重建。
-  private func restartRecognitionTranscription() {
-    guard isRecording, !isPaused else { return }
-    guard
-      SFSpeechRecognizer.authorizationStatus() == .authorized,
-      let recognizer = activeRecognizer,
-      recognizer.isAvailable
-    else {
-      recognitionTask = nil
-      recognitionRequest = nil
-      recognitionRequestSlot.store(nil)
-      markSpeechGapStart()
-      return
-    }
-    // 冷却窗口：识别不可用/网络中断时避免高频空转重建。
-    if let lastRecognitionRestartDate,
-      Date().timeIntervalSince(lastRecognitionRestartDate) < 2
-    {
-      return
-    }
-    lastRecognitionRestartDate = Date()
-
-    recognitionRequest?.endAudio()
-    recognitionTask?.finish()
+  /// 开一条新的识别流：当前草稿整体封存，新流从当前录音秒数起继续，段落拼接不丢字。
+  /// 缺口不在这里闭合——新流出了字才算真的恢复（见 updateLiveTranscription）。
+  private func openRecognitionStream() {
     sealedParagraphs = liveParagraphs
     recognitionStreamStartSeconds = elapsedSeconds
-    closeSpeechGap()
+    recognitionStreamOpenedAt = Date()
+    recognitionStreamProducedText = false
+    speechFinalized = false
 
+    #if DEBUG
+    if simulatedStreamFailures > 0 {
+      simulatedStreamFailures -= 1
+      recognitionStreamEnded(issue: .unavailable(code: "模拟故障"))
+      return
+    }
+    #endif
+    guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
+      recognitionStreamEnded(issue: .permissionDenied)
+      return
+    }
+    guard let recognizer = activeRecognizer else {
+      recognitionStreamEnded(issue: .languageUnsupported)
+      return
+    }
+    guard recognizer.isAvailable else {
+      recognitionStreamEnded(issue: .unavailable(code: nil))
+      return
+    }
     let request = makeRecognitionRequest()
     recognitionRequest = request
     recognitionRequestSlot.store(request)
@@ -590,8 +589,28 @@ final class RecordingCoordinator {
     )
   }
 
-  /// 生成识别结果回调：当前请求的结果刷新草稿；被重启替换的旧请求的迟到回调
-  /// 不覆盖草稿（封存已保住文本），只用于解除 stop 的收尾等待。
+  /// 当前识别流断掉：清空引用、记下缺口并安排重试。引用必须清空，
+  /// 否则秒级守望会以为识别仍在进行，之后整场都不再有文字。
+  private func recognitionStreamEnded(issue: SpeechIssue?) {
+    recognitionTask = nil
+    recognitionRequest = nil
+    recognitionRequestSlot.store(nil)
+    // 出过字的流从现在起算缺口；一个字没出的，从它开始的那一刻起都要补转。
+    markSpeechGapStart(
+      at: recognitionStreamProducedText ? elapsedSeconds : recognitionStreamStartSeconds
+    )
+    let now = Date()
+    speechRetry.streamEnded(
+      issue: issue,
+      producedText: recognitionStreamProducedText,
+      streamAge: now.timeIntervalSince(recognitionStreamOpenedAt),
+      now: now
+    )
+    ensureRecognitionTranscription()
+  }
+
+  /// 生成识别结果回调：当前请求的结果刷新草稿；被替换的旧请求的迟到回调不覆盖草稿
+  /// （封存已保住文本），只用于解除 stop 的收尾等待。
   private func makeRecognitionResultHandler(
     request: SFSpeechAudioBufferRecognitionRequest
   ) -> (SFSpeechRecognitionResult?, Error?) -> Void {
@@ -606,25 +625,13 @@ final class RecordingCoordinator {
         }
         if let result {
           self.updateLiveTranscription(result.bestTranscription, isFinal: result.isFinal)
-          if result.isFinal {
-            self.speechFinalized = true
-            self.finishSpeechFinalizationWait()
-          }
         }
-        if let error {
-          self.finishSpeechFinalizationWait()
-          if self.isRecording, !self.isPaused {
-            // 录音仍在进行：重建任务续录（服务器任务约 1 分钟上限、来电/切后台
-            // 或网络抖动都可能中断识别）。
-            self.restartRecognitionTranscription()
-          } else {
-            // 暂停/停止期间的识别失败：清引用，恢复录音时按需重建。
-            self.recognitionTask = nil
-            self.recognitionRequest = nil
-            self.recognitionRequestSlot.store(nil)
-            self.errorMessage = "实时转录已暂停：\(error.localizedDescription)"
-          }
-        }
+        guard error != nil || result?.isFinal == true else { return }
+        // 报错或定稿都意味着这条流结束了（单次时长上限、来电、网络抖动）：
+        // 录音还在进行就接着开下一条。
+        self.speechFinalized = true
+        self.finishSpeechFinalizationWait()
+        self.recognitionStreamEnded(issue: error.flatMap(SpeechIssue.classify))
       }
     }
   }
@@ -664,11 +671,8 @@ final class RecordingCoordinator {
             self.lastSummaryBoundary = boundary
             self.summaryTick += 1
           }
-          // 秒级守望：识别任务缺失（不可用期被清空/中断未恢复）时每 3 秒尝试重建，
-          // 识别一旦恢复，后续音频立即回到实时转录，录音本身不中断。
-          if self.elapsedSeconds % 3 == 0 {
-            self.ensureRecognitionTranscription()
-          }
+          // 秒级守望：识别断掉后按重试节奏重建，恢复后立即回到实时转录，录音不中断。
+          self.ensureRecognitionTranscription()
           // 静音检测：每秒取上一秒的峰值电平，连续约 6 秒无声即提示检查麦克风。
           let silent = self.silenceDetector.record(peakLevel: self.peakLevelSinceTick)
           self.peakLevelSinceTick = 0
@@ -684,7 +688,10 @@ final class RecordingCoordinator {
   /// 标点分段。重建过识别任务后，分段时间戳相对新任务流起点，需平移回录音
   /// 时间轴，再拼在已封存段落之后。
   private func updateLiveTranscription(_ transcription: SFTranscription, isFinal: Bool) {
+    guard !transcription.formattedString.isEmpty else { return }
     // 当前请求开始产出文本：此前记录的不可用窗口就此闭合（若尚未闭合）。
+    recognitionStreamProducedText = true
+    speechRetry.recovered()
     closeSpeechGap()
     // 会议时间轴 = 本段起点（继续录音时的已有时长）+ 当前识别流起点 + 片段时间戳。
     let streamOffset = timelineOffset + Double(recognitionStreamStartSeconds)
@@ -727,9 +734,9 @@ final class RecordingCoordinator {
   // MARK: - 识别缺口记录与回填
 
   /// 记录实时转录断开的起点（幂等：保留最早值）。
-  private func markSpeechGapStart() {
+  private func markSpeechGapStart(at seconds: Int) {
     if pendingGapStartSeconds == nil {
-      pendingGapStartSeconds = TimeInterval(elapsedSeconds)
+      pendingGapStartSeconds = TimeInterval(seconds)
     }
   }
 
@@ -801,9 +808,9 @@ final class RecordingCoordinator {
     let gate = BackfillResultGate()
     let holder = BackfillTaskHolder()
     let transcription: SFTranscription? = await withCheckedContinuation { continuation in
-      // 兜底超时：文件识别最多等 120 秒，超时放弃该缺口，绝不悬挂等待。
+      // 兜底超时：至少等 120 秒，长缺口按音频时长放宽；超时放弃该缺口，绝不悬挂等待。
       holder.timeoutTask = Task {
-        try? await Task.sleep(for: .seconds(120))
+        try? await Task.sleep(for: .seconds(max(120, range.upperBound - range.lowerBound)))
         guard !Task.isCancelled else { return }
         gate.finish {
           holder.task?.finish()
@@ -935,7 +942,7 @@ struct SilentMicrophoneDetector: Equatable {
 // MARK: - 缺口回填辅助
 
 /// 一次性结果闸门：文件识别回调与超时兜底竞争时，保证 continuation 只被 resume 一次。
-private final class BackfillResultGate: @unchecked Sendable {
+final class BackfillResultGate: @unchecked Sendable {
   private let lock = NSLock()
   private var fired = false
 
@@ -950,7 +957,8 @@ private final class BackfillResultGate: @unchecked Sendable {
 }
 
 /// 持有文件级识别任务与超时任务的强引用，避免任务在等待期间被释放。
-private final class BackfillTaskHolder: @unchecked Sendable {
+final class BackfillTaskHolder: @unchecked Sendable {
+  var recognizer: SFSpeechRecognizer?
   var task: SFSpeechRecognitionTask?
   var timeoutTask: Task<Void, Never>?
 }
@@ -959,6 +967,52 @@ private final class BackfillTaskHolder: @unchecked Sendable {
 // MARK: - UI 测试：模拟麦克风
 
 extension RecordingCoordinator {
+  /// 用音频文件代替麦克风，按真实速度喂给正式的识别、重试、收尾与补转代码。
+  fileprivate func startSpeechFile(
+    _ source: URL,
+    meetingID: UUID,
+    language: String,
+    timelineOffset: TimeInterval,
+    onGapBackfill: (([NaturalTranscriptParagraph]) -> Void)?
+  ) async throws {
+    _ = await withCheckedContinuation { continuation in
+      SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
+    }
+    let url = try recordingsDirectory().appendingPathComponent("\(meetingID.uuidString)-test.wav")
+    try? FileManager.default.removeItem(at: url)
+    try FileManager.default.copyItem(at: source, to: url)
+    liveTranscript = ""
+    liveParagraphs = []
+    elapsedSeconds = 0
+    speechRetry = SpeechRetryPolicy()
+    pendingGapStartSeconds = nil
+    speechGapRanges = []
+    gapBackfillTask = nil
+    activeMeetingID = meetingID
+    self.timelineOffset = max(0, timelineOffset)
+    self.onGapBackfill = onGapBackfill
+    recordingLocaleIdentifier = language
+    audioURL = url
+    isPaused = false
+    simulatedStreamFailures = UITestingLauncher.speechFailures
+    activeRecognizer = SFSpeechRecognizer(locale: Locale(identifier: language))
+    openRecognitionStream()
+    isRecording = true
+    startTimer(summaryInterval: 3_600)
+    let slot = recognitionRequestSlot
+    Task.detached {
+      guard let file = try? AVAudioFile(forReading: url) else { return }
+      let frames = AVAudioFrameCount(file.processingFormat.sampleRate / 10)
+      while file.framePosition < file.length,
+        let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames),
+        (try? file.read(into: buffer, frameCount: frames)) != nil
+      {
+        slot.append(buffer)
+        try? await Task.sleep(for: .milliseconds(100))
+      }
+    }
+  }
+
   /// 模拟一段会议：音量按说话节奏起伏，每隔几秒逐字吐出一句转写。不写音频文件。
   fileprivate func startSimulation(meetingID: UUID, timelineOffset: TimeInterval) {
     liveTranscript = ""
@@ -971,7 +1025,15 @@ extension RecordingCoordinator {
     isMicrophoneSilent = false
     isPaused = false
     isRecording = true
-    let script = [
+    speechRetry = SpeechRetryPolicy()
+    if UITestingLauncher.simulatesSpeechFailure {
+      // 走真实的归类与重试节奏，只是不出字。
+      let error = NSError(domain: "kLSRErrorDomain", code: 300)
+      for _ in 0..<2 {
+        speechRetry.streamEnded(issue: .classify(error), producedText: false, streamAge: 0, now: .now)
+      }
+    }
+    let script = UITestingLauncher.simulatesSpeechFailure ? [] : [
       "好，我们开始今天的同步，先看一下上周的上线情况。",
       "登录改版已经全量，转化率比改版前提升了大概百分之八。",
       "接下来要解决安卓低端机上的首屏卡顿，目标是两周内降到一秒以内。",

@@ -444,18 +444,23 @@ struct TranscriptPanelView: View {
     .accessibilityLabel("AI 校对进行中")
   }
 
+  /// 这场会议正在录音、但转写用不了的原因。
+  private var liveIssue: SpeechIssue? {
+    recorder.activeMeetingID == meeting.id ? recorder.transcriptionIssue : nil
+  }
+
   @ViewBuilder
   private var emptyState: some View {
     // 空状态：既无定稿片段也无实时文本；文案随会议状态变化。
     ContentUnavailableView {
       Label(
-        meeting.status == .recording ? "等待转录" : "暂无转录文本",
+        meeting.status == .recording ? (liveIssue == nil ? "等待转录" : "转写中断") : "暂无转录文本",
         systemImage: "waveform"
       )
     } description: {
       Text(
         meeting.status == .recording
-          ? "开始录音后，临时文本会显示在这里"
+          ? liveIssue?.liveMessage ?? "开始录音后，临时文本会显示在这里"
           : "录音或导入的音频完成转录后，逐字稿会显示在这里"
       )
     } actions: {

@@ -20,15 +20,21 @@ enum AudioImportError: LocalizedError {
   case permissionDenied
   case unsupportedLanguage
   case noTranscription
+  case speechFailed(SpeechIssue)
+  case timedOut
 
   var errorDescription: String? {
     switch self {
     case .permissionDenied:
-      "没有语音识别权限"
+      SpeechIssue.permissionDenied.fileMessage
     case .unsupportedLanguage:
-      "当前语言暂不支持系统转录"
+      SpeechIssue.languageUnsupported.fileMessage
     case .noTranscription:
       "音频中没有识别到可用文本"
+    case .speechFailed(let issue):
+      issue.fileMessage
+    case .timedOut:
+      "系统语音识别一直没有返回结果。请稍后重试，或在「设置 → 转录设置」里改用在线服务。"
     }
   }
 }
@@ -327,22 +333,35 @@ final class AudioImportCoordinator {
       throw AudioImportError.unsupportedLanguage
     }
 
-    // 以文件 URL 发起一次性识别；只在 isFinal 或出错时恢复 continuation 一次。
+    // 以文件 URL 发起一次性识别；定稿、出错、超时三者只有第一个生效。
+    // 识别器与任务要持有到结束：提前释放时系统可能不再回调。
+    let gate = BackfillResultGate()
+    let holder = BackfillTaskHolder()
+    holder.recognizer = recognizer
+    defer { holder.timeoutTask?.cancel() }
+    let timeout = max(180, audioDuration(at: url) * 2)
     return try await withCheckedThrowingContinuation { continuation in
+      holder.timeoutTask = Task {
+        try? await Task.sleep(for: .seconds(timeout))
+        guard !Task.isCancelled else { return }
+        gate.finish {
+          holder.task?.cancel()
+          continuation.resume(throwing: AudioImportError.timedOut)
+        }
+      }
       let request = SFSpeechURLRecognitionRequest(url: url)
       request.shouldReportPartialResults = false
       request.addsPunctuation = true
       request.contextualStrings = Array(contextualStrings.prefix(100))
-      var didResume = false
-      recognizer.recognitionTask(with: request) { result, error in
-        guard !didResume else { return }
+      holder.task = recognizer.recognitionTask(with: request) { result, error in
         if let result, result.isFinal {
-          didResume = true
-          let transcription = result.bestTranscription
-          let text = transcription.formattedString
-          if text.isEmpty {
-            continuation.resume(throwing: AudioImportError.noTranscription)
-          } else {
+          gate.finish {
+            let transcription = result.bestTranscription
+            let text = transcription.formattedString
+            guard !text.isEmpty else {
+              continuation.resume(throwing: AudioImportError.noTranscription)
+              return
+            }
             let fragments = transcription.segments.map { segment in
               TranscriptFragment(
                 startTime: segment.timestamp,
@@ -366,8 +385,12 @@ final class AudioImportCoordinator {
             ))
           }
         } else if let error {
-          didResume = true
-          continuation.resume(throwing: error)
+          gate.finish {
+            // 没有归类为故障的只有「没检测到语音」和「已取消」，都等于没有文字。
+            continuation.resume(
+              throwing: SpeechIssue.classify(error).map(AudioImportError.speechFailed) ?? .noTranscription
+            )
+          }
         }
       }
     }
