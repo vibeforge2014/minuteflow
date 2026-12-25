@@ -549,6 +549,7 @@ private struct StageContent: View {
         isPreparing: isPreparing,
         isLive: isLive,
         isFinishing: isFinishing,
+        issue: isFinishing ? nil : recorder.transcriptionIssue,
         onShowTranscript: onShowTranscript
       )
         .frame(maxWidth: 640)
@@ -620,6 +621,9 @@ private struct StageContent: View {
         Label("未检测到麦克风声音", systemImage: "mic.slash.fill")
           .foregroundStyle(Stage.amber)
           .accessibilityIdentifier("silent-microphone-warning")
+      } else if recorder.transcriptionIssue != nil {
+        Label("正在录音，转写中断", systemImage: "exclamationmark.triangle.fill")
+          .foregroundStyle(Stage.amber)
       } else {
         HStack(spacing: 7) {
           Circle()
@@ -634,6 +638,7 @@ private struct StageContent: View {
     .contentTransition(.opacity)
     .animation(.snappy, value: recorder.isPaused)
     .animation(.snappy, value: recorder.isMicrophoneSilent)
+    .animation(.snappy, value: recorder.transcriptionIssue)
     .animation(.snappy, value: isFinishing)
   }
 
@@ -709,13 +714,15 @@ private struct LiveLyrics: View {
   let isPreparing: Bool
   let isLive: Bool
   let isFinishing: Bool
+  /// 转写用不了的原因：排在最后一句之后，读得出「文字停在了这里」。
+  let issue: SpeechIssue?
   let onShowTranscript: () -> Void
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     let recent = Array(paragraphs.suffix(5))
     VStack(alignment: .leading, spacing: 16) {
-      if recent.isEmpty {
+      if recent.isEmpty, issue == nil {
         Text(isPreparing ? " " : "说话即可，文字会出现在这里")
           .font(.title3)
           .foregroundStyle(.white.opacity(0.35))
@@ -738,6 +745,14 @@ private struct LiveLyrics: View {
           )
         )
       }
+      if let issue {
+        Text(issue.liveMessage)
+          .font(.callout)
+          .foregroundStyle(Stage.amber)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .transition(.opacity)
+          .accessibilityIdentifier("transcription-issue")
+      }
     }
     // 取理想高度、贴底对齐：超出的部分向上溢出，由顶部渐隐吃掉。
     .fixedSize(horizontal: false, vertical: true)
@@ -753,8 +768,9 @@ private struct LiveLyrics: View {
     .onTapGesture(perform: onShowTranscript)
     .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.88), value: recent.map(\.id))
     .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: recent.last?.text)
+    .animation(.easeOut(duration: 0.22), value: issue)
     .accessibilityElement(children: .combine)
-    .accessibilityLabel(recent.last?.text ?? "实时转写")
+    .accessibilityLabel(issue?.liveMessage ?? recent.last?.text ?? "实时转写")
     .accessibilityHint("轻点查看完整转写")
     .accessibilityAddTraits(.isButton)
   }

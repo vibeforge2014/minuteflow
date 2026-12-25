@@ -47,6 +47,29 @@ enum UITestingLauncher {
     #endif
   }
 
+  /// 模拟系统语音识别一直失败（配合 UI_TESTING_SIMULATED_MIC）：录音照常，但不出字。
+  static var simulatesSpeechFailure: Bool {
+    #if DEBUG
+    return simulatesMicrophone
+      && ProcessInfo.processInfo.arguments.contains("UI_TESTING_SPEECH_FAILURE")
+    #else
+    return false
+    #endif
+  }
+
+  #if DEBUG
+  /// 用音频文件代替麦克风跑真实的系统语音识别（UI_TESTING_SPEECH_FILE=<路径>）。
+  static var speechFile: URL? {
+    guard ProcessInfo.processInfo.arguments.contains("UI_TESTING") else { return nil }
+    return launchValue(forKey: "UI_TESTING_SPEECH_FILE").map { URL(fileURLWithPath: $0) }
+  }
+
+  /// 配合上一项：前几次识别假装失败，用来验证恢复与补转（UI_TESTING_SPEECH_FAILURES=<次数>）。
+  static var speechFailures: Int {
+    launchValue(forKey: "UI_TESTING_SPEECH_FAILURES").flatMap(Int.init) ?? 0
+  }
+  #endif
+
   /// 截图用主题书架：UI_TESTING_TOPICS 时为演示会议预置几个主题（演示数据本身不含主题）。
   static var seedsTopics: Bool {
     #if DEBUG
