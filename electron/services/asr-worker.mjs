@@ -8,13 +8,15 @@
  * 录音/导入的连续音频块复用同一实例，避免每个 8-10 秒块重新加载模型。
  *
  * 协议：parentPort 收到 { id, type:"decode", engine, paths, language, useItn,
- * numThreads, wavPath }（或 { id, type:"shutdown" }）；回 { id, ok:true, text,
- * timestamps? } 或 { id, ok:false, error }。
+ * numThreads, wavPath | samples }（或 { id, type:"shutdown" }）；回 { id, ok:true, text,
+ * timestamps? } 或 { id, ok:false, error }。samples 是 16 kHz 单声道 Float32Array，
+ * 录音预览每秒识别一次，直接传采样，不落临时文件。
  * readWave 必须传拷贝标志 false：Electron 的 V8 禁用外部缓冲区
  * （AGENTS.md 记录的 "External buffers are not allowed"）。
  */
 import { createRequire } from "node:module";
 
+import { detectSpeech } from "./speech-activity.mjs";
 import { buildSherpaRecognizerConfig } from "./sherpa-recognizer-config.mjs";
 
 const require = createRequire(import.meta.url);
@@ -57,12 +59,15 @@ async function getRecognizer(request) {
   return recognizer;
 }
 
-/** 解码一个 16kHz 单声道 WAV：acceptWaveform → decode → 结果 JSON。 */
+/** 解码一段 16kHz 单声道音频（WAV 文件或采样）：acceptWaveform → decode → 结果 JSON。 */
 async function decode(request) {
+  if (request.type === "vad") return { speech: detectSpeech(request.samples) };
   const sherpa = getSherpaOnnx();
   const recognizer = await getRecognizer(request);
   // 拷贝标志是硬性要求（见文件头注释）；采样率由调用方保证 16k 单声道。
-  const wave = sherpa.readWave(request.wavPath, false);
+  const wave = request.samples
+    ? { sampleRate: 16_000, samples: request.samples }
+    : sherpa.readWave(request.wavPath, false);
   const stream = recognizer.createStream();
   stream.acceptWaveform(wave);
   recognizer.decode(stream);

@@ -5,7 +5,7 @@
  * 主要导出：lockSummaryField、unlockSummaryField、mergeSummaryRevision。
  */
 import type { MeetingSummary } from "../types";
-import { mergeDecisionEvidence } from "../../shared/minutes-structure.mjs";
+import { mergeItemEvidence } from "../../shared/minutes-structure.mjs";
 
 // 支持逐条锁定（manualLocks 以 `${key}:${index}` 寻址）的列表型字段。
 const listKeys = ["keyPoints", "decisions", "openQuestions", "risks", "nextSteps"] as const;
@@ -134,9 +134,9 @@ export function mergeSummaryRevision(
   if (mirroredHeadlines) merged.keyPointHeadlines = mirroredHeadlines;
 
   // 决策证据按文本寻址：锁定保留的旧决策沿用旧证据，已不存在的决策不留残余。
-  const decisionEvidence = mergeDecisionEvidence(current, incoming, merged.decisions);
-  if (decisionEvidence) merged.decisionEvidence = decisionEvidence;
-  else delete merged.decisionEvidence;
+  delete merged.questionEvidence;
+  delete merged.decisionEvidence;
+  Object.assign(merged, mergeItemEvidence(current, incoming, merged));
 
   const lockedActions = current.actionItems.filter((item) => locks.has(`action:${item.id}`));
   // 行动项合并：incoming 的骨架顺序保留，其中被锁定的 id 用用户版本原位替换；

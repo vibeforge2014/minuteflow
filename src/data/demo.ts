@@ -85,7 +85,27 @@ export const demoMeetings: Meeting[] = [
     tags: ["产品", "周会"],
     goals: ["对齐本周重点进展与风险", "决定登录流程改版的下一步方案", "明确需要跨团队协作的事项"],
     notes: ["关注登录改版的 AB 方案选择", "确认埋点需求与数据口径", "跟进客服反馈的两类高频问题"],
-    summary: baseSummary,
+    summary: {
+      ...baseSummary,
+      sourceThroughMs: 632000,
+      overview: "登录改版将先补齐失败原因埋点。灰度范围和评审日期还没敲定。",
+      keyPoints: [
+        "可用性测试中，A 方案的整体反馈优于 B 方案。",
+        "刘婷建议先开放 5% 的流量，观察转化和留存表现。"
+      ],
+      keyPointHeadlines: ["登录体验", "灰度范围"],
+      keyPointTimes: [60000, 360000],
+      decisions: ["细分登录失败原因，便于定位问题。"],
+      decisionEvidence: [{ text: "细分登录失败原因，便于定位问题。", segmentId: "t4" }],
+      actionItems: [
+        { id: "a2", title: "补充登录失败类型并完成埋点方案评审", owner: "周哲", dueDate: "争取周四前", status: "in_progress", done: false, evidenceSegmentIds: ["t6"] }
+      ],
+      openQuestions: ["埋点方案评审安排在哪一天？"],
+      questionEvidence: [{ text: "埋点方案评审安排在哪一天？", segmentId: "t6" }],
+      risks: [],
+      nextSteps: ["建议下周邀请客服参加需求评审，一起讨论高频问题的处理方案。"],
+      visualSummary: undefined
+    },
     transcript: [
       { id: "t1", startMs: 0, endMs: 12000, speakerId: "me", speakerName: "我", text: "大家好，我们开始今天的周会，先快速对齐议程。", status: "final", track: "microphone" },
       { id: "t2", startMs: 60000, endMs: 92000, speakerId: "liuting", speakerName: "刘婷", text: "我先汇报登录流程改版的进展。A 方案的可用性测试已经完成，整体反馈比 B 方案更好。", status: "final", track: "system" },

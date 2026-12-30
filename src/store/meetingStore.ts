@@ -85,10 +85,6 @@ interface MeetingState {
   updateMeeting(id: string, updater: (meeting: Meeting) => Meeting, persist?: boolean): Promise<void>;
   /** 并入一条定稿转写段落（去重合并 + 纪要置 stale），落盘走节流冲刷。 */
   appendTranscript(id: string, segment: TranscriptSegment): Promise<void>;
-  /** 并入一条临时（provisional）转写段落：只更新内存展示，不置 stale、不落盘。 */
-  appendProvisionalTranscript(id: string, segment: TranscriptSegment): void;
-  /** 移除一条临时段落（转写失败/空结果时），只影响内存展示。 */
-  dropProvisionalTranscript(id: string, segmentId?: string): void;
   /** 立即把某会议当前的内存状态（过滤临时段后）持久化；清除其节流定时器。 */
   flushMeeting(id: string): Promise<void>;
   /** 立即冲刷所有待防抖的编辑（窗口关闭 / 退出前兜底）。 */
@@ -124,23 +120,13 @@ const inFlightSaves = new Map<string, Promise<unknown>>();
 /** 侧栏搜索请求的递增序号：丢弃乱序返回的旧查询结果，避免快敲时列表回跳。 */
 let searchRequestSeq = 0;
 
-/**
- * 保存会议并在回填时保留仅存在于内存的临时（provisional）段落：
- * 临时段不落库（数据库里只应有定稿内容），但也不能因保存回填把“转写中”指示闪没。
- */
+/** 旧版本的临时占位段不落盘。 */
 async function persistMeetingToBackend(updated: Meeting): Promise<Meeting> {
   const hasProvisional = updated.transcript.some((segment) => segment.status === "provisional");
   const persisted = hasProvisional
     ? { ...updated, transcript: updated.transcript.filter((segment) => segment.status !== "provisional") }
     : updated;
-  const saved = await api.meetings.save(persisted);
-  if (!hasProvisional) return saved;
-  // 冲刷时未被定稿覆盖的临时段仍在途（被覆盖的已在合并时移除），拼回展示态。
-  const provisional = updated.transcript.filter((segment) => segment.status === "provisional");
-  return {
-    ...saved,
-    transcript: [...saved.transcript, ...provisional].sort((left, right) => left.startMs - right.startMs)
-  };
+  return api.meetings.save(persisted);
 }
 
 export const useMeetingStore = create<MeetingState>((set, get) => ({
@@ -489,35 +475,6 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
         void get().flushMeeting(id);
       }, TRANSCRIPT_FLUSH_INTERVAL_MS));
     }
-  },
-
-  /** 临时转写段落入账：只更新内存（“转写中…”指示），不落盘、不影响纪要 stale。 */
-  appendProvisionalTranscript(id, segment) {
-    const current = get().meetings.find((meeting) => meeting.id === id);
-    if (!current) return;
-    set((state) => ({
-      meetings: state.meetings.map((meeting) => meeting.id === id
-        ? { ...meeting, transcript: mergeTranscriptSegments(meeting.transcript, segment) }
-        : meeting)
-    }));
-    meetingRevisions.set(id, (meetingRevisions.get(id) ?? 0) + 1);
-  },
-
-  /** 移除临时段落：segmentId 省略时清空该会议全部临时段（停止录音时收尾用）。 */
-  dropProvisionalTranscript(id, segmentId) {
-    const current = get().meetings.find((meeting) => meeting.id === id);
-    if (!current?.transcript.some((segment) => segment.status === "provisional")) return;
-    set((state) => ({
-      meetings: state.meetings.map((meeting) => meeting.id === id
-        ? {
-            ...meeting,
-            transcript: meeting.transcript.filter((segment) => segmentId === undefined
-              ? segment.status !== "provisional"
-              : segment.id !== segmentId)
-          }
-        : meeting)
-    }));
-    meetingRevisions.set(id, (meetingRevisions.get(id) ?? 0) + 1);
   },
 
   /** 立即冲刷某会议的节流落盘：清掉在途防抖，用当前内存态（过滤临时段）持久化并回填。 */

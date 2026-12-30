@@ -90,6 +90,11 @@ export function simplifySummary(summary: MeetingSummary): MeetingSummary {
         .filter((pair) => typeof pair?.text === "string" && typeof pair?.segmentId === "string")
         .map((pair) => ({ text: simplifyChinese(pair.text), segmentId: pair.segmentId }))
       : undefined,
+    questionEvidence: Array.isArray(summary.questionEvidence)
+      ? summary.questionEvidence
+        .filter((pair) => typeof pair?.text === "string" && typeof pair?.segmentId === "string")
+        .map((pair) => ({ text: simplifyChinese(pair.text), segmentId: pair.segmentId }))
+      : undefined,
     visualSummary
   };
 }

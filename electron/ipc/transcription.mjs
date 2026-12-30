@@ -10,13 +10,14 @@ import {
 import { resolveProfile } from "../services/import-profiles.mjs";
 import { readSecret } from "../services/secrets.mjs";
 import { transcribeRemote } from "../services/providers.mjs";
-import { simplifyTranscriptResult } from "../services/chinese.mjs";
+import { filterTranscriptionResult } from "../services/transcription-filter.mjs";
 import { snapTranscriptionResult } from "../services/hotword-snap.mjs";
 import {
   enhanceTranscriptionAudio,
   normalizeRemoteTranscriptionAudio
 } from "../services/transcription-audio.mjs";
-import { isSilentPcmWav, isSilenceSkipEnabled } from "../services/audio-quality.mjs";
+import { isNonSpeechWav } from "../services/speech-activity.mjs";
+import { isSilenceSkipEnabled } from "../services/audio-quality.mjs";
 import { withSegmentConfidence } from "../services/transcript-confidence.mjs";
 import {
   resolveChunkLanguage,
@@ -90,7 +91,7 @@ export function registerTranscriptionIpc() {
       // 音频组件缺失时不能连本地引擎一起拖垮：保留原始块，各分支按原路径处理。
       console.warn("[stt] 实时音频归一化不可用，回退原始块：", error instanceof Error ? error.message : error);
     }
-    const silent = normalizedWav && isSilentPcmWav(prepared.audio);
+    const silent = normalizedWav && await isNonSpeechWav(prepared.audio);
     if (silent && isSilenceSkipEnabled()) {
       // 会议里的停顿会被 Whisper 补成「谢谢观看」等幻觉文字；静音块直接出空结果。
       // 时间轴与按序提交由渲染层维持，空结果不会留下缺口。
@@ -143,7 +144,7 @@ export function registerTranscriptionIpc() {
       );
     }
     // 热词归位：读音或拼写与术语对得上的片段改成标准写法，所有引擎共用。
-    const result = withSegmentConfidence(snapTranscriptionResult(simplifyTranscriptResult(rawResult), effectiveGlossary, effectiveAliases));
+    const result = withSegmentConfidence(snapTranscriptionResult(filterTranscriptionResult(rawResult), effectiveGlossary, effectiveAliases));
     const resolvedLanguage = resolveChunkLanguage({
       configured: engineLanguage,
       resultLanguage: result.language,

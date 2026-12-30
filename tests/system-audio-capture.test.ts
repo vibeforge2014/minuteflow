@@ -148,8 +148,6 @@ describe("桌面系统/应用声音采集体验（准备卡状态、权限降级
       const recorder = new MeetingRecorder(makeMeeting("online"), undefined, [], {
         onLevel: () => {},
         onTranscript: () => {},
-        onProvisional: () => {},
-        onProvisionalSettled: () => {},
         onTranscriptionQueue: () => {},
         onWarning: (msg) => warnings.push(msg),
         onSystemAudioChange: (active) => systemStates.push(active)

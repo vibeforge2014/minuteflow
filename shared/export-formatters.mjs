@@ -9,6 +9,7 @@
 import {
   METRIC_KIND_LABELS,
   decisionEvidenceFor,
+  questionEvidenceFor,
   deriveMetricViews,
   deriveMindMap,
   deriveSpeakerShare,
@@ -41,7 +42,7 @@ function attempt(build, fallback) {
  * - 议题脑图 → 两级缩进大纲；
  * - 议题时间线 → 「时段 | 议题」表格，发言占比 → 一行百分比；
  * - 关键数据图表 → 「对象 | 指标 | 数值 | 类型 | 原文时间」表格，完成度图 → 文字百分比；
- * - 决策证据 → 决策后附原文时间。
+ * - 关键结论、决策、行动项和未决问题 → 附原文或画面时间。
  * @param {object} meeting
  */
 export function structuredExport(meeting) {
@@ -86,12 +87,24 @@ export function structuredExport(meeting) {
       : `${name}完成度 ${Math.round(row.ratio * 100)}%（${row.current.raw} / ${row.target.raw}）`;
   }));
 
-  const decisions = (Array.isArray(summary.decisions) ? summary.decisions : []).map((decision) => {
-    const time = attempt(() => timeOf(decisionEvidenceFor(summary, decision)), "");
-    return time ? `${decision}（${time}）` : decision;
+  const withSource = (text, time) => time ? `${text}（${time}）` : text;
+  const citedItems = (items, lookup) => (Array.isArray(items) ? items : []).map((item) =>
+    withSource(item, timeOf(lookup(summary, item))));
+  const decisions = citedItems(summary.decisions, decisionEvidenceFor);
+  const openQuestions = citedItems(summary.openQuestions, questionEvidenceFor);
+  const keyPoints = (Array.isArray(summary.keyPoints) ? summary.keyPoints : []).map((item, index) => {
+    const title = summary.keyPointHeadlines?.[index];
+    const ms = summary.keyPointTimes?.[index];
+    const time = (Number.isFinite(ms) ? formatClock(ms) : "");
+    return withSource(title ? `${title}：${item}` : item, time);
+  });
+  const actionItems = (Array.isArray(summary.actionItems) ? summary.actionItems : []).map((item) => {
+    const refs = Array.isArray(item?.evidenceSegmentIds) ? item.evidenceSegmentIds : [];
+    const times = [...new Set(refs.map(timeOf).filter(Boolean))];
+    return withSource(`${item?.title ?? ""}｜负责人：${item?.owner || "待确认"}｜截止：${item?.dueDate || "待确认"}`, times.join("、"));
   });
 
-  return { outline, timelineRows, speakerShare, metricRows, metricColumns: ["对象", "指标", "数值", "类型", "原文时间"], progressNotes, decisions };
+  return { outline, timelineRows, speakerShare, metricRows, metricColumns: ["对象", "指标", "数值", "类型", "原文时间"], progressNotes, decisions, openQuestions, keyPoints, actionItems };
 }
 
 /** 导出范围：all=纪要+转写，summary=只导出纪要，transcript=只导出逐字稿。 */
@@ -116,7 +129,7 @@ export function exportNameSuffix(scope) {
 /**
  * 把会议渲染为 Markdown 文档。
  * options.scope 控制包含哪些部分；options.includeTimestamps / includeSpeakers
- * 只作用于逐字稿部分（纪要部分本来就没有时间戳与发言人前缀）。
+ * 只作用于逐字稿部分，纪要中的原文引用单独保留。
  * @param {object} meeting 完整会议对象
  * @param {{scope?: string, includeTimestamps?: boolean, includeSpeakers?: boolean}} [options]
  * @returns {string} Markdown 文本
@@ -131,10 +144,6 @@ export function markdown(meeting, options = {}) {
   // 会抛 TypeError，整份纪要导出因此崩掉。统一转字符串后再转义管道符与换行，
   // 否则单元格里的 | 会把列数撑乱、换行会把表格截断。
   const tableRow = (cells) => `| ${(cells ?? []).map((cell) => String(cell ?? "").replaceAll("|", "\\|").replace(/\r?\n/g, " ")).join(" | ")} |`;
-  const actions = summary.actionItems?.length
-    ? summary.actionItems.map((item) => `- [${item.done ? "x" : " "}] ${item.title}｜负责人：${item.owner || "待确认"}｜截止：${item.dueDate || "待确认"}`).join("\n")
-    : "- 暂无";
-
   const blocks = [
     `# ${meeting.title}`,
     [
@@ -146,6 +155,7 @@ export function markdown(meeting, options = {}) {
 
   if (scope !== "transcript") {
     const structured = structuredExport(meeting);
+    const actions = structured.actionItems.map((item, index) => `- [${summary.actionItems[index]?.done ? "x" : " "}] ${item}`).join("\n");
     const table = (columns, rows) => [tableRow(columns), tableRow(columns.map(() => "---")), ...rows.map(tableRow)].join("\n");
     if (summary.overview) blocks.push(`## 会议概览\n\n${summary.overview}`);
     if (structured.outline.length) {
@@ -160,7 +170,7 @@ export function markdown(meeting, options = {}) {
     } else if (structured.speakerShare) {
       blocks.push(`## 发言占比\n\n${structured.speakerShare}`);
     }
-    if (summary.keyPoints?.length) blocks.push(["## 关键要点", list(summary.keyPoints)].join("\n"));
+    if (summary.keyPoints?.length) blocks.push(["## 关键要点", list(structured.keyPoints)].join("\n"));
     if (structured.metricRows.length) {
       blocks.push([
         "## 关键数据",
@@ -181,7 +191,7 @@ export function markdown(meeting, options = {}) {
     blocks.push(
       ...(summary.actionItems?.length ? [`## 行动项\n${actions}`] : []),
       ...[
-        ["已确认决策", structured.decisions], ["未决问题", summary.openQuestions],
+        ["已确认决策", structured.decisions], ["未决问题", structured.openQuestions],
         ["风险", summary.risks], ["下一步", summary.nextSteps],
         ["会议目标", meeting.goals], ["我的记录", meeting.notes]
       ].flatMap(([title, items]) => items?.length ? [`## ${title}\n${list(items)}`] : [])

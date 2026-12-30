@@ -21,6 +21,9 @@ export interface StructuredExport {
   metricRows: string[][];
   progressNotes: string[];
   decisions: string[];
+  openQuestions: string[];
+  keyPoints: string[];
+  actionItems: string[];
 }
 
 export function structuredExport(meeting: object): StructuredExport;

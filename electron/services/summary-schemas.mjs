@@ -39,7 +39,7 @@ export const SECTION_SCHEMA = object({
 });
 
 const conclusions = {
-  openQuestions: list(text),
+  openQuestions: list(evidenced),
   risks: list(text),
   nextSteps: list(text),
   keyPoints: list(keyPoint),
@@ -70,6 +70,7 @@ export const CHAPTER_SCHEMA = object({
   metrics: list(metric),
   confirmedDecisions: list(evidenced),
   pendingSuggestions: list(evidenced),
+  revisions: list(evidenced),
   actionItems: list(actionItem),
   risks: list(evidenced),
   openQuestions: list(evidenced)
@@ -80,15 +81,18 @@ export const VERIFICATION_SCHEMA = object({
   unverifiedNotes: list(text),
   patch: object({
     overview: text,
-    keyPointFixes: list(object({ index, text })),
-    sectionPointFixes: list(object({ section: index, point: index, text })),
+    keyPointFixes: list(object({ index, text, evidenceSegmentId: text })),
+    sectionPointFixes: list(object({ section: index, point: index, text, evidenceSegmentId: text })),
     removeDecisionIndices: list(index),
     addDecisions: list(evidenced),
-    actionItemFixes: list(object({ index, title: text, owner: text, dueDate: text })),
+    actionItemFixes: list(object({ index, title: text, owner: text, dueDate: text, evidenceSegmentIds: list(text) })),
     removeActionItemIndices: list(index),
     addActionItems: list(object({ title: text, owner: text, dueDate: text, evidenceSegmentIds: list(text) })),
     removeOpenQuestionIndices: list(index),
-    addOpenQuestions: list(text),
+    addOpenQuestions: list(evidenced),
+    removeMetricIndices: list(index),
+    removeRiskIndices: list(index),
+    removeNextStepIndices: list(index),
     addRisks: list(text)
   })
 });

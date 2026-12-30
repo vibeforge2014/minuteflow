@@ -2,6 +2,7 @@
  * 会后精修：整场重转结果并入会议时，用户改过的、精修期间新增或改动的段落必须原样保留；
  * 重转结果明显缺内容时不替换；说话人沿用实时转写里同音轨、时间重叠最多的段落。
  */
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   assignSpeakersByOverlap,
@@ -104,6 +105,7 @@ describe("mergeRefinedTranscript", () => {
 });
 
 describe("transcribeWavFile", () => {
+  const speech = decodePcmWav(readFileSync("resources/fixtures/apple-speech-test-zh.wav"))!;
   const tone = (ms: number, amplitude: number) => {
     const samples = new Int16Array(Math.round((ms / 1000) * 16_000));
     for (let index = 0; index < samples.length; index += 1) samples[index] = Math.round(Math.sin(index / 6) * amplitude);
@@ -119,8 +121,8 @@ describe("transcribeWavFile", () => {
   it("skips silent chunks, passes previous text and maps chunk times to the file timeline", async () => {
     setAudioQualityPreferences({ audioEnhancement: false, silenceSkip: true });
     const samples = new Int16Array(16_000 * 30);
-    samples.set(tone(10_000, 6_000), 0);
-    samples.set(tone(10_000, 6_000), 16_000 * 20);
+    samples.set(speech, 0);
+    samples.set(speech, 16_000 * 20);
     const calls: Array<{ index: number; previousText: string }> = [];
     const result = await transcribeWavFile({
       wav: encodePcmWav(samples),

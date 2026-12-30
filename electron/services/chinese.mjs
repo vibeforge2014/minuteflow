@@ -165,6 +165,11 @@ function simplifyStructuredFields(summary) {
       .map((pair) => ({ text: simplifyChinese(pair.text), segmentId: pair.segmentId }));
     extras.decisionEvidence = pairs.length ? pairs : undefined;
   }
+  if (Array.isArray(summary.questionEvidence)) {
+    const pairs = summary.questionEvidence.filter((pair) => typeof pair?.text === "string" && typeof pair?.segmentId === "string")
+      .map((pair) => ({ text: simplifyChinese(pair.text), segmentId: pair.segmentId }));
+    extras.questionEvidence = pairs.length ? pairs : undefined;
+  }
   return extras;
 }
 

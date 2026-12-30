@@ -5,8 +5,9 @@
  * 静音块跳过、音频增强、上一块文字作上下文、重叠去重。评测测到的数字就是精修的真实效果。
  * 导入队列有断点续跑与逐块落库的要求，仍走 import-queue.mjs 自己的循环，切块规则与此一致。
  */
-import { parsePcmWav, isSilentPcmWav } from "./audio-quality.mjs";
-import { simplifyTranscriptResult } from "./chinese.mjs";
+import { isNonSpeechWav } from "./speech-activity.mjs";
+import { parsePcmWav, isSilenceSkipEnabled } from "./audio-quality.mjs";
+import { filterTranscriptionResult } from "./transcription-filter.mjs";
 import { detectPauseMidpoints, parseSilenceMidpoints, planTranscriptionChunkBoundaries } from "./chunk-planning.mjs";
 import { normalizeImportChunkSegments } from "./import-chunk-segments.mjs";
 import { chunkPlanDefaults } from "./import-profiles.mjs";
@@ -109,12 +110,12 @@ export async function transcribeWavFile({
     let original = encodePcmWav(samples.subarray(from, to));
     let leadingMs = nominalStartMs - extractionStartMs;
     if (route === "sherpa") ({ audio: original, leadingMs } = planSherpaChunkStart(original, leadingMs));
-    if (isSilentPcmWav(original, { leadingMs })) continue;
+    if (isSilenceSkipEnabled() && await isNonSpeechWav(original, { leadingMs })) continue;
     const audio = await enhanceTranscriptionAudio(original, ffmpegPath, signal);
     const previousText = transcript.filter((segment) => segment.endMs <= nominalStartMs)
       .slice(-3).map((segment) => segment.text).join("");
     const raw = await transcribe({ audio, index, language, glossary, previousText, leadingMs });
-    const result = withSegmentConfidence(snapTranscriptionResult(simplifyTranscriptResult(raw), glossary, aliases));
+    const result = withSegmentConfidence(snapTranscriptionResult(filterTranscriptionResult(raw), glossary, aliases));
     transcript.push(...normalizeImportChunkSegments(result, nominalStartMs - leadingMs, nominalStartMs, chunkEndMs, `c${index}:`, transcript));
     transcript.sort((left, right) => left.startMs - right.startMs);
   }

@@ -36,7 +36,6 @@ import { countOccurrences, mergeSpeakerLabels, replaceOccurrences } from "../lib
 import { classifyTextChange } from "../lib/content-motion";
 import type { LiveTranscriptionFailure } from "../services/recording";
 import { useEnteringItemIds } from "../hooks/useContentMotion";
-import { useExitPresence } from "../hooks/useExitPresence";
 import { ImportProcessingMeta } from "./ImportProcessingMeta";
 import {
   canRetryTranscriptionGaps,
@@ -236,8 +235,10 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
   const lowConfidenceCount = useMemo(() => countLowConfidence(meeting.transcript), [meeting.transcript]);
   const filteredTranscript = useMemo(
     () => meeting.transcript.filter((segment) => (!speakerFilter || segment.speakerId === speakerFilter)
-      && (!onlyLowConfidence || isLowConfidence(segment.confidence))),
-    [meeting.transcript, speakerFilter, onlyLowConfidence]
+      && (!onlyLowConfidence || isLowConfidence(segment.confidence))
+      && segment.status !== "provisional"
+      && (segment.id === editingSegmentId || !!segment.text.trim())),
+    [meeting.transcript, speakerFilter, onlyLowConfidence, editingSegmentId]
   );
   /** 命中段落 id（按时间顺序），上下跳转在 filteredTranscript 的窗口里定位。 */
   const searchMatches = useMemo(
@@ -432,8 +433,8 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
 
   /** 回放位置对应的段落（间隙保留上一段高亮，见 findPlayingSegment）。 */
   const playingSegment = useMemo(
-    () => findPlayingSegment(meeting.transcript, playbackMs),
-    [meeting.transcript, playbackMs]
+    () => stage === "live" && !playbackPlaying ? null : findPlayingSegment(meeting.transcript, playbackMs),
+    [meeting.transcript, playbackMs, playbackPlaying, stage]
   );
 
   /** 跟随滚动自身触发的 scroll 事件在该时间戳之前不参与“是否脱离跟随”判定。 */
@@ -806,7 +807,7 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
 
   const summaryInSidePanel = splitWorkspace && importJob?.status === "summarizing";
   const transcriptStatus: { label: string; tone: string; hint?: string } | null = stage === "live"
-    ? { label: "实时接收", tone: "live" }
+    ? meeting.status === "paused" ? { label: "已暂停", tone: "idle" } : { label: "聆听中", tone: "live" }
     : refine
       ? {
         label: refine.status === "running" ? `精修 ${Math.round(refine.progress * 100)}%` : "精修",
@@ -831,7 +832,7 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
 
   return (
     <>
-      <header className={`transcript-header ${splitWorkspace ? "live-transcript-header transcript-header--live" : ""}`}>
+      <header className={`transcript-header ${stage === "live" ? "transcript-header--recording" : ""} ${splitWorkspace ? "live-transcript-header transcript-header--live" : ""}`}>
         <div className="transcript-header__identity">
           <span className="transcript-header__symbol" aria-hidden="true">
             <Waveform size={22} weight="duotone" />
@@ -847,7 +848,7 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
                 <i aria-hidden="true" />{transcriptStatus.label}
               </span>}
             </div>
-            <p>{transcriptSubtitle}</p>
+            {stage !== "live" && <p>{transcriptSubtitle}</p>}
           </div>
         </div>
         {transcriptToolbar}
@@ -1131,7 +1132,7 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
         </section>
       )}
       <div
-        className={`transcript-list${stage === "live" && autoScroll ? " is-following" : ""}${meeting.status === "paused" ? " is-paused" : ""}${refine ? " is-refining" : ""}${settlingRefine ? " is-refined" : ""}`}
+        className={`transcript-list${stage === "live" ? " transcript-list--live" : ""}${stage === "live" && autoScroll ? " is-following" : ""}${meeting.status === "paused" ? " is-paused" : ""}${refine ? " is-refining" : ""}${settlingRefine ? " is-refined" : ""}`}
         aria-busy={refine ? true : undefined}
         id="transcript-content"
         role={splitWorkspace ? "region" : undefined}
@@ -1153,11 +1154,10 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
         {visibleSegments.length ? visibleSegments.map((segment, index) => {
           const enteringIndex = enteringSequence.get(segment.id) ?? -1;
           const previous = visibleSegments[index - 1];
-          const provisional = segment.status === "provisional";
           const pendingSpeaker = isPendingSpeaker(segment);
           const segmentSpeakerColor = speakerColor(pendingSpeaker ? "speaker-pending" : segment.speakerId);
           const speakerUnassigned = speakersUnassigned && isUnassignedSpeaker(segment);
-          const continuation = !provisional && !speakerUnassigned && !pendingSpeaker
+          const continuation = !speakerUnassigned && !pendingSpeaker
             && previous?.speakerId === segment.speakerId && segment.startMs - previous.endMs < 1500;
           const editing = editingSegmentId === segment.id;
           return (
@@ -1168,7 +1168,7 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
               data-segment-id={segment.id}
               style={enteringIndex >= 0 ? { animationDelay: `${Math.min(enteringIndex, 2) * 40}ms` } : undefined}
             >
-            {!provisional && (!speakerUnassigned || hasTime) && <div className="transcript-item__meta">
+            {(!speakerUnassigned || hasTime) && <div className="transcript-item__meta">
               {pendingSpeaker ? (
                 <span
                   className={`transcript-speaker-pending${diarizationInProgress ? " is-calibrating" : ""}`}
@@ -1246,7 +1246,6 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
                   streaming={isStreamingSegment}
                 />
               )}
-              <ProvisionalBadge visible={segment.status === "provisional"} />
               {expandedRawIds.has(segment.id) && segment.rawText && (
                 <div className="transcript-raw-preview">
                   <span>原稿：{segment.rawText}</span>
@@ -1290,7 +1289,7 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
               )}
             </div>
             <div className="transcript-item__actions">
-              {segment.status !== "provisional" && stage !== "live" && !importActive && (
+              {stage !== "live" && !importActive && (
                 <button
                   type="button"
                   className={`transcript-edit transcript-retranscribe ${retranscribingSegmentId === segment.id ? "is-busy" : ""}`}
@@ -1302,25 +1301,20 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
                   <ArrowClockwise size={14} />
                 </button>
               )}
-              {segment.status !== "provisional" && (
-                <button
-                  className="transcript-edit"
-                  aria-label={`编辑 ${formatTranscriptTime(segment.startMs)} 的转写`}
-                  onClick={() => setEditingSegmentId(segment.id)}
-                >
-                  <PencilSimple size={14} />
-                </button>
-              )}
+              <button
+                className="transcript-edit"
+                aria-label={`编辑 ${formatTranscriptTime(segment.startMs)} 的转写`}
+                onClick={() => setEditingSegmentId(segment.id)}
+              >
+                <PencilSimple size={14} />
+              </button>
             </div>
             </div>
             </article>
               )}
             </StreamingTranscriptRow>
           );
-        }).concat(stage === "live" ? [
-          // 下一句会出现的位置：轻轻呼吸的三点，告诉读者「还在听」。
-          <div className="transcript-listening" key="listening" aria-hidden="true"><i /><i /><i /></div>
-        ] : []) : (
+        }) : (
           <div className="panel-empty transcript-empty">
             <div className="transcript-empty__visual" aria-hidden="true">
               <Waveform size={28} weight="duotone" />
@@ -1337,12 +1331,12 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
               </>
             ) : (
               <>
-                <strong>{stage === "live" ? "正在聆听，文字即将出现" : "暂无转写内容"}</strong>
-                <p>{importJob
+                {stage !== "live" && <strong>暂无转写内容</strong>}
+                {stage !== "live" && <p>{importJob
                   ? importTranscriptStatus(importJob)
                   : stage === "review"
                     ? "这场会议没有逐字稿；笔记与纪要仍保留。"
-                    : "等待转写…"}</p>
+                    : "等待转写…"}</p>}
                 {!importJob && stage === "review" && emptyActionLabel && onEmptyAction && (
                   <button className="button button--secondary button--small" onClick={onEmptyAction}>
                     {emptyActionLabel}
@@ -1363,7 +1357,7 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
         )}
         </div>
       </div>
-      {filteredTranscript.length > 0 && (!autoScroll || stage === "live" || importActive || playingSegment) && <button
+      {filteredTranscript.length > 0 && (!autoScroll || importActive || (stage !== "live" && playingSegment)) && <button
         className={`follow-control ${autoScroll ? "is-active" : ""}`}
         aria-pressed={autoScroll}
         onClick={() => {
@@ -1491,18 +1485,6 @@ function TranscriptOverview({ summary, busy }: {
         </footer>
       )}
     </section>
-  );
-}
-
-/** 「临时转写中…」定稿时保留 140ms 播放与入场对称的淡出，避免瞬间消失。 */
-function ProvisionalBadge({ visible }: { visible: boolean }) {
-  const { mounted, closing } = useExitPresence(visible, 140);
-  if (!mounted) return null;
-  return (
-    <span className={`provisional content-status-enter${closing ? " is-closing" : ""}`}>
-      临时转写中
-      <span className="provisional__dots" aria-hidden="true"><i /><i /><i /></span>
-    </span>
   );
 }
 

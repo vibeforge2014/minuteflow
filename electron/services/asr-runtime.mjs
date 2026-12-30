@@ -26,72 +26,84 @@ export function mapSenseVoiceLanguage(language) {
   return language === "zh" || language === "en" ? language : "";
 }
 
-let worker = null;
-const pending = new Map();
+/**
+ * 一个常驻识别进程：按需拉起，崩溃或超时后丢弃在途请求，下一次调用重新拉起。
+ * 定稿和录音预览各用一个，预览再慢也不会让定稿排队。
+ * @param {{ serviceName: string, timeoutMs: number, onSpawn?: (pid: number) => void }} options
+ */
+export function createAsrWorkerHost({ serviceName, timeoutMs, onSpawn }) {
+  let worker = null;
+  const pending = new Map();
 
-/** 拉起常驻 worker；已存活则复用。 */
-function ensureWorker() {
-  if (worker) return worker;
-  const child = require("electron").utilityProcess.fork(
-    fileURLToPath(new URL("./asr-worker.mjs", import.meta.url)),
-    [],
-    { serviceName: "minuteflow-asr", stdio: "ignore" }
-  );
-  worker = child;
-  child.on("message", (message) => {
-    if (worker !== child) return;
-    const { id } = message ?? {};
-    const entry = id ? pending.get(id) : null;
-    if (!entry) return;
-    pending.delete(id);
-    clearTimeout(entry.timer);
-    if (message.ok) entry.resolve(message);
-    else entry.reject(new Error(message.error || "本机识别失败。"));
-  });
-  child.on("exit", () => {
-    // 崩溃/被杀：所有在途请求按失败落定；下一次调用重新 fork。
-    if (worker !== child) return;
-    worker = null;
-    rejectPending(new Error("本机识别进程已退出，请重试。"));
-  });
-  return worker;
-}
-
-/** 给单个 decode 请求挂守护超时；超时杀掉 worker（可能在原生调用里卡死）。 */
-function decodeWithTimeout(payload) {
-  return new Promise((resolve, reject) => {
-    const running = ensureWorker();
-    const id = `asr-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const timer = setTimeout(() => stopWorker(new Error("本机识别超时，请重试。")), DECODE_TIMEOUT_MS);
-    pending.set(id, { resolve, reject, timer });
-    try {
-      running.postMessage({ id, ...payload });
-    } catch (error) {
-      pending.delete(id);
-      clearTimeout(timer);
-      reject(error);
+  const rejectPending = (error) => {
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(error);
     }
-  });
+    pending.clear();
+  };
+
+  const ensureWorker = () => {
+    if (worker) return worker;
+    const child = require("electron").utilityProcess.fork(
+      fileURLToPath(new URL("./asr-worker.mjs", import.meta.url)),
+      [],
+      { serviceName, stdio: "ignore" }
+    );
+    worker = child;
+    if (onSpawn) child.once("spawn", () => { if (child.pid) onSpawn(child.pid); });
+    child.on("message", (message) => {
+      if (worker !== child) return;
+      const { id } = message ?? {};
+      const entry = id ? pending.get(id) : null;
+      if (!entry) return;
+      pending.delete(id);
+      clearTimeout(entry.timer);
+      if (message.ok) entry.resolve(message);
+      else entry.reject(new Error(message.error || "本机识别失败。"));
+    });
+    child.on("exit", () => {
+      // 崩溃/被杀：所有在途请求按失败落定；下一次调用重新 fork。
+      if (worker !== child) return;
+      worker = null;
+      rejectPending(new Error("本机识别进程已退出，请重试。"));
+    });
+    return worker;
+  };
+
+  const stop = (error) => {
+    const child = worker;
+    worker = null;
+    rejectPending(error);
+    try {
+      child?.kill();
+    } catch {
+      // 已退出的 worker 忽略。
+    }
+  };
+
+  return {
+    /** 给单个 decode 请求挂守护超时；超时杀掉 worker（可能在原生调用里卡死）。 */
+    decode(payload) {
+      return new Promise((resolve, reject) => {
+        const running = ensureWorker();
+        const id = `asr-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        const timer = setTimeout(() => stop(new Error("本机识别超时，请重试。")), timeoutMs);
+        pending.set(id, { resolve, reject, timer });
+        try {
+          running.postMessage({ id, type: "decode", ...payload });
+        } catch (error) {
+          pending.delete(id);
+          clearTimeout(timer);
+          reject(error);
+        }
+      });
+    },
+    stop
+  };
 }
 
-function rejectPending(error) {
-  for (const entry of pending.values()) {
-    clearTimeout(entry.timer);
-    entry.reject(error);
-  }
-  pending.clear();
-}
-
-function stopWorker(error) {
-  const child = worker;
-  worker = null;
-  rejectPending(error);
-  try {
-    child?.kill();
-  } catch {
-    // 已退出的 worker 忽略。
-  }
-}
+const finalHost = createAsrWorkerHost({ serviceName: "minuteflow-asr", timeoutMs: DECODE_TIMEOUT_MS });
 
 /** 本机 ASR bundle 目录 → 引擎需要的具体文件路径（缺失抛可读错误）。 */
 export async function resolveAsrModelPaths(engine, modelDirectory) {
@@ -145,8 +157,7 @@ export async function decodeWithSherpaAsr(profile, wavPath, { language = "", use
     throw new Error(`引擎 ${engine} 不使用本机 sherpa 运行时。`);
   }
   const paths = await resolveAsrModelPaths(engine, profile?.options?.modelPath);
-  return decodeWithTimeout({
-    type: "decode",
+  return finalHost.decode({
     engine,
     paths,
     language,
@@ -158,5 +169,5 @@ export async function decodeWithSherpaAsr(profile, wavPath, { language = "", use
 
 /** 应用退出前回收 worker（before-quit 调用；在途请求按失败落定）。 */
 export function shutdownLocalAsr() {
-  stopWorker(new Error("应用正在退出，本机识别已取消。"));
+  finalHost.stop(new Error("应用正在退出，本机识别已取消。"));
 }

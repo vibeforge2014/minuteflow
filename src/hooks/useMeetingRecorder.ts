@@ -15,7 +15,8 @@ import type { LiveTranscriptionFailure } from "../services/recording";
 import { useMeetingStore } from "../store/meetingStore";
 import { useRefineStore } from "../store/refineStore";
 import type { ImportJob, Meeting } from "../types";
-import { mergeSummaryRevision } from "../lib/summary";
+import { readyForLiveSummary, supersededRollingSummary } from "../lib/live-summary";
+import { hasSummaryContent, mergeSummaryRevision } from "../lib/summary";
 import { formatDuration } from "../lib/format";
 import { shouldRollImportSummary } from "../lib/import-status";
 
@@ -36,8 +37,6 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
   const preferences = useMeetingStore((state) => state.preferences);
   const updateMeeting = useMeetingStore((state) => state.updateMeeting);
   const appendTranscript = useMeetingStore((state) => state.appendTranscript);
-  const appendProvisionalTranscript = useMeetingStore((state) => state.appendProvisionalTranscript);
-  const dropProvisionalTranscript = useMeetingStore((state) => state.dropProvisionalTranscript);
   const flushMeeting = useMeetingStore((state) => state.flushMeeting);
   const updateSummary = useMeetingStore((state) => state.updateSummary);
   // 录音状态机：idle 空闲 / starting 授权与取流中 / recording 录制中 / paused 暂停 / stopping 收尾落盘中。
@@ -211,9 +210,12 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
       || importJobRef.current?.id !== rollingImport.id
       || shouldRollImportSummary(importJobRef.current);
     const isFinal = final ?? !["recording", "paused"].includes(current.status);
-    const finalTranscript = current.transcript.filter((segment) => segment.status === "final");
+    const finalTranscript = current.transcript.filter((segment) => segment.status === "final" && segment.text.trim());
     const sourceThroughMs = finalTranscript.reduce((maximum, segment) => Math.max(maximum, segment.endMs), 0);
-    if (automatic) {
+    if (recording) {
+      if (recording.status !== "recording" || !llmProfile || llmProfile.enabled === false
+        || !readyForLiveSummary(finalTranscript, current.summary.sourceThroughMs)) return;
+    } else if (rollingImport) {
       const previousThroughMs = current.summary.sourceThroughMs ?? 0;
       const newSegments = finalTranscript.filter((segment) => segment.endMs > previousThroughMs).length;
       // 定时器只在真正积累出可归纳内容时调用模型，避免静音或零碎片段产生空请求。
@@ -248,18 +250,14 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
       // 新转录在模型生成期间到达是正常情况：把结果合入最新快照，并将尚未覆盖部分标记
       // 为 stale。人工锁定字段始终由 mergeSummaryRevision 保留，不再整次丢弃结果。
       if (!latest || !importStillRolling()) return;
-      // 导入期间：若主进程已进入终稿总结或已完成终稿（generationMode=online 且覆盖到本次或更晚），
-      // 丢弃迟到的阶段性滚动结果，避免覆盖终稿；在 diarizing 阶段允许在途阶段性纪要正常落盘展示。
+      // 导入期间若主进程已开始或完成终稿，丢弃迟到的滚动结果；已导入会议续录时不受旧任务影响。
       const activeJob = importJobRef.current;
       const mainSummarizingOrDone = Boolean(
-        activeJob && activeJob.meetingId === current.id
+        rollingImport && activeJob && activeJob.meetingId === current.id
         && (activeJob.status === "summarizing" || activeJob.summaryComplete)
       );
-      const finalArrived = !isFinal
-        && (mainSummarizingOrDone
-          || (latest.summary.generationMode === "online"
-            && summary.sourceThroughMs !== undefined
-            && (latest.summary.sourceThroughMs ?? 0) >= summary.sourceThroughMs));
+      const finalArrived = !isFinal && (mainSummarizingOrDone
+        || supersededRollingSummary(current.summary, latest.summary, summary.sourceThroughMs ?? sourceThroughMs));
       if (finalArrived) return;
       const latestThroughMs = latest.transcript
         .filter((segment) => segment.status === "final")
@@ -269,6 +267,8 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
       merged.template = template;
       merged.stale = latestThroughMs > (summary.sourceThroughMs ?? sourceThroughMs)
         || latest.title !== current.title
+        || JSON.stringify(latest.goals) !== JSON.stringify(current.goals)
+        || JSON.stringify(latest.participants) !== JSON.stringify(current.participants)
         || JSON.stringify(latest.notes) !== baseNotes;
       await updateSummary(current.id, merged);
       if (degraded && degradedReason) setWarning(degradedReason);
@@ -432,10 +432,31 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
     );
   }, []);
 
+  // 第一版不必等满整个刷新周期。依赖布尔门槛，持续到达的新发言不会重置计时。
+  const firstLiveReady = Boolean(phase === "recording" && recordingMeeting?.status === "recording"
+    && llmProfile && llmProfile.enabled !== false && !hasSummaryContent(recordingMeeting.summary)
+    && readyForLiveSummary(recordingMeeting.transcript));
+  useEffect(() => {
+    if (!firstLiveReady) return;
+    const timer = window.setTimeout(() => {
+      const current = resolveRecordingMeeting();
+      if (!current || current.status !== "recording" || !summaryTimerRef.current
+        || summaryBusyRef.current || hasSummaryContent(current.summary)) return;
+      restartSummaryTimer();
+      void generateSummaryRef.current(false, true);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [firstLiveReady, recordingMeetingId, resolveRecordingMeeting, restartSummaryTimer]);
+
+  // 录音中修改偏好时，下一轮立即按新间隔计时。
+  useEffect(() => {
+    if (summaryTimerRef.current) restartSummaryTimer();
+  }, [preferences.summaryIntervalSeconds, restartSummaryTimer]);
+
   /**
    * 导入转写期间的阶段性纪要：
    * 1. 导入转写速度远快于实时录音（数秒即可产出 30s+ 语音），因此不再空等 60 秒才发首次请求：
-   *    一旦积累够首批可归纳内容（≥30s 或 ≥4 段），1.5 秒防抖后立即生成首版阶段性纪要；
+   *    一旦积累够首批可归纳内容（≥30s 或 ≥4 段），600 毫秒防抖后立即生成首版阶段性纪要；
    * 2. 之后每 20 秒（或用户设定更短间隔）随新增转写滚动刷新；
    * 3. 转写完成进入说话人分离（diarizing）时停止发起新轮次，但放行已在途的阶段性纪要，
    *    只在主进程真正进入终稿总结（summarizing）或用户暂停时才中止在途滚动请求。
@@ -468,7 +489,7 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
   );
 
   useEffect(() => {
-    if (!importTranscribing || !meeting || !llmProfile) return;
+    if (!importTranscribing || !meeting || !llmProfile || recordingMeetingId) return;
     const tick = () => generateSummaryRef.current(false, true);
     const intervalMs = Math.min(Math.max(15, preferencesSummaryIntervalRef.current), 25) * 1_000;
     importSummaryTimerRef.current = window.setInterval(tick, intervalMs);
@@ -476,12 +497,12 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
       if (importSummaryTimerRef.current) window.clearInterval(importSummaryTimerRef.current);
       importSummaryTimerRef.current = null;
     };
-  }, [importTranscribing, meeting?.id, llmProfile?.id]);
+  }, [importTranscribing, meeting?.id, llmProfile?.id, recordingMeetingId]);
 
   // 达到首批可归纳门槛（≥4 段或 ≥30s 语音）即刻触发一次首版阶段性纪要：
   // 依赖布尔态而非段落计数，避免高频分块到达（每 0.5-1s 一块）不断重置定时器导致永不触发。
   useEffect(() => {
-    if (!importFirstSummaryReady || summaryBusyRef.current) return;
+    if (!importFirstSummaryReady || summaryBusyRef.current || recordingMeetingId) return;
     importInitialTriggerRef.current = window.setTimeout(() => {
       importInitialTriggerRef.current = null;
       void generateSummaryRef.current(false, true);
@@ -492,7 +513,7 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
         importInitialTriggerRef.current = null;
       }
     };
-  }, [importFirstSummaryReady, meeting?.id, llmProfile?.id]);
+  }, [importFirstSummaryReady, meeting?.id, llmProfile?.id, recordingMeetingId]);
 
   // 主进程进入终稿总结阶段时，取消任何仍在途的阶段性滚动请求，避免与终稿并发写库。
   useEffect(() => {
@@ -533,8 +554,6 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
           setTranscriptionFailure(null);
         },
         onTranscript: (segment) => appendTranscript(target.id, segment),
-        onProvisional: (segment) => appendProvisionalTranscript(target.id, segment),
-        onProvisionalSettled: (segmentId) => dropProvisionalTranscript(target.id, segmentId)
       }, { transcriptionLanguage: preferences.transcriptionLanguage });
       recorderRef.current = recorder;
       await recorder.start();
@@ -571,7 +590,7 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
         setWarning(error instanceof Error ? error.message : "无法开始录音");
       }
     }
-  }, [appendProvisionalTranscript, appendTranscript, dropProvisionalTranscript, meeting, phase, preferences.glossary, preferences.transcriptionLanguage, publishLevels, restartSummaryTimer, sttProfile, updateMeeting]);
+  }, [appendTranscript, meeting, phase, preferences.glossary, preferences.transcriptionLanguage, publishLevels, restartSummaryTimer, sttProfile, updateMeeting]);
 
   const pause = useCallback(async () => {
     // 绑定录音会议：切换选中项后暂停/继续仍写回正在录的那场。
@@ -627,8 +646,6 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
         summaryAfterRefineRef.current.add(target.id);
         useRefineStore.getState().apply({ meetingId: target.id, status: "queued", progress: 0 });
       }
-      // 收尾前清掉仍在途的临时（provisional）转写段，避免“转写中…”残留到会后文档。
-      dropProvisionalTranscript(target.id);
       await updateMeeting(target.id, (current) => ({
         ...current,
         // 没有活跃录音器却走到停止（防御路径，正常已被恢复逻辑拦下）：
@@ -657,7 +674,7 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
     if (finalized && !refineQueued && llmProfile && latest?.transcript.some((segment) => segment.status === "final" && segment.text.trim())) {
       void generateSummary(true, false, target.id);
     }
-  }, [dropProvisionalTranscript, elapsed, flushMeeting, generateSummary, llmProfile, meeting, phase, publishLevels, resolveRecordingMeeting, updateMeeting]);
+  }, [elapsed, flushMeeting, generateSummary, llmProfile, meeting, phase, publishLevels, resolveRecordingMeeting, updateMeeting]);
 
   /** 录音中实时开关系统/应用音频采集（无需停止重录）；成功切换后同步更新会议 mode。 */
   const toggleSystemAudio = useCallback(async () => {

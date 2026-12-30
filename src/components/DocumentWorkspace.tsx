@@ -58,7 +58,7 @@ import { useDialogFocus } from "../hooks/useDialogFocus";
 import { SUMMARY_TEMPLATES } from "../../shared/summary-templates.mjs";
 import { prefersReducedMotion, rememberMorphOrigin, withViewTransition } from "../lib/motion";
 import { ActionBoard, actionTransitionName, MinutesMetrics, MinutesStructure, MinutesVisualBoundary, type MinutesRevealTarget } from "./MinutesStructure";
-import { decisionEvidenceFor } from "../../shared/minutes-structure.mjs";
+import { decisionEvidenceFor, questionEvidenceFor } from "../../shared/minutes-structure.mjs";
 
 interface DocumentWorkspaceProps {
   meeting: Meeting;
@@ -175,6 +175,8 @@ export function DocumentWorkspace({
     && profile.options.visualSummaryEnabled && profile.options.visualSummaryVerifiedAt);
   // 会后精修期间终稿还没开始整理：纪要同样扫过柔光，表示「更准确的版本马上来」。
   const transcriptRefining = Boolean(useMeetingRefine(meeting.id));
+  const verification = stage !== "live" && !meeting.summary.stale ? meeting.summary.verification : undefined;
+  const verified = verification?.verified && !verification.partial && !verification.unverifiedNotes?.length;
   const hasOrdinarySummary = Boolean(meeting.summary.overview || meeting.summary.discussionSections?.length)
     || meeting.summary.keyPoints.length > 0
     || meeting.summary.decisions.length > 0
@@ -428,8 +430,7 @@ export function DocumentWorkspace({
       window.setTimeout(() => element.classList.remove("is-revealed"), 1600);
     });
   };
-  const decisionSource = (decision: string) => {
-    const segmentId = decisionEvidenceFor(meeting.summary, decision);
+  const evidenceSource = (segmentId?: string) => {
     const segment = segmentId ? meeting.transcript.find((item) => item.id === segmentId && item.status === "final") : undefined;
     return segment ? { ms: segment.startMs, segmentId: segment.id } : undefined;
   };
@@ -765,12 +766,12 @@ export function DocumentWorkspace({
               {stage !== "live" && meeting.summary.detectedMeetingType && meeting.summary.detectedMeetingType !== "通用会议" && (
                 <span className="summary-meta-pill" title="系统自动识别的会议类型">{meeting.summary.detectedMeetingType}</span>
               )}
-              {stage !== "live" && meeting.summary.verification?.verified && (
-                <span
-                  className="summary-meta-pill summary-meta-pill--verified"
-                  title={`高精度事实核验已完成（发现 ${meeting.summary.verification.issuesFound} 项，修订 ${meeting.summary.verification.issuesFixed} 项）${meeting.summary.verification.unverifiedNotes?.length ? `\n提示：${meeting.summary.verification.unverifiedNotes.join("；")}` : ""}`}
-                >
-                  <CheckCircle size={12} weight="fill" />已核验
+              {verification && (
+                <span className={`summary-meta-pill${verified ? " summary-meta-pill--verified" : ""}`}
+                  title={verification.verified ? `对照${verification.partial ? "转写摘录" : "完整转写"}，修订 ${verification.issuesFixed} 项` : undefined}>
+                  {verified ? <CheckCircle size={12} weight="fill" /> : <WarningCircle size={13} />}
+                  {!verification.verified ? "核验未完成" : verification.partial ? "已核对摘录"
+                    : verification.unverifiedNotes?.length ? "有待核实项" : "已核验"}
                 </span>
               )}
             </span>
@@ -782,6 +783,12 @@ export function DocumentWorkspace({
               会议内容已更新，纪要待更新。
             </div>
           )}
+          {verification?.unverifiedNotes?.length ? (
+            <details className="minutes-verification">
+              <summary>核验提示 · {verification.unverifiedNotes.length}</summary>
+              <ul>{verification.unverifiedNotes.map((note, index) => <li key={index}>{note}</li>)}</ul>
+            </details>
+          ) : null}
           {summaryBusy && !meeting.summary.keyPoints.length ? (
             // 生成期且尚无结论：shimmer 骨架占位结论行，内容到位后整体消失。
             <div className="summary-skeleton" aria-hidden="true">
@@ -1039,7 +1046,8 @@ export function DocumentWorkspace({
             <div className="summary-detail-grid">
               {detailFields.filter(([key]) => meeting.summary[key].length > 0).map(([key, label]) => (
                 <EditableSummaryList key={key} title={label} values={meeting.summary[key]} field={key}
-                  sourceFor={key === "decisions" ? decisionSource : undefined} onJump={jumpToTranscript}
+                  sourceFor={key === "decisions" ? (value) => evidenceSource(decisionEvidenceFor(meeting.summary, value))
+                    : key === "openQuestions" ? (value) => evidenceSource(questionEvidenceFor(meeting.summary, value)) : undefined} onJump={jumpToTranscript}
                   motionKinds={summaryMotion.lists[key]} locks={meeting.summary.manualLocks} lockKey={key}
                   onToggleLock={(field) => onChange({ ...meeting, summary: toggleSummaryLock(meeting.summary, field) })}
                   onChange={(values, index) => setSummaryList(key, values, index)} />

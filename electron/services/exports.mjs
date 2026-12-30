@@ -106,7 +106,7 @@ async function docxBuffer(meeting, options = {}) {
       if (structured.timelineRows.length) children.push(table(["时段", "议题"], structured.timelineRows));
       if (structured.speakerShare) children.push(new Paragraph({ text: `发言占比：${structured.speakerShare}` }));
     }
-    section("关键要点", meeting.summary?.keyPoints);
+    section("关键要点", structured.keyPoints);
     if (structured.metricRows.length) {
       children.push(new Paragraph({ text: "关键数据", heading: HeadingLevel.HEADING_1 }));
       children.push(table(structured.metricColumns, structured.metricRows));
@@ -133,8 +133,8 @@ async function docxBuffer(meeting, options = {}) {
     section("会议目标", meeting.goals);
     section("我的记录", meeting.notes);
     section("已确认决策", structured.decisions);
-    section("行动项", meeting.summary?.actionItems?.map((item) => `${item.title}｜${item.owner || "待确认"}｜${item.dueDate || "待确认"}`));
-    section("未决问题", meeting.summary?.openQuestions);
+    section("行动项", structured.actionItems);
+    section("未决问题", structured.openQuestions);
     section("风险", meeting.summary?.risks);
     section("下一步", meeting.summary?.nextSteps);
   }

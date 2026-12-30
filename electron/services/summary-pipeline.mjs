@@ -26,7 +26,7 @@ import {
   validateOnlineSummary
 } from "./providers.mjs";
 import { CHAPTER_SCHEMA, FINAL_SUMMARY_SCHEMA, SECTION_SCHEMA, VERIFICATION_SCHEMA } from "./summary-schemas.mjs";
-import { groundSummaryMetrics, normalizeSummaryMetrics } from "../../shared/minutes-structure.mjs";
+import { decisionEvidenceFor, questionEvidenceFor, mergeItemEvidence, missingNumbers, groundSummaryMetrics, normalizeSummaryMetrics } from "../../shared/minutes-structure.mjs";
 import { summaryChapterChars, summaryInputBudgetChars } from "../../shared/summary-budget.mjs";
 import { summaryTemplateById } from "../../shared/summary-templates.mjs";
 
@@ -271,7 +271,7 @@ function buildChapterExtractionPrompt({ input, detected, chapter, totalChapters 
     "2. 严格区分「已拍板确认的决定（confirmedDecisions）」与「仅提出/讨论中/未确认的建议（pendingSuggestions）」。",
     "3. 保留关键数据指标（基线、现值、目标、缺口、单位、口径），多单位逐一汇报时分条列出不合并；metrics 一条只写一个数，value 照抄原文数字与单位，kind 标明 actual/target/forecast/baseline。",
     "4. 行动项（actionItems）只记录明确约定的工作，没说清负责人或期限填「待确认」，不得从发言人推定负责人。",
-    "5. 每条尽量附带行首 S 编号（如 S12）作为证据溯源。",
+    "5. 即使原计划在别章，仍将本章明确的取消、更正、改派、问题答复逐条写入 revisions，写清对象、变化与生效条件。保留决定的原因和限制，不推测动机。每条附行首 S 编号。",
     ...(chapter.contextLines.length
       ? [`前文衔接上下文（仅供理解指代，不重复提取）：\n${chapter.contextLines.map((l) => l.text).join("\n")}`]
       : []),
@@ -282,6 +282,7 @@ function buildChapterExtractionPrompt({ input, detected, chapter, totalChapters 
   "facts": [{"heading": "对象/主题", "text": "完整事实句", "evidenceSegmentId": "S12", "evidenceTime": "mm:ss"}],
   "metrics": [{"entity": "对象", "metric": "指标名", "value": "原文数值与单位", "kind": "actual", "evidenceSegmentId": "S12"}],
   "confirmedDecisions": [{"text": "明确达成的决定", "evidenceSegmentId": "S12"}],
+  "revisions": [{"text": "更正或撤回的事项与最新状态", "evidenceSegmentId": "S12"}],
   "pendingSuggestions": [{"text": "讨论建议或未拍板项", "evidenceSegmentId": "S12"}],
   "actionItems": [{"title": "动作+可验收交付物", "owner": "负责人或待确认", "dueDate": "期限或待确认", "evidenceSegmentIds": ["S12"]}],
   "risks": [{"text": "阻塞/风险及影响", "evidenceSegmentId": "S12"}],
@@ -292,16 +293,16 @@ function buildChapterExtractionPrompt({ input, detected, chapter, totalChapters 
 
 function buildGlobalSynthesisPrompt({ input, detected, template, chapterExtractions, locked }) {
   return [
-    "你在为没有参加会议的同事合成最终简体中文会议纪要。下方提供了整场会议按时间顺序分段提取的结构化事实（覆盖会议全量内容，无中段遗漏）。",
+    "你在为没有参加会议的同事合成最终简体中文会议纪要。下方提供了整场会议按时间顺序分段提取的结构化事实。",
     `本次纪要模板：${template.label}。${template.guidance}`,
     `会议类型聚焦（${detected.label}）：${detected.focusGuidance}`,
     "全局综合规则：",
-    "1. 按议题合并跨章讨论，将最重要的结论、变化与阻塞排在前面；同一事项在后章出现新结论时，以后续最终拍板为准，淘汰前期已推翻的旧想法；后章收回或改派的任务、更正过的旧数字、已得到回答的问题都不要保留。",
+    "1. 按议题合并跨章讨论，先依次核对各章 revisions，再写概览、表格和正文，把结果与原文中的理由、适用条件和影响放在一起；同一事项在后章出现新结论时，以后续最终拍板为准，淘汰前期已推翻的旧想法；后章收回或改派的任务、更正过的旧数字、已得到回答的问题都不要保留。",
     "2. 严格区分 decisions 与 openQuestions：只有 confirmedDecisions 且未被后章推翻的事项才能进入 decisions；pendingSuggestions 与未决事项只能归入 openQuestions 或议题背景，严禁升格为已决定。",
     "3. actionItems 必须写清动作+交付物，未明确负责人或期限一律填「待确认」，不得猜测年份或把发言人默认当负责人。",
     "4. discussionSections 保留有实质内容的章节与单位小结，并忠实传递证据编号（S 编号）与关键数字口径；只有不同对象确实共享同一组可比字段时才加可选 table。",
     '5. keyPoints 优先写 3–6 条关键结论，每项为 {"text":"事项短标题｜一句完整结论","evidenceTime":"mm:ss"}；overview 一到两句交代会议范围、整体结果与最重要限制。',
-    '6. decisions 每项写成 {"text":"已拍板的决定","evidenceSegmentId":"S12"}，证据编号沿用 confirmedDecisions。',
+    '6. decisions 和 openQuestions 每项写成 {"text":"决定或待确认的问题","evidenceSegmentId":"S12"}，沿用最后确认或提出问题的原话编号。',
     "7. metrics 汇总各章 metrics：同一对象、同一指标、同一 kind 以后出现的最终值为准去重，value 照抄原文数字、单位与口径，不换算、不合并；没有明确数字时输出空数组。",
     "8. 只输出一个 JSON 对象，结构包含：overview, topics, keyPoints, discussionSections, decisions, actionItems, openQuestions, risks, nextSteps, metrics。",
     `当前会议主题：${input.title || "未命名会议"}`,
@@ -313,50 +314,38 @@ function buildGlobalSynthesisPrompt({ input, detected, template, chapterExtracti
   ].join("\n\n");
 }
 
-const MIN_VERIFICATION_EXCERPT_CHARS = 14_000;
-
+// 装不下全文时先保留收尾、改口与被引用的发言，再从首中尾补齐上下文。返回原行，
+// 这样审稿模型新增的引用也只能指向它实际读过的证据。
 function selectVerificationTranscriptExcerpts(lines, summary, maxChars) {
-  if (!lines.length) return "";
-  const total = lines.reduce((sum, l) => sum + l.text.length + 1, 0);
-  if (total <= maxChars) return lines.map((l) => l.text).join("\n");
-
-  const referencedIds = new Set();
-  for (const section of summary.discussionSections ?? []) {
-    for (const point of section.points ?? []) {
-      if (point.evidenceSegmentId) referencedIds.add(point.evidenceSegmentId);
-    }
-  }
-  for (const item of summary.actionItems ?? []) {
-    for (const id of item.evidenceSegmentIds ?? []) referencedIds.add(id);
-  }
-
-  const pickedIndices = new Set();
-  lines.forEach((line, idx) => {
-    if (referencedIds.has(line.id) || referencedIds.has(line.label)) {
-      for (let d = -1; d <= 1; d += 1) {
-        if (idx + d >= 0 && idx + d < lines.length) pickedIndices.add(idx + d);
-      }
+  const cited = new Set([
+    ...(summary.discussionSections ?? []).flatMap((section) => (section.points ?? []).map((point) => point.evidenceSegmentId)),
+    ...(summary.actionItems ?? []).flatMap((item) => item.evidenceSegmentIds ?? []),
+    ...(summary.metrics ?? []).map((item) => item.evidenceSegmentId),
+    ...[summary.decisionEvidence, summary.questionEvidence].flatMap((pairs) => (pairs ?? []).map((pair) => pair.segmentId)),
+  ].filter(Boolean));
+  const times = new Set((summary.keyPointTimes ?? []).filter(Number.isFinite));
+  const chosen = new Set();
+  let remaining = maxChars;
+  const pick = (line) => {
+    if (!line || chosen.has(line) || line.text.length + 1 > remaining) return;
+    chosen.add(line);
+    remaining -= line.text.length + 1;
+  };
+  const reverse = lines.toReversed();
+  reverse.slice(0, 3).forEach(pick);
+  const corrections = /更正|说错|改为|改成|改由|取消|撤回|不再|作废|最终|以.{1,12}为准|correction|instead|cancelled/i;
+  reverse.filter((line) => corrections.test(line.rawText)).forEach(pick);
+  reverse.filter((line) => cited.has(line.id) || times.has(line.timeMs)).forEach(pick);
+  const anchors = new Set(chosen);
+  for (let i = 0; i < lines.length; i += Math.ceil(lines.length / 10)) pick(lines[i]);
+  lines.forEach((line, i) => {
+    if (anchors.has(line)) {
+      pick(lines[i - 1]);
+      pick(lines[i + 1]);
     }
   });
-
-  // 同时均匀抽样首中尾各时段，确保反向漏项检查覆盖未被引用的段落。
-  const buckets = 10;
-  for (let b = 0; b < buckets; b += 1) {
-    const start = Math.floor((lines.length * b) / buckets);
-    const end = Math.min(lines.length, start + 3);
-    for (let i = start; i < end; i += 1) pickedIndices.add(i);
-  }
-
-  const ordered = [...pickedIndices].sort((a, b) => a - b);
-  let chars = 0;
-  const result = [];
-  for (const idx of ordered) {
-    const line = lines[idx];
-    if (chars + line.text.length + 1 > maxChars) break;
-    result.push(line.text);
-    chars += line.text.length + 1;
-  }
-  return result.join("\n");
+  reverse.forEach(pick);
+  return lines.filter((line) => chosen.has(line));
 }
 
 /** 待审纪要：条目带上下标供补丁引用，证据写成转写行首的 S 编号，方便逐条对照。 */
@@ -368,7 +357,7 @@ function summaryForReview(summary, lines) {
     overview: summary.overview,
     keyPoints: indexed(summary.keyPoints, (value, index) => {
       const headline = summary.keyPointHeadlines?.[index];
-      return { text: headline ? `${headline}｜${value}` : value };
+      return { text: headline ? `${headline}｜${value}` : value, evidence: lines.find((line) => Number.isFinite(line.timeMs) && line.timeMs === summary.keyPointTimes?.[index])?.label };
     }),
     discussionSections: (summary.discussionSections ?? []).map((section, index) => ({
       section: index,
@@ -379,15 +368,19 @@ function summaryForReview(summary, lines) {
         evidence: labels.get(point.evidenceSegmentId)
       }))
     })),
-    decisions: indexed(summary.decisions, text),
+    decisions: indexed(summary.decisions, (text) => ({ text, evidence: labels.get(decisionEvidenceFor(summary, text)) })),
     actionItems: indexed(summary.actionItems, ({ title, owner, dueDate, evidenceSegmentIds }) => ({
       title,
       owner,
       dueDate,
       evidence: (evidenceSegmentIds ?? []).map((id) => labels.get(id)).filter(Boolean)
     })),
-    openQuestions: indexed(summary.openQuestions, text),
-    risks: summary.risks
+    openQuestions: indexed(summary.openQuestions, (text) => ({ text, evidence: labels.get(questionEvidenceFor(summary, text)) })),
+    metrics: indexed(summary.metrics, ({ entity, metric, raw, kind, evidenceSegmentId }) => ({
+      entity, metric, raw, kind, evidence: labels.get(evidenceSegmentId)
+    })),
+    risks: indexed(summary.risks, text),
+    nextSteps: indexed(summary.nextSteps, text)
   };
 }
 
@@ -396,7 +389,7 @@ function buildVerificationPrompt({ input, review, transcriptExcerpt, complete })
     `你是独立的会议纪要事实核验审稿人。请对照下方「${complete ? "完整原始转写" : "原始转写摘录"}」，逐条审查「待审纪要」的事实准确性与完整性。`,
     "审查清单（正向校验 + 反向漏项检查）：",
     "1. 建议误当决定：decisions 中若有「只是某人建议/待评估/未拍板」的条目，将其移出 decisions 并补充到 openQuestions。",
-    "2. 过时信息：同一事项后面改了主意、收回或改派了任务、更正了数字、回答了问题时，纪要只能保留最终版本。残留的旧版本用 fixes 改正，或用 remove 移除。",
+    "2. 过时信息：同一事项后面改了主意、收回或改派了任务、更正了数字、回答了问题时，纪要只能保留最终版本。修正时附最终说法的原文编号，特别是改派的负责人和新期限。用 remove 移除失效的数字、风险和后续安排，保留有效的历史对比基线。",
     "3. 责任人/期限幻觉：actionItems 中若负责人或期限在原文中未明确约定（只是发言人随口提到），将对应字段改回「待确认」。",
     "4. 数值/事实偏差：overview、keyPoints、discussionSections 中若有与原文数字、单位、口径或事实相悖的句子，写出修正后的整句；keyPoints 保持「短标题｜完整结论」格式。",
     "5. 重大漏项：若原文有非常明确的已拍板决定、明确分派的行动项或关键风险被漏掉，补充进来并附 S 编号（不要把琐碎闲聊加进去）。",
@@ -411,15 +404,18 @@ function buildVerificationPrompt({ input, review, transcriptExcerpt, complete })
   "unverifiedNotes": ["无法从原文核实的重要风险提醒，0-3 条"],
   "patch": {
     "overview": "仅需修改时填写修正后的全文",
-    "keyPointFixes": [{"index": 0, "text": "短标题｜修正后的完整结论"}],
-    "sectionPointFixes": [{"section": 0, "point": 0, "text": "修正后的整句"}],
+    "keyPointFixes": [{"index": 0, "text": "短标题｜修正后的完整结论", "evidenceSegmentId": "S12"}],
+    "sectionPointFixes": [{"section": 0, "point": 0, "text": "修正后的整句", "evidenceSegmentId": "S12"}],
     "removeDecisionIndices": [],
     "addDecisions": [{"text": "漏掉的决定", "evidenceSegmentId": "S12"}],
-    "actionItemFixes": [{"index": 0, "title": "不改则填空字符串", "owner": "待确认", "dueDate": "待确认"}],
+    "actionItemFixes": [{"index": 0, "title": "不改则填空字符串", "owner": "不改则填空字符串", "dueDate": "不改则填空字符串", "evidenceSegmentIds": ["S12"]}],
     "removeActionItemIndices": [],
     "addActionItems": [{"title": "...", "owner": "...", "dueDate": "...", "evidenceSegmentIds": ["S12"]}],
     "removeOpenQuestionIndices": [],
-    "addOpenQuestions": [],
+    "addOpenQuestions": [{"text": "仍未解决的问题", "evidenceSegmentId": "S12"}],
+    "removeMetricIndices": [],
+    "removeRiskIndices": [],
+    "removeNextStepIndices": [],
     "addRisks": []
   }
 }`
@@ -439,8 +435,19 @@ export function applyVerificationPatch(summary, verificationPayload, sources = [
     ? verificationPayload.patch
     : {};
   const resolveEvidence = createEvidenceResolver(sources);
+  const sourceById = new Map(sources.map((source) => [source.id, source]));
+  const evidenceIds = (refs) => [...new Set((Array.isArray(refs) ? refs : []).map(resolveEvidence).filter(Boolean))];
   const entries = (value) => (Array.isArray(value) ? value.filter((item) => item && typeof item === "object") : []);
   const clean = (value) => (typeof value === "string" ? value.trim() : "");
+  // 检查新增事实里的数字时只看原话，行号和时间戳不能当成数字依据。
+  let rejected = 0;
+  const supported = (ids, text) => {
+    const lines = ids.map((id) => sourceById.get(id)).filter(Boolean);
+    const raw = lines.map((line) => line.rawText ?? line.raw).filter((value) => typeof value === "string");
+    if (lines.length && (!raw.length || !missingNumbers(text, raw.join("\n")).length)) return true;
+    rejected += 1;
+    return false;
+  };
   let issuesFixed = 0;
   const next = {
     ...summary,
@@ -457,23 +464,33 @@ export function applyVerificationPatch(summary, verificationPayload, sources = [
   }
 
   for (const fix of entries(patch.keyPointFixes)) {
-    const current = next.keyPoints?.[fix.index];
+    const current = Number.isInteger(fix.index) ? next.keyPoints?.[fix.index] : undefined;
     const { headline, text } = splitKeyPointHeadline(clean(fix.text));
-    if (typeof current !== "string" || !text?.trim() || text.trim() === current) continue;
-    next.keyPoints = next.keyPoints.with(fix.index, text.trim());
-    if (headline && Array.isArray(next.keyPointHeadlines)) {
-      next.keyPointHeadlines = next.keyPointHeadlines.with(fix.index, headline.slice(0, 24));
+    const source = sourceById.get(resolveEvidence(fix.evidenceSegmentId));
+    if (typeof current !== "string" || !text?.trim()) continue;
+    if (fix.evidenceSegmentId && !supported([source?.id], fix.text)) continue;
+    const titles = next.keyPoints.map((_, i) => next.keyPointHeadlines?.[i] ?? null);
+    const times = next.keyPoints.map((_, i) => next.keyPointTimes?.[i] ?? null);
+    const ms = source?.timeMs ?? source?.startMs ?? times[fix.index];
+    if (text === current && (!headline || headline === titles[fix.index]) && ms === times[fix.index]) continue;
+    next.keyPoints = next.keyPoints.with(fix.index, text);
+    if (headline) next.keyPointHeadlines = titles.with(fix.index, headline.slice(0, 24));
+    if (source) {
+      next.keyPointTimes = times.with(fix.index, ms);
     }
     issuesFixed += 1;
   }
 
   for (const fix of entries(patch.sectionPointFixes)) {
+    if (!Number.isInteger(fix.section) || !Number.isInteger(fix.point)) continue;
     const point = next.discussionSections?.[fix.section]?.points?.[fix.point];
     const text = clean(fix.text);
-    if (!point || !text || text === point.text) continue;
+    const evidenceSegmentId = resolveEvidence(fix.evidenceSegmentId);
+    if (!point || !text || (fix.evidenceSegmentId && !supported([evidenceSegmentId], text))) continue;
+    if (text === point.text && (!evidenceSegmentId || evidenceSegmentId === point.evidenceSegmentId)) continue;
     next.discussionSections = next.discussionSections.map((section, index) => index !== fix.section ? section : {
       ...section,
-      points: section.points.with(fix.point, { ...point, text })
+      points: section.points.with(fix.point, { ...point, text, ...(evidenceSegmentId ? { evidenceSegmentId } : {}) })
     });
     issuesFixed += 1;
   }
@@ -481,9 +498,14 @@ export function applyVerificationPatch(summary, verificationPayload, sources = [
   for (const fix of entries(patch.actionItemFixes)) {
     const target = Number.isInteger(fix.index) ? next.actionItems[fix.index] : undefined;
     if (!target) continue;
+    const ids = evidenceIds(fix.evidenceSegmentIds);
     const changed = ["owner", "dueDate", "title"].filter((key) => clean(fix[key]) && clean(fix[key]) !== target[key]);
+    if (fix.evidenceSegmentIds?.length && !supported(ids, changed.filter((key) => key !== "owner").map((key) => fix[key]).join(" "))) continue;
     for (const key of changed) target[key] = clean(fix[key]);
-    if (changed.length) issuesFixed += 1;
+    if (changed.includes("owner")) delete target.ownerSpeakerId;
+    const reanchored = ids.length > 0 && JSON.stringify(ids) !== JSON.stringify(target.evidenceSegmentIds);
+    if (reanchored) target.evidenceSegmentIds = ids;
+    if (changed.length || reanchored) issuesFixed += 1;
   }
 
   const removeAt = (list, indices) => {
@@ -496,28 +518,36 @@ export function applyVerificationPatch(summary, verificationPayload, sources = [
   next.actionItems = removeAt(next.actionItems, patch.removeActionItemIndices);
   next.openQuestions = removeAt(next.openQuestions, patch.removeOpenQuestionIndices);
 
-  const addedEvidence = [];
-  const appendUnique = (list, items) => {
+  next.risks = removeAt(next.risks, patch.removeRiskIndices);
+  if (next.nextSteps) next.nextSteps = removeAt(next.nextSteps, patch.removeNextStepIndices);
+  if (next.metrics) next.metrics = removeAt(next.metrics, patch.removeMetricIndices);
+
+  const appendUnique = (list, items, requireEvidence = false) => {
+    const pairs = [];
     const seen = new Set(list.map((value) => String(value).trim()));
     for (const raw of Array.isArray(items) ? items : []) {
       const text = clean(raw?.text ?? raw);
-      if (!text || seen.has(text)) continue;
+      const segmentId = resolveEvidence(raw?.evidenceSegmentId);
+      if (!text || seen.has(text) || ((requireEvidence || raw?.evidenceSegmentId) && !supported([segmentId], text))) continue;
       seen.add(text);
       list.push(text);
       issuesFixed += 1;
-      const segmentId = resolveEvidence(raw?.evidenceSegmentId);
-      if (segmentId) addedEvidence.push({ text, segmentId });
+      if (segmentId) pairs.push({ text, segmentId });
     }
+    return pairs;
   };
-  appendUnique(next.decisions, patch.addDecisions);
-  if (addedEvidence.length) next.decisionEvidence = [...(summary.decisionEvidence ?? []), ...addedEvidence];
-  appendUnique(next.openQuestions, patch.addOpenQuestions);
+  const decisionEvidence = appendUnique(next.decisions, patch.addDecisions, true);
+  const questionEvidence = appendUnique(next.openQuestions, patch.addOpenQuestions);
   appendUnique(next.risks, patch.addRisks);
+  delete next.decisionEvidence;
+  delete next.questionEvidence;
+  Object.assign(next, mergeItemEvidence(summary, { decisionEvidence, questionEvidence }, next));
 
   const existingTitles = new Set(next.actionItems.map((item) => item.title.trim()));
   for (const raw of entries(patch.addActionItems)) {
     const title = clean(raw.title);
-    if (!title || existingTitles.has(title)) continue;
+    const evidenceSegmentIds = evidenceIds(raw.evidenceSegmentIds);
+    if (!title || existingTitles.has(title) || !supported(evidenceSegmentIds, [title, clean(raw.dueDate)].join(" "))) continue;
     existingTitles.add(title);
     next.actionItems.push({
       id: randomUUID(),
@@ -526,22 +556,12 @@ export function applyVerificationPatch(summary, verificationPayload, sources = [
       dueDate: clean(raw.dueDate) || "待确认",
       status: "todo",
       done: false,
-      evidenceSegmentIds: [...new Set(
-        (Array.isArray(raw.evidenceSegmentIds) ? raw.evidenceSegmentIds : []).map(resolveEvidence).filter(Boolean)
-      )]
+      evidenceSegmentIds
     });
     issuesFixed += 1;
   }
 
-  // 决策证据按文本寻址：被核验移除的决策同时丢掉它的证据，避免残留。
-  if (Array.isArray(next.decisionEvidence)) {
-    const normalize = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
-    const kept = new Set(next.decisions.map(normalize));
-    next.decisionEvidence = next.decisionEvidence.filter((pair) => kept.has(normalize(pair.text)));
-    if (!next.decisionEvidence.length) delete next.decisionEvidence;
-  }
-
-  return { summary: next, issuesFixed };
+  return { summary: next, issuesFixed, rejected };
 }
 
 function extractLockedContext(previous = {}) {
@@ -656,7 +676,7 @@ export async function runSummaryPipeline(profile, apiKey, input, {
       });
       summary = validateOnlineSummary(rawGlobal, allLines);
       // 综合阶段漏掉 metrics 时，直接汇总各章已抽取的数字（不额外调用模型）。
-      if (!summary.metrics?.length) {
+      if (!summary.metrics?.length && !chapterExtractions.some((chapter) => chapter.revisions?.length)) {
         const fallback = mergeChapterMetrics(chapterExtractions);
         if (fallback.length) summary = resolveStructuredEvidence({ ...summary, metrics: fallback }, allLines);
       }
@@ -676,21 +696,19 @@ export async function runSummaryPipeline(profile, apiKey, input, {
     const verifierKey = reviewProfile ? (reviewApiKey ?? "") : apiKey;
     try {
       signal?.throwIfAborted?.();
-      llmCalls += 1;
-      // 核验模型装得下就对照整场原文：只看摘录时，摘录之外的过时信息和漏项都查不出来。
       const review = summaryForReview(summary, allLines);
-      const excerptBudget = Math.max(
-        MIN_VERIFICATION_EXCERPT_CHARS,
-        summaryInputBudgetChars(verifierProfile) - JSON.stringify(review).length
-      );
-      const excerpt = selectVerificationTranscriptExcerpts(allLines, summary, excerptBudget);
+      const excerptBudget = summaryInputBudgetChars(verifierProfile) - JSON.stringify(review).length;
+      const excerpt = totalChars <= excerptBudget ? allLines : selectVerificationTranscriptExcerpts(allLines, summary, excerptBudget);
+      if (!excerpt.length) throw new Error("核验模型的上下文不足以容纳纪要和原文");
+      const complete = excerpt.length === allLines.length;
+      llmCalls += 1;
       const verifyResult = await requestJson(verifierProfile, verifierKey, {
         systemPrompt: "你是严谨的事实核验审稿人，只输出可解析的 JSON。",
         userPrompt: buildVerificationPrompt({
           input: enrichedInput,
           review,
-          transcriptExcerpt: excerpt,
-          complete: totalChars <= excerptBudget
+          transcriptExcerpt: excerpt.map((line) => line.text).join("\n"),
+          complete
         }),
         temperature: 0.1,
         maxTokens: 4_096,
@@ -700,14 +718,23 @@ export async function runSummaryPipeline(profile, apiKey, input, {
         signal,
         label: "纪要事实核验失败"
       });
-      const { summary: patched, issuesFixed } = applyVerificationPatch(summary, verifyResult, allLines);
+      const fields = VERIFICATION_SCHEMA.properties.patch.properties;
+      const patch = verifyResult?.patch;
+      if (!patch || typeof patch !== "object" || Array.isArray(patch)
+        || Object.entries(patch).some(([key, value]) => !Object.hasOwn(fields, key)
+          || (fields[key].type === "array" ? !Array.isArray(value) : typeof value !== "string"))) {
+        throw new Error("核验结果缺少修订信息");
+      }
+      const { summary: patched, issuesFixed, rejected } = applyVerificationPatch(summary, verifyResult, excerpt);
       summary = patched;
       const issuesFound = Math.max(issuesFixed, Number(verifyResult?.issuesFound) || 0);
       const unverifiedNotes = Array.isArray(verifyResult?.unverifiedNotes)
         ? verifyResult.unverifiedNotes.map((s) => String(s ?? "").trim()).filter(Boolean).slice(0, 3)
         : [];
+      if (rejected) unverifiedNotes.push(`有 ${rejected} 处修订的引用或数字与原文对不上，未采用。`);
       verification = {
         verified: true,
+        ...(!complete ? { partial: true } : {}),
         checkedAt: new Date().toISOString(),
         issuesFound,
         issuesFixed,

@@ -233,6 +233,17 @@ export function extractComparableNumbers(textValue) {
 
 const sameNumber = (a, b) => Math.abs(Math.abs(a) - Math.abs(b)) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
 
+const NUMBER_TOKEN = /(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s*(?:万亿|亿元?|万元?|千元?|%|‰)?/g;
+
+/** 一段文字里的数字，哪些在参照文字中找不到（返回原写法，去重）。 */
+export function missingNumbers(value, reference) {
+  const known = extractComparableNumbers(reference);
+  return [...new Set([...String(value ?? "").matchAll(NUMBER_TOKEN)].map(([token]) => token.trim()))].filter((token) => {
+    const candidates = extractComparableNumbers(token);
+    return candidates.length > 0 && !candidates.some((candidate) => known.some((number) => sameNumber(candidate, number)));
+  });
+}
+
 /** 指标原文里需要核对的数字（抹掉日期、季度等非指标数字）。 */
 function metricNumbers(metric) {
   let source = String(metric.raw ?? "");
@@ -299,15 +310,11 @@ export function normalizeDecisionEvidence(decisions) {
   return pairs;
 }
 
-/**
- * 合并纪要时重建决策证据：以新版为主，用户锁定而保留下来的旧决策沿用旧证据；
- * 只保留仍在合并后 decisions 里的条目。两边都没有证据时返回 undefined。
- */
-export function mergeDecisionEvidence(current, incoming, decisions) {
-  const currentPairs = Array.isArray(current?.decisionEvidence) ? current.decisionEvidence : [];
-  const incomingPairs = Array.isArray(incoming?.decisionEvidence) ? incoming.decisionEvidence : [];
+function mergeEvidencePairs(current, incoming, items) {
+  const currentPairs = Array.isArray(current) ? current : [];
+  const incomingPairs = Array.isArray(incoming) ? incoming : [];
   if (!currentPairs.length && !incomingPairs.length) return undefined;
-  const present = new Set((Array.isArray(decisions) ? decisions : []).map((item) => text(item, 1000)));
+  const present = new Set((Array.isArray(items) ? items : []).map((item) => text(item, 1000)));
   const merged = [];
   const seen = new Set();
   for (const pair of [...incomingPairs, ...currentPairs]) {
@@ -319,12 +326,31 @@ export function mergeDecisionEvidence(current, incoming, decisions) {
   return merged.length ? merged : undefined;
 }
 
-/** 按决策文本查证据段落 id（空白差异不影响匹配）。 */
-export function decisionEvidenceFor(summary, decision) {
-  const target = text(decision, 1000);
-  if (!target || !Array.isArray(summary?.decisionEvidence)) return undefined;
-  const found = summary.decisionEvidence.find((pair) => text(pair?.text, 1000) === target);
+/**
+ * 合并纪要时重建决策与未决问题的证据：以新版为主，用户锁定而保留下来的旧条目沿用旧证据；
+ * 只保留仍在合并后列表里的条目。没有证据的字段不返回。
+ * @returns {{ decisionEvidence?: object[], questionEvidence?: object[] }}
+ */
+export function mergeItemEvidence(current, incoming, merged) {
+  const decisionEvidence = mergeEvidencePairs(current?.decisionEvidence, incoming?.decisionEvidence, merged.decisions);
+  const questionEvidence = mergeEvidencePairs(current?.questionEvidence, incoming?.questionEvidence, merged.openQuestions);
+  return { ...(decisionEvidence ? { decisionEvidence } : {}), ...(questionEvidence ? { questionEvidence } : {}) };
+}
+
+/** 按条目文字查证据段落 id（空白差异不影响匹配）。 */
+function evidenceFor(pairs, item) {
+  const target = text(item, 1000);
+  if (!target || !Array.isArray(pairs)) return undefined;
+  const found = pairs.find((pair) => text(pair?.text, 1000) === target);
   return typeof found?.segmentId === "string" && found.segmentId ? found.segmentId : undefined;
+}
+
+
+export const decisionEvidenceFor = (summary, decision) => evidenceFor(summary?.decisionEvidence, decision);
+export const questionEvidenceFor = (summary, question) => evidenceFor(summary?.questionEvidence, question);
+
+export function mergeDecisionEvidence(current, incoming, decisions) {
+  return mergeEvidencePairs(current?.decisionEvidence, incoming?.decisionEvidence, decisions);
 }
 
 // 越低越好的指标：达成度按「目标 ÷ 实际」计算，否则 1.8 秒对 1.2 秒的目标会被画成 150% 完成。

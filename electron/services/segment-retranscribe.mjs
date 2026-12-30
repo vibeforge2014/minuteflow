@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { locateSegmentAudio } from "./recording-timeline.mjs";
 import { enhanceTranscriptionAudio } from "./transcription-audio.mjs";
-import { simplifyTranscriptResult } from "./chinese.mjs";
+import { filterTranscriptionResult } from "./transcription-filter.mjs";
 import { snapTranscriptionResult } from "./hotword-snap.mjs";
 import { withSegmentConfidence } from "./transcript-confidence.mjs";
 
@@ -159,7 +159,7 @@ export async function retranscribeSingleSegment({
       glossary: hotwords,
       previousText
     });
-    const normalized = withSegmentConfidence(snapTranscriptionResult(simplifyTranscriptResult(rawResult), hotwords, aliases));
+    const normalized = withSegmentConfidence(snapTranscriptionResult(filterTranscriptionResult(rawResult), hotwords, aliases));
     const { text, confidence } = selectCoreClipText(normalized, actualPadBeforeMs, segmentDurationMs);
     if (!text) {
       throw new Error("局部重识别未返回有效文字，已保留原段落内容。");

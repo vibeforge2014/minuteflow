@@ -101,7 +101,7 @@ export default {
     asar: {
       // Native Whisper bindings, the extensionless FFmpeg executable, and external
       // Python GPU helper scripts must live outside app.asar so Electron/Python can execute them.
-      unpack: "{**/*.{node,dylib,so,dll,exe},**/node_modules/@ffmpeg-installer/**,**/electron/services/*.py}"
+      unpack: "{**/*.{node,dylib,so,dll,exe},**/node_modules/@ffmpeg-installer/**,**/electron/services/*.py,**/resources/vad/*.onnx}"
     },
     ignore: [
       // Native iOS sources and local release/QA outputs are not desktop app

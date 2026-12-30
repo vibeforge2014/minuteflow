@@ -2147,18 +2147,6 @@ button {
   animation: content-tail-enter var(--motion-view) var(--ease-out-ui) both;
 }
 
-.provisional {
-  display: block;
-  margin-top: 4px;
-  color: var(--ink-muted);
-  font-size: var(--text-state);
-}
-
-/* 定稿瞬间与入场对称地收回：保留挂载 140ms 播放纯透明度退场（见 useExitPresence）。 */
-.provisional.is-closing {
-  animation: content-status-exit 140ms var(--ease-out-ui) both;
-}
-
 .transcript-item__actions {
   display: flex;
   flex-direction: column;
@@ -8509,34 +8497,6 @@ html[data-surface="permission-helper"] #root {
 .workspace-transcript .transcript-item.is-jump-highlight .transcript-bubble {
   animation: transcript-jump-pulse 720ms var(--ease-out-ui) both;
 }
-.transcript-item--provisional .transcript-bubble {
-  border-color: color-mix(in srgb, var(--accent) 17%, var(--line-soft));
-  background: linear-gradient(120deg, var(--surface-raised), color-mix(in srgb, var(--accent-soft) 40%, var(--surface)));
-}
-
-.workspace-transcript .provisional {
-  width: fit-content;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  margin-top: 8px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent-text);
-  font-weight: 600;
-}
-.provisional__dots { display: inline-flex; align-items: center; gap: 3px; }
-.provisional__dots i {
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: currentColor;
-  animation: transcript-dot-bounce 900ms ease-in-out infinite alternate;
-}
-.provisional__dots i:nth-child(2) { animation-delay: 150ms; }
-.provisional__dots i:nth-child(3) { animation-delay: 300ms; }
-
 .workspace-transcript .transcript-edit {
   transition: opacity var(--motion-fast), color var(--motion-fast), background-color var(--motion-fast), transform 120ms var(--ease-out-ui);
 }
@@ -8685,7 +8645,6 @@ html[data-surface="permission-helper"] #root {
   }
   .transcript-header__status i,
   .transcript-playing__bars i,
-  .provisional__dots i,
   .transcript-empty__signal i { animation: none !important; }
   .transcript-bubble,
   .workspace-transcript .follow-control { transition: none; }

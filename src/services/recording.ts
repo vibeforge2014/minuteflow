@@ -7,7 +7,6 @@
  * 所属层：渲染层服务（音视频采集与转写调度）。
  * 主要导出：MeetingRecorder。
  */
-import { shouldShowTranscriptionPlaceholder } from "./audio-activity";
 import { resolveTranscriptionLanguage } from "../lib/transcription-presets";
 import { isAppleOnDeviceUnsupported } from "../../shared/transcription-options.mjs";
 import { api } from "../lib/api";
@@ -46,12 +45,8 @@ export interface LiveTranscriptionFailure {
 interface RecordingCallbacks {
   /** 每帧输入电平（0-1，麦克风/系统各一路），驱动录音条波形动画。 */
   onLevel(levels: { microphone: number; system: number }): void;
-  /** 收到一段定稿转录（仅非空文本才回调），会取代对应的临时段。 */
+  /** 收到一段定稿转录（仅非空文本才回调）。 */
   onTranscript(segment: TranscriptSegment): void;
-  /** 某个音频块已送出转写，先显示一条临时（provisional）占位段。 */
-  onProvisional(segment: TranscriptSegment): void;
-  /** 临时占位段应当移除（该块转写失败或返回空文本），segmentId 为空时清空全部。 */
-  onProvisionalSettled(segmentId: string): void;
   /** 在途转写任务数量变化（用于 UI 显示积压指示）。 */
   onTranscriptionQueue(size: number): void;
   /** 非致命告警（如系统音频不可用、写盘失败），UI 以 Toast 呈现但不中断录音。 */
@@ -82,7 +77,7 @@ interface RecorderBinding {
 }
 
 interface CompletedTranscription {
-  provisionalId: string;
+  previewKey: string;
   segments: TranscriptSegment[];
   /** 该块覆盖到的会议时间；双轨上屏闸门据此判断两条音轨是否已对齐。 */
   endMs?: number;
@@ -91,7 +86,7 @@ interface CompletedTranscription {
 /** 模型未就绪时挂起待补转的音频块；音频已在内存，模型就绪后按签发顺序补转。 */
 interface PendingBacklogChunk {
   sequence: number;
-  provisionalId: string;
+  previewKey: string;
   data: ArrayBuffer;
   fileName: string;
   startMs: number;
@@ -568,7 +563,7 @@ export class MeetingRecorder {
   /**
    * 转写循环：每轮独立录一个自包含块（录满 5 秒后在说话停顿处结束，最长 12 秒），
    * 立刻送主进程转写（不落盘、用完即弃）。
-   * 块送出时先经 onProvisional 显示“转写中”占位段，定稿结果到达后被合并逻辑取代；
+   * 等待期间只跟踪待补转区间，识别出文字后才进入界面；
    * 瞬时失败按 1.5s/5s/15s 退避多轮重试，仍失败才告警并留空该块（按序提交不受影响）。
    * 暂停期间只休眠不采集；块时间戳换算为相对会议起点，供转写段落排序与播放器同步。
    */
@@ -588,18 +583,8 @@ export class MeetingRecorder {
       const { blob, endMs } = chunk;
       binding.coveredThroughMs = endMs;
       const sequence = state.issued++;
-      // 占位临时段：与最终段落共享时间区间与轨道，mergeTranscriptSegments 会用定稿结果替换它。
-      const provisional: TranscriptSegment = {
-        id: `provisional-${track}-${sequence}-${startMs}`,
-        startMs,
-        endMs,
-        speakerId: track === "microphone" ? "me" : "remote",
-        speakerName: track === "microphone" ? "我" : "远端发言人",
-        text: "……",
-        status: "provisional",
-        track
-      };
-      this.uncoveredChunks.set(provisional.id, { track, offsetMs, startMs, endMs });
+      const previewKey = `${track}-${sequence}-${startMs}`;
+      this.uncoveredChunks.set(previewKey, { track, offsetMs, startMs, endMs });
       const profileId = this.sttProfile?.id;
       const language = this.effectiveLanguage();
       const fileName = `${track}-${startMs}.${blob.type.includes("mp4") ? "m4a" : "webm"}`;
@@ -611,23 +596,12 @@ export class MeetingRecorder {
         if (this.discardLateTranscriptions) return;
         if (!profileId) {
           this.parkChunkForBacklog(state, {
-            sequence, provisionalId: provisional.id, data, fileName, startMs, endMs, track, attempts: 0, previousText
+            sequence, previewKey, data, fileName, startMs, endMs, track, attempts: 0, previousText
           });
           this.ensureBacklogDrain();
           return;
         }
 
-        // Decode in parallel with the next capture. During stop the tail goes
-        // straight to recognition, since there is no need to animate a placeholder.
-        if (!this.stopTranscription && !this.paused) {
-          void shouldShowTranscriptionPlaceholder(data, (copy) =>
-            this.audioContext?.decodeAudioData(copy) ?? Promise.reject(new Error("音频解码未就绪"))
-          ).then((visible) => {
-            if (visible && !this.stopTranscription && !this.paused
-              && this.uncoveredChunks.has(provisional.id) && sequence >= state.nextCommit
-              && !state.completed.has(sequence)) this.callbacks.onProvisional(provisional);
-          });
-        }
         const request = () => api.transcription.processChunk({
           profileId, data, fileName, language, startMs, endMs, track,
           meetingId: this.meeting.id, glossary: this.glossary, previousText
@@ -660,10 +634,10 @@ export class MeetingRecorder {
         if (this.discardLateTranscriptions) return;
         if (failure !== undefined) {
           if (isTranscriptionNotReadyFailure(failure)) {
-            // 模型未就绪：块挂入补转队列，占位段保留；模型就绪后自动按序补转。
+            // 模型未就绪：块挂入补转队列；模型就绪后自动按序补转。
             this.parkChunkForBacklog(state, {
               sequence,
-              provisionalId: provisional.id,
+              previewKey,
               data,
               fileName,
               startMs,
@@ -689,14 +663,14 @@ export class MeetingRecorder {
           });
         } else {
           const recognized = result.segments.some((segment) => segment.text.trim());
-          if (recognized || result.outcome === "silent") this.uncoveredChunks.delete(provisional.id);
+          if (recognized || result.outcome === "silent") this.uncoveredChunks.delete(previewKey);
           if (recognized && this.transcriptionFailureStreak > 0) {
             this.transcriptionFailureStreak = 0;
             this.callbacks.onTranscriptionRecovered?.();
           }
         }
         state.completed.set(sequence, {
-          provisionalId: provisional.id,
+          previewKey,
           segments: result.segments.filter((segment) => segment.text.trim()),
           endMs
         });
@@ -705,7 +679,7 @@ export class MeetingRecorder {
       this.pendingTranscriptions.add(transcription);
       void transcription.catch(() => {
         if (this.discardLateTranscriptions) return;
-        state.completed.set(sequence, { provisionalId: provisional.id, segments: [], endMs });
+        state.completed.set(sequence, { previewKey, segments: [], endMs });
         this.commitCompletedTranscriptions(track);
       }).finally(() => {
         this.pendingTranscriptions.delete(transcription);
@@ -750,7 +724,7 @@ export class MeetingRecorder {
   private parkChunkForBacklog(state: TrackTranscriptionState, entry: PendingBacklogChunk) {
     if (state.backlog.length >= MAX_BACKLOG_CHUNKS) {
       const dropped = state.backlog[0];
-      if (dropped) this.settleBacklogChunk(dropped, { provisionalId: dropped.provisionalId, segments: [] });
+      if (dropped) this.settleBacklogChunk(dropped, { previewKey: dropped.previewKey, segments: [] });
     }
     state.backlog.push(entry);
     state.backlog.sort((left, right) => left.sequence - right.sequence);
@@ -758,7 +732,7 @@ export class MeetingRecorder {
     this.callbacks.onTranscriptionQueue(this.transcriptionQueue);
   }
 
-  /** 挂起块落定：从队列移除、归还在途计数，并按序提交（占位段在此被替换或清除）。 */
+  /** 挂起块落定：从队列移除、归还在途计数，并按序提交。 */
   private settleBacklogChunk(entry: PendingBacklogChunk, result: CompletedTranscription) {
     const state = this.transcriptionStates.get(entry.track);
     const index = state?.backlog.indexOf(entry) ?? -1;
@@ -818,13 +792,13 @@ export class MeetingRecorder {
       if (this.discardLateTranscriptions || !this.transcriptionStates.get(entry.track)?.backlog.includes(entry)) return;
       const recognized = result.segments.some((segment) => segment.text.trim());
       const recovered = recognized || result.outcome === "silent";
-      if (recovered) this.uncoveredChunks.delete(entry.provisionalId);
+      if (recovered) this.uncoveredChunks.delete(entry.previewKey);
       if (recovered && this.transcriptionFailureStreak > 0) {
         this.transcriptionFailureStreak = 0;
         this.callbacks.onTranscriptionRecovered?.();
       }
       this.settleBacklogChunk(entry, {
-        provisionalId: entry.provisionalId,
+        previewKey: entry.previewKey,
         segments: result.segments.filter((segment) => segment.text.trim())
       });
     } catch (error) {
@@ -838,7 +812,7 @@ export class MeetingRecorder {
         });
       } else if (isTerminalTranscriptionFailure(error)) {
         // 配置类错误（密钥/端点）重试也不会成功：放弃该块，让后续块按序放行。
-        this.settleBacklogChunk(entry, { provisionalId: entry.provisionalId, segments: [] });
+        this.settleBacklogChunk(entry, { previewKey: entry.previewKey, segments: [] });
         this.transcriptionFailureStreak += 1;
         this.callbacks.onTranscriptionFailure?.({
           message: error instanceof Error ? error.message : "转录任务失败",
@@ -865,7 +839,7 @@ export class MeetingRecorder {
       this.liveGate.push({
         track,
         endMs: completed.endMs ?? 0,
-        provisionalId: completed.provisionalId,
+        previewKey: completed.previewKey,
         segments: completed.segments
       }, performance.now());
       // 只在按顺序定稿后推进上下文：乱序返回的块不会把后文提前喂给前一块。
@@ -884,14 +858,13 @@ export class MeetingRecorder {
   }
 
   /**
-   * 放行已对齐的转写：先撤掉对应的「转写中」占位，再按时间顺序上屏。
-   * 某条音轨迟迟不前进时，闸门最多压 10 秒，到点后由定时器复查放行。
+   * 放行已对齐的转写：先撤掉对应的预览，再按时间顺序上屏。
+   * 某条音轨迟迟不前进时，闸门最多压 15 秒，到点后由定时器复查放行。
    */
   private releaseLiveGate({ flush = false } = {}) {
     if (this.discardLateTranscriptions) return;
     const now = performance.now();
-    const { segments, settledProvisionalIds } = this.liveGate.release(this.gatedTracks(), now, { flush });
-    for (const id of settledProvisionalIds) this.callbacks.onProvisionalSettled(id);
+    const { segments } = this.liveGate.release(this.gatedTracks(), now, { flush });
     for (const segment of segments) this.callbacks.onTranscript(segment);
     if (this.liveGateTimer !== null) {
       window.clearTimeout(this.liveGateTimer);
@@ -1084,7 +1057,7 @@ export class MeetingRecorder {
     for (const [track, state] of this.transcriptionStates) {
       for (let sequence = state.nextCommit; sequence < state.issued; sequence += 1) {
         if (!state.completed.has(sequence)) {
-          state.completed.set(sequence, { provisionalId: "", segments: [] });
+          state.completed.set(sequence, { previewKey: "", segments: [] });
         }
       }
       this.commitCompletedTranscriptions(track);

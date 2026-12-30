@@ -35,14 +35,14 @@ export interface GateChunk {
   track: GateTrack;
   /** 该块覆盖到的会议时间（毫秒）：这条音轨在此之前的内容都已转写完。 */
   endMs: number;
-  /** 该块的「转写中」占位 id；块内文字全部上屏时一起撤掉。 */
-  provisionalId: string;
+  /** 该块的预览键；块内文字全部上屏时一起撤掉。 */
+  previewKey: string;
   segments: TranscriptSegment[];
 }
 
 export interface GateRelease {
   segments: TranscriptSegment[];
-  settledProvisionalIds: string[];
+  settledPreviewKeys: string[];
 }
 
 interface HeldSegment {
@@ -52,7 +52,7 @@ interface HeldSegment {
 }
 
 interface HeldChunk {
-  provisionalId: string;
+  previewKey: string;
   remaining: number;
 }
 
@@ -98,10 +98,10 @@ export class LiveTranscriptGate {
   push(chunk: GateChunk, now: number) {
     this.covered.set(chunk.track, Math.max(this.covered.get(chunk.track) ?? 0, chunk.endMs));
     if (!chunk.segments.length) {
-      if (chunk.provisionalId) this.settledQueue.push(chunk.provisionalId);
+      if (chunk.previewKey) this.settledQueue.push(chunk.previewKey);
       return;
     }
-    const heldChunk: HeldChunk = { provisionalId: chunk.provisionalId, remaining: chunk.segments.length };
+    const heldChunk: HeldChunk = { previewKey: chunk.previewKey, remaining: chunk.segments.length };
     for (const segment of chunk.segments) this.held.push({ segment, chunk: heldChunk, heldAt: now });
   }
 
@@ -143,11 +143,11 @@ export class LiveTranscriptGate {
       const bleed = item.segment.track === "microphone" && isSpeakerBleed(item.segment, systemContext);
       if (!bleed) segments.push(item.segment);
       item.chunk.remaining -= 1;
-      if (item.chunk.remaining === 0 && item.chunk.provisionalId) settled.push(item.chunk.provisionalId);
+      if (item.chunk.remaining === 0 && item.chunk.previewKey) settled.push(item.chunk.previewKey);
     }
     const latest = segments.reduce((max, segment) => Math.max(max, segment.endMs), 0);
     this.recentSystem = [...this.recentSystem, ...segments.filter((segment) => segment.track === "system")]
       .filter((segment) => segment.endMs >= latest - RECENT_SYSTEM_MS);
-    return { segments, settledProvisionalIds: settled };
+    return { segments, settledPreviewKeys: settled };
   }
 }

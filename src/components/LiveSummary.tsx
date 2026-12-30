@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { SummaryProgress, type SummaryProgressState } from "./SummaryProgress";
-import { ArrowClockwise, PencilSimple, X } from "@phosphor-icons/react";
+import { ArrowClockwise, CheckCircle, ListChecks, Question, WarningCircle, ArrowRight, PencilSimple, X } from "@phosphor-icons/react";
 import type { ImportJob, Meeting, ModelProfile } from "../types";
 import { hasUnassignedImportSpeakers, isActiveImportJob } from "../lib/import-status";
+import { decisionEvidenceFor, questionEvidenceFor } from "../../shared/minutes-structure.mjs";
+import { formatTranscriptTime } from "./TranscriptPanel";
 import { MinutesOverview, MinutesSections, MinutesSource, type MinutesSourceJump } from "./MinutesSections";
 
 interface LiveSummaryProps {
@@ -24,10 +26,10 @@ interface LiveSummaryProps {
 export function LiveSummary({ meeting, recording, importJob, busy, progress, onRefresh, onCancel, onPauseImport, onEdit, onConfigureSummary, summaryProfiles, onRetryImport, onJumpToSource }: LiveSummaryProps) {
   const { summary } = meeting;
   const details = [
-    { title: "已确认决策", items: summary.decisions },
-    { title: "未决问题", items: summary.openQuestions },
-    { title: "风险", items: summary.risks },
-    { title: "下一步", items: summary.nextSteps }
+    { title: "已确认决策", items: summary.decisions, Icon: CheckCircle, sourceFor: decisionEvidenceFor },
+    { title: "待确认", items: summary.openQuestions, Icon: Question, sourceFor: questionEvidenceFor },
+    { title: "风险", items: summary.risks, Icon: WarningCircle },
+    { title: "下一步", items: summary.nextSteps, Icon: ArrowRight }
   ].filter(({ items }) => items.length > 0);
   const hasSummary = Boolean(summary.overview || summary.discussionSections?.length)
     || summary.keyPoints.length > 0 || summary.actionItems.length > 0 || details.length > 0;
@@ -50,12 +52,17 @@ export function LiveSummary({ meeting, recording, importJob, busy, progress, onR
     && (importJob.status === "failed" || importJob.status === "cancelled");
   const status = generating ? "正在总结…" : !hasSummary ? undefined
     : summary.generationMode === "local" ? importPending ? "本机纪要预览" : "本机基础纪要"
-    : summary.generationMode === "online" ? "AI 纪要" : undefined;
+    : undefined;
 
   return (
     <section className="live-summary" aria-labelledby="live-summary-title" aria-busy={generating}>
       <header className="live-summary__header">
-        <h2 id="live-summary-title">{recording ? "实时总结" : "AI 纪要"}</h2>
+        <div className="live-summary__title">
+          <h2 id="live-summary-title">{recording ? "实时总结" : "AI 纪要"}</h2>
+          {recording && hasSummary && (summary.sourceThroughMs ?? 0) > 0 && (
+            <span>已整理至 {formatTranscriptTime(summary.sourceThroughMs!)}</span>
+          )}
+        </div>
         <div className="live-summary__actions">
           {importJob?.status === "summarizing" ? (
             <button className="text-button" onClick={() => onPauseImport(importJob.id)} title="暂停后可继续生成纪要">
@@ -105,7 +112,7 @@ export function LiveSummary({ meeting, recording, importJob, busy, progress, onR
             : importJob?.status === "cancelled" ? "导入处理已暂停"
             : "暂无纪要"}</p>
         )}
-        {hasSummary && summary.topics.length > 0 && (
+        {hasSummary && !summary.overview && !summary.keyPoints.length && summary.topics.length > 0 && (
           <ul className="live-summary__topics" aria-label="讨论主题">
             {summary.topics.map((topic, index) => <li key={index}>{topic}</li>)}
           </ul>
@@ -129,7 +136,7 @@ export function LiveSummary({ meeting, recording, importJob, busy, progress, onR
         )}
         {summary.actionItems.length > 0 && (
           <section className="live-summary__detail">
-            <h3>行动项</h3>
+            <h3><ListChecks size={17} />行动项 <span>{summary.actionItems.length}</span></h3>
             <ul>
               {summary.actionItems.map((item) => {
                 const owner = speakersUnassigned && item.owner === "发言人1" ? "" : item.owner;
@@ -147,10 +154,14 @@ export function LiveSummary({ meeting, recording, importJob, busy, progress, onR
             </ul>
           </section>
         )}
-        {details.map(({ title, items }) => (
+        {details.map(({ title, items, Icon, sourceFor }) => (
           <section key={title} className="live-summary__detail">
-            <h3>{title}</h3>
-            <ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul>
+            <h3><Icon size={17} />{title} <span>{items.length}</span></h3>
+            <ul>{items.map((item, index) => {
+              const id = sourceFor?.(summary, item);
+              const source = id ? meeting.transcript.find((line) => line.status === "final" && line.id === id) : undefined;
+              return <li key={index}><p>{item}</p><MinutesSource ms={source?.startMs} segmentId={source?.id} onJump={onJumpToSource} /></li>;
+            })}</ul>
           </section>
         ))}
       </div>

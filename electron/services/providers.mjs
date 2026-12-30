@@ -540,6 +540,7 @@ export function validateSummary(value) {
   // 绝不因此拒绝整份纪要（zod 会剥掉未知字段，所以在解析前从原始输入取出）。
   const metrics = normalizeSummaryMetrics(value?.metrics);
   const decisionEvidence = normalizeDecisionEvidence(value?.decisions);
+  const questionEvidence = normalizeDecisionEvidence(value?.openQuestions);
   const result = summarySchema.safeParse({
     ...value,
     overview: typeof value?.overview === "string" ? value.overview : undefined,
@@ -578,7 +579,8 @@ export function validateSummary(value) {
   const summaryExtras = {
     ...(keyPointHeadlines.some(Boolean) ? { keyPointHeadlines } : {}),
     ...(metrics.length ? { metrics } : {}),
-    ...(decisionEvidence.length ? { decisionEvidence } : {})
+    ...(decisionEvidence.length ? { decisionEvidence } : {}),
+    ...(questionEvidence.length ? { questionEvidence } : {})
   };
   return simplifySummary({ ...result.data, keyPoints: texts, keyPointTimes, ...summaryExtras });
 }
@@ -612,6 +614,13 @@ export function resolveStructuredEvidence(summary, sources) {
       return segmentId ? [{ text: pair.text, segmentId }] : [];
     });
     if (!summary.decisionEvidence.length) delete summary.decisionEvidence;
+  }
+  if (Array.isArray(summary.questionEvidence)) {
+    summary.questionEvidence = summary.questionEvidence.flatMap((pair) => {
+      const segmentId = resolve(pair.segmentId);
+      return segmentId ? [{ text: pair.text, segmentId }] : [];
+    });
+    if (!summary.questionEvidence.length) delete summary.questionEvidence;
   }
   return summary;
 }
@@ -749,16 +758,15 @@ function buildSummaryRequest(input, final, maxChars = MAX_TRANSCRIPT_PROMPT_CHAR
     "你在为没有参加会议的同事写简体中文纪要。读完应能直接回答：哪个事项到了什么状态，定下了什么，还卡在哪里，接下来谁做什么。",
     final
       ? "生成会后纪要。按事项合并各时段的讨论，将最重要的结果、变化和阻塞排在前面。"
-      : "请只根据新增内容更新滚动纪要。合并对同一事项的重复汇报，已明确的新状态替换旧状态，仍有效的结论继续保留。",
+      : "请只根据新增内容更新滚动纪要。新拍板、改口或出现阻塞的事项优先，未变的条目沿用原句与证据。合并对同一事项的重复汇报，已明确的新状态替换旧状态，仍有效的结论继续保留。",
     `本次纪要模板：${template.label}。${template.guidance}`,
     ...(input.meetingTypeGuidance ? [`会议类型聚焦（${input.detectedMeetingType || "自动识别"}）：${input.meetingTypeGuidance}`] : []),
     "每条写成可独立读懂的句子。写出项目、指标或交付物的名称，用具体动作和结果代替「这个、这块、相关工作、持续推进」。保留能说明变化的基线、现值、数量、单位、口径和日期。只有上下文能明确指代时才补出名称。听不清的专名、数字或单位不得猜测；不确定且重要的事实放入未决问题。",
-    "同一事项前后说法不同时，以最后一次确认的为准，只写最终版本：被推翻的方案、被收回或改派的任务、当场更正过的旧数字都不要留在任何一节；会上已经得到回答的问题不再列为未决问题。需要交代变化时，写明「由 A 改为 B」。",
+    "同一事项前后说法不同时，以最后一次确认的为准，只写最终版本：被推翻的方案、被收回或改派的任务、当场更正过的旧数字都不要留在任何一节；会上已经得到回答的问题不再列为未决问题。区分原本有效的对比基线与说错后更正的数据。后续仅提出的设想不推翻已确认的决定。",
     "只输出一个 JSON 对象。结构：topics, keyPoints, decisions, actionItems, openQuestions, risks, nextSteps。这七个字段是数组，有依据才填写，避免同一句在各节重复。",
-    "可增加 overview 字符串：一到两句交代会议范围、整体结果和最重要的限制，省略寒暄、过程性套话与纯议程复述。",
+    "overview 字符串：有实质信息时用一到两句话交代最重要的结果和影响，未拍板时点明仍卡在哪个条件，省略寒暄、过程性套话与纯议程复述。",
     ...(final ? [
       '会后另输出 discussionSections 数组，格式为 [{"title":"议题","points":[{"heading":"对象或小结","text":"可独立读懂的事实和背景","evidenceSegmentId":"S12"}]}]。章节按讨论主题组织，短会内容稀少可省略。多单位逐一汇报时，请在同一章节中为每个有实质内容的单位单列小结，不能把不同单位的完成值、预计值或缺口合并。复用同一单位小结保留关键指标、口径、卡点与时间；多个独立事项可以拆开。证据编号只从下方转录行复制，没有证据时省略该字段。',
-      'decisions 每项可写成 {"text":"明确达成的决定","evidenceSegmentId":"S12"}，证据编号只从转录行复制，没有证据时直接写字符串。',
       '会后可另输出 metrics 数组，记录会上明确说出的关键数字：[{"entity":"对象","metric":"指标名","value":"原文数值与单位","kind":"actual","evidenceSegmentId":"S12"}]。kind 只能是 actual（实际/现值）、target（目标）、forecast（预计）、baseline（基线/上期）。一条只写一个数，value 照抄原文的数字、单位与口径，不换算、不估算、不合并；没有明确数字时省略 metrics。例：原文「华东这季度做了三百二十万，目标四百万」写成两条：{"entity":"华东区","metric":"季度营收","value":"320 万","kind":"actual"} 与 {"entity":"华东区","metric":"季度营收","value":"400 万","kind":"target"}。',
       "按实际讨论命名章节与小结。访谈优先呈现观察、困难和待验证问题；项目会议区分已完成、预计、目标与缺口；涉及规范时保留适用条件和例外。区分已确认事实、建议与未决判断。只有不同对象确实可以按同一组字段并列比较时，才在对应章节添加可选 table 对象，含 columns（2–5 个列标题）和 rows（至少两个同宽字符串数组）。缺失值用空字符串，保留原始单位和统计口径；关键判断的转录依据仍通过 points 提供。"
     ] : []),
@@ -767,11 +775,12 @@ function buildSummaryRequest(input, final, maxChars = MAX_TRANSCRIPT_PROMPT_CHAR
       : "书写顺序：先写 topics、decisions、actionItems、openQuestions、risks、nextSteps，最后根据已写下的内容提炼 keyPoints 和 overview。",
     [
       "topics：至多 4 个具体议题名称。",
-      'keyPoints：优先写 3–6 条关键结果，信息不足时可更少。每项格式为 {"text":"事项短标题｜一句完整结论","evidenceTime":"mm:ss"}。标题写对象或变化，正文约 20–60 字，说明现状、变化或影响；证据时间只从转录行复制，无法定位时省略该字段。',
+      'keyPoints：优先写 3–6 条关键结果，信息不足时可更少。每项格式为 {"text":"事项短标题｜一句完整结论","evidenceTime":"mm:ss"}。标题写对象或变化，正文约 20–60 字，优先说明结论及原话中的理由、约束或影响，缺少理由时不补写；证据时间只从转录行复制，无法定位时省略该字段。',
       "decisions：仅记录明确达成的决定，并写明选择或适用范围。建议、讨论和预估不得记为已决定。",
       "actionItems：仅记录明确约定的工作。每项包含 title, owner, dueDate, status, evidenceSegmentIds。title 写动作加可验收的交付物；保留明确分派的个人或组织，以及原文中的相对期限和明确日期，不能猜测年份或从发言人推定负责人。原文没说清负责人或期限时填「待确认」。status 为 todo、in_progress 或 done。证据来自转录时从行首复制 S 编号。",
       "openQuestions 写清哪项信息或选择仍待核实。risks 写具体阻塞、触发条件或影响。nextSteps 只放已提出且有用的后续安排，已有行动项不重复写。录音质量、重听提示和引用免责声明不属于这些栏目。"
     ].join("\n"),
+    'decisions 和 openQuestions 每项写成 {"text":"一句话","evidenceSegmentId":"S12"}，证据编号只从转录行复制，优先引用最后确认或提出问题的那句，无法定位时填空字符串。行动项同时引用交付物、分派和期限的原话。',
     "写法示例（格式参考，不属于本次会议）：「接口联调｜订单查询接口已通过 8 项测试，退款接口还缺白名单，尚未开始联调。」",
     "用当前会议主题确定纪要重点，结论、决策和行动项须有会议内容支撑。",
     `当前会议主题：${input.title}`,

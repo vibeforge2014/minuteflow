@@ -13,10 +13,7 @@ import { createRoot, type Root as ReactRoot } from "react-dom/client";
 import { api, isElectronRuntime } from "./lib/api";
 import { App } from "./App";
 import { PermissionHelper } from "./components/PermissionHelper";
-import "./styles/tokens.css";
-import "./styles/app.css";
-import "./styles/live-flow.css";
-import "./styles/library-timeline.css";
+import "./styles/workspace";
 import { restoreAppearance } from "./lib/appearance";
 
 const params = new URLSearchParams(window.location.search);

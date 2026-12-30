@@ -1,7 +1,7 @@
 /**
  * 实时转写补转队列测试（vitest）：驱动真实 MeetingRecorder（stub 浏览器采集 API），
  * 验证「转录模型未就绪」时音频块挂起排队、模型就绪后按签发顺序自动补转、
- * 占位段不被提前放行、以及录音中途补配/切换档案即时生效。
+ * 没有结果时不产生段落、以及录音中途补配/切换档案即时生效。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -102,9 +102,7 @@ function stubBrowserApis() {
 
 function makeRecorder(profile: { id: string } | undefined) {
   const events = {
-    provisional: [] as Array<{ id: string; startMs: number }>,
     transcript: [] as Array<{ startMs: number; text: string }>,
-    settled: [] as string[],
     failures: [] as Array<{ message: string; consecutive: number }>,
     recovered: 0,
     queue: [] as number[]
@@ -123,9 +121,6 @@ function makeRecorder(profile: { id: string } | undefined) {
     },
     onTranscript: (segment) =>
       events.transcript.push({ startMs: segment.startMs, text: segment.text }),
-    onProvisional: (segment) =>
-      events.provisional.push({ id: segment.id, startMs: segment.startMs }),
-    onProvisionalSettled: (id) => events.settled.push(id)
   });
   return { recorder, events };
 }
@@ -167,9 +162,8 @@ describe("实时转写补转队列", () => {
     const { recorder, events } = makeRecorder({ id: "stt-a" });
     await recorder.start();
     await vi.advanceTimersByTimeAsync(16_000);
-    // 两块都因未就绪挂起：占位段保留、无正文、失败提示带上自动补转说明。
+    // 两块都因未就绪挂起：无正文、失败提示带上自动补转说明。
     // （第三个失败来自 11.5s 的补转重试：排空失败同样刷新提示。）
-    expect(events.provisional.length).toBe(2);
     expect(events.transcript.length).toBe(0);
     expect(events.failures.length).toBe(3);
     expect(events.failures[0].message).toContain("自动补转");
@@ -179,7 +173,6 @@ describe("实时转写补转队列", () => {
     recorder.updateSttProfile({ id: "stt-b", kind: "stt", name: "stt-b" } as never);
     await vi.advanceTimersByTimeAsync(15_000);
     expect(events.transcript.length).toBeGreaterThanOrEqual(1);
-    expect(events.settled.length).toBe(events.transcript.length);
     expect(processChunk.mock.calls.some(([payload]) =>
       (payload as { profileId: string }).profileId === "stt-b"
     )).toBe(true);
@@ -192,7 +185,7 @@ describe("实时转写补转队列", () => {
     expect(events.failures.length).toBe(3);
     expect(events.recovered).toBe(1);
     expect(events.queue.at(-1)).toBe(0);
-    expect(events.transcript.length).toBe(events.provisional.length + 1);
+    expect(events.transcript.length).toBe(7);
     const startTimes = events.transcript.map((segment) => segment.startMs);
     expect([...startTimes].sort((a, b) => a - b)).toEqual(startTimes);
     for (const segment of events.transcript) {
@@ -229,11 +222,8 @@ describe("实时转写补转队列", () => {
     expect(events.transcript[0].startMs).toBe(0);
     await recorder.stop(20);
   });
-  it("30 秒静音不挂占位，后续人声恢复占位与正文，模型语言覆盖全局", async () => {
+  it("30 秒静音不挂占位，后续人声只显示识别正文，模型语言覆盖全局", async () => {
     let speech = false;
-    (AudioContext.prototype as unknown as {decodeAudioData: (buffer: ArrayBuffer) => Promise<unknown>}).decodeAudioData = async () => ({
-      numberOfChannels: 1, getChannelData: () => new Float32Array(1600).fill(speech ? .1 : 0)
-    });
     processChunk.mockImplementation(async (payload: {startMs:number}) => {
       const result = {outcome: speech ? "recognized" : "silent", segments: speech ? [{id:`voice-${payload.startMs}`,startMs:payload.startMs,endMs:payload.startMs+3000,text:'开始讨论',speakerId:'me',speakerName:'我',status:'final',track:'microphone'}] : []};
       await new Promise((resolve) => setTimeout(resolve, 5));
@@ -244,13 +234,11 @@ describe("实时转写补转队列", () => {
     await recorder.start();
     await vi.advanceTimersByTimeAsync(30_000);
     expect(processChunk.mock.calls.length).toBeGreaterThanOrEqual(3);
-    expect(events.provisional).toHaveLength(0);
     expect(events.transcript).toHaveLength(0);
     expect(processChunk.mock.calls.every(([payload]) => payload.language === 'en')).toBe(true);
     speech = true;
     await vi.advanceTimersByTimeAsync(8_000);
-    expect(events.provisional.length).toBeGreaterThan(0);
-    expect(events.transcript.length).toBeGreaterThan(0);
+    expect(events.transcript.map((row) => row.text)).toEqual(["开始讨论"]);
     const stopping = recorder.stop(38);
     await vi.advanceTimersByTimeAsync(10);
     await stopping;

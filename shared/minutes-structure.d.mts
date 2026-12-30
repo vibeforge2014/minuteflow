@@ -88,3 +88,6 @@ export function deriveSpeakerShare(transcript: unknown): SpeakerShare | null;
 export function groupActionsByOwner<T extends { title: string; owner?: string }>(actionItems: T[] | undefined): { owner: string; pending: boolean; items: T[] }[];
 export function formatClock(ms: number): string;
 export function formatMetricNumber(value: number | undefined): string;
+
+export function questionEvidenceFor(summary: { questionEvidence?: DecisionEvidence[] } | undefined, question: string): string | undefined;
+export function mergeItemEvidence(current: object, incoming: object, merged: object): {decisionEvidence?: DecisionEvidence[];questionEvidence?: DecisionEvidence[]};

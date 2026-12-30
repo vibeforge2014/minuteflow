@@ -1,0 +1,61 @@
+.live-summary__title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+.live-summary__title span { color: var(--ink-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.live-summary__actions { flex-shrink: 0; }
+.live-summary__detail p { margin: 0; }
+.live-summary .minutes-overview {
+  padding: 14px 17px 15px;
+  background: color-mix(in srgb, var(--accent-soft) 75%, var(--surface));
+  border: 0;
+  border-radius: var(--r-lg);
+  margin: 0 0 21px;
+}
+.live-summary .minutes-overview h3 { color: var(--accent-text); font-size: 12.5px; }
+.live-summary .minutes-overview p { font-size: 15px; line-height: 1.7; font-weight: 520; }
+.live-summary__conclusions h3, .live-summary__detail h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 670;
+}
+.live-summary__detail h3 svg { color: var(--accent-text); }
+.live-summary__detail h3 span { font-size: 12px; color: var(--ink-muted); font-weight: 500; }
+.live-summary__points li { padding: 11px 0 11px 30px; line-height: 1.65; }
+.live-summary__points strong { font-weight: 640; margin-bottom: 2px; }
+.live-summary__points strong + p { color: var(--ink-soft); }
+.live-summary__points li:has(strong),
+.live-summary__detail li:has(> .minutes-source) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 10px;
+}
+.live-summary__points li:has(strong) > :is(p, details) { grid-column: 1 / -1; }
+.live-summary__points li:has(strong) > .minutes-source,
+.live-summary__detail li > .minutes-source {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: start;
+  margin-top: 0;
+}
+.live-summary__detail { margin-top: 9px; }
+.live-summary__detail .live-correction { grid-column: 1 / -1; }
+.live-summary__detail ul { gap: 0; }
+.live-summary__detail li {
+  padding: 8px 0 8px 24px;
+  box-shadow: none;
+  background: transparent;
+  font-size: 14px;
+  line-height: 1.65;
+}
+.live-summary__detail li + li { border-top: 1px solid var(--line-soft); border-radius: 0; }
+.live-summary__detail small { color: var(--ink-muted); font-size: 12px; }
+.live-summary__action-meta { justify-content: space-between; gap: 0 8px; }
+.minutes-verification { color: var(--ink-soft); font-size: 13px; line-height: 1.7; margin: 8px 0; }
+.minutes-verification summary { color: var(--accent-text); cursor: pointer; width: fit-content; }
+.minutes-verification ul { padding-left: 20px; margin-block: 4px; }

@@ -12,9 +12,7 @@ import { createRoot, type Root as ReactRoot } from "react-dom/client";
 import { api, isElectronRuntime } from "./lib/api";
 import { MarketingSite } from "./MarketingSite";
 import { PermissionHelper } from "./components/PermissionHelper";
-import "./styles/tokens.css";
-import "./styles/app.css";
-import "./styles/live-flow.css";
+import "./styles/workspace";
 import "./site/site.css";
 import "./site/landing-fx.css";
 

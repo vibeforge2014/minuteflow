@@ -145,6 +145,8 @@ export type ProcessingQualityMode = "fast" | "standard" | "high";
 
 export interface SummaryVerificationInfo {
   verified: boolean;
+  /** 模型只核对了转写摘录。 */
+  partial?: boolean;
   checkedAt: string;
   issuesFound: number;
   issuesFixed: number;
@@ -190,6 +192,8 @@ export interface MeetingSummary {
   metrics?: SummaryMetric[];
   /** 决策的证据段落（按决策文本寻址，改写或删除决策不会错位）。 */
   decisionEvidence?: DecisionEvidence[];
+  questionEvidence?: DecisionEvidence[];
+  changedBy?: "rolling" | "generate";
   /** 本次纪要采用的模板（缺省视为通用会议），用于在界面上说明归纳视角。 */
   template?: SummaryTemplateId;
   /** 纪要最近一次生成/更新的时间。 */
@@ -501,7 +505,7 @@ export interface MeetingPreferences {
   transcriptionLanguage?: "zh" | "en" | "auto";
   /** 转写前音频增强（70Hz 高通 + 响度归一）；缺省开启。 */
   audioEnhancement?: boolean;
-  /** 跳过纯静音音频块，避免模型在静音段产生幻觉文字；缺省开启。 */
+  /** 跳过静音和未检测到人声的音频块，避免模型在静音段产生幻觉文字；缺省开启。 */
   silenceSkip?: boolean;
   /** 录音结束后用本机 Whisper turbo 重新转写整条录音；缺省开启，未装模型时不运行。 */
   postMeetingRefine?: boolean;

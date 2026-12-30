@@ -42,13 +42,13 @@ import {
 import { extractMeetingVocabulary } from "./hotwords.mjs";
 import { correctTranscriptWithLLM } from "./transcript-correction.mjs";
 import { runSummaryPipeline } from "./summary-pipeline.mjs";
-import { mergeDecisionEvidence } from "../../shared/minutes-structure.mjs";
+import { mergeItemEvidence } from "../../shared/minutes-structure.mjs";
 import { decodeWithSherpaAsr, mapSenseVoiceLanguage } from "./asr-runtime.mjs";
 import { applyDiarization, diarizeWithSherpa, isManualSpeakerName } from "./diarization.mjs";
 import { transcribeWithAppleSpeech } from "./apple-speech.mjs";
 import { chunkPlanDefaults, importTranscriptionRoute, isLocalModelGatedRoute, resolveImportSummaryRetryProfile, resolveJobProfile } from "./import-profiles.mjs";
 import { managedFfmpegPath, resolveLocalModelProfile } from "./local-models.mjs";
-import { simplifyTranscriptResult } from "./chinese.mjs";
+import { filterTranscriptionResult } from "./transcription-filter.mjs";
 import { snapTranscriptionResult } from "./hotword-snap.mjs";
 import { groupTranscriptSegments } from "./transcript-grouping.mjs";
 import { normalizeImportChunkSegments } from "./import-chunk-segments.mjs";
@@ -56,7 +56,8 @@ import { planSherpaChunkStart, trimSherpaLeadingOverlap } from "./sherpa-overlap
 import { parseSilenceMidpoints, planTranscriptionChunkBoundaries } from "./chunk-planning.mjs";
 import { normalizeGlossary, transcriptionLanguageForEngine } from "./transcription-prompt.mjs";
 import { enhanceTranscriptionAudio } from "./transcription-audio.mjs";
-import { isSilenceSkipEnabled, isSilentPcmWav } from "./audio-quality.mjs";
+import { isNonSpeechWav } from "./speech-activity.mjs";
+import { isSilenceSkipEnabled } from "./audio-quality.mjs";
 import { withSegmentConfidence } from "./transcript-confidence.mjs";
 import { resolveTranscriptionLanguage } from "../../shared/transcription-options.mjs";
 import { planRetranscribeSource } from "./recording-timeline.mjs";
@@ -154,7 +155,7 @@ async function prepareArchivedChunk({ route, bundledFfmpeg, chunkPath, controlle
       await writeFile(chunkPath, original);
     }
   }
-  const silent = isSilentPcmWav(original, { leadingMs: effectiveLeadingMs });
+  const silent = await isNonSpeechWav(original, { leadingMs: effectiveLeadingMs });
   if (silent && isSilenceSkipEnabled()) return { silent, audio: null, leadingMs: effectiveLeadingMs };
   const audio = await enhanceTranscriptionAudio(original, bundledFfmpeg, controller.signal);
   if (route === "sherpa" && !audio.equals(original)) await writeFile(chunkPath, audio);
@@ -173,7 +174,7 @@ async function recognizeArchivedChunk(options, prepared) {
     raw = { text: "", segments: [] };
   }
   // 热词归位在所有引擎的结果出口统一执行（sherpa 系没有提示词通道，只有这一环）。
-  return { silent, result: withSegmentConfidence(snapTranscriptionResult(simplifyTranscriptResult(raw), glossary, aliases)) };
+  return { silent, result: withSegmentConfidence(snapTranscriptionResult(filterTranscriptionResult(raw), glossary, aliases)) };
 }
 
 export { normalizeImportChunkSegments };
@@ -263,9 +264,9 @@ function mergeSummaryPreservingLocks(current = {}, incoming = {}) {
     ...(incoming.actionItems ?? []).map((item) => lockedById.get(item.id) ?? item),
     ...lockedActions.filter((item) => !(incoming.actionItems ?? []).some((other) => other.id === item.id))
   ];
-  const decisionEvidence = mergeDecisionEvidence(current, incoming, merged.decisions);
-  if (decisionEvidence) merged.decisionEvidence = decisionEvidence;
-  else delete merged.decisionEvidence;
+  delete merged.questionEvidence;
+  delete merged.decisionEvidence;
+  Object.assign(merged, mergeItemEvidence(current, incoming, merged));
   merged.visualSummary = incoming.visualSummary
     ?? (current.visualSummary ? { ...current.visualSummary, stale: true } : undefined);
   return merged;
@@ -1214,6 +1215,7 @@ async function processJob(initial) {
       const ordinarySummary = {
         ...mergeSummaryPreservingLocks(meeting.summary, summary),
         updatedAt,
+        changedBy: "generate",
         generationMode: "online",
         sourceThroughMs,
         stale: false
