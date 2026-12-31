@@ -1201,42 +1201,6 @@ button {
   letter-spacing: -0.015em;
 }
 
-.editable-list {
-  margin: 4px 0 0;
-  padding-left: 26px;
-}
-
-.editable-list li {
-  padding-left: 2px;
-  color: var(--ink-soft);
-}
-
-.editable-list input {
-  width: 100%;
-  height: 25px;
-  padding: 0 2px;
-  border: 0;
-  border-radius: 3px;
-  color: var(--ink-soft);
-  background: transparent;
-  font-size: 13px;
-}
-
-.editable-list input:hover,
-.editable-list input:focus {
-  background: var(--surface-raised);
-}
-
-.editable-list__add {
-  opacity: 0;
-  transition: opacity 120ms ease;
-}
-
-.editable-list:hover .editable-list__add,
-.editable-list__add:focus-within {
-  opacity: 1;
-}
-
 .editor-toolbar {
   display: flex;
   align-items: center;
@@ -4709,7 +4673,7 @@ html[data-surface="permission-helper"] #root {
   display: flex;
   justify-content: flex-end;
   gap: 9px;
-  margin-top: 18px;
+  padding: 13px 20px 16px;
 }
 
 /* AI 问答失败气泡上的重试入口：小号安静按钮，紧贴错误原因下方。 */
@@ -5604,11 +5568,13 @@ html[data-surface="permission-helper"] #root {
 .meeting-document--prepare .document-section--goals { order: 1; }
 .meeting-document--prepare .document-section--notes { order: 2; }
 .meeting-document--prepare .document-section--summary,
+.meeting-document--prepare .document-section--carried,
 .meeting-document--prepare .document-section--actions,
 .meeting-document--prepare .document-section--details { display: none; }
 
 .meeting-document--live .document-section--notes { order: 1; }
 .meeting-document--live .document-section--summary,
+.meeting-document--live .document-section--carried,
 .meeting-document--live .document-section--actions { display: none; }
 .meeting-document--live .document-section--goals,
 .meeting-document--live .document-section--details { display: none; }
@@ -5616,6 +5582,7 @@ html[data-surface="permission-helper"] #root {
 .meeting-document--review .minutes-overview,
 .meeting-document--review .document-section--summary { order: 1; }
 .meeting-document--review .minutes-discussion { order: 2; }
+.meeting-document--review .document-section--carried,
 .meeting-document--review .document-section--actions { order: 3; }
 .meeting-document--review .document-section--details { order: 4; }
 .meeting-document--review .document-section--notes { order: 5; }
@@ -6050,37 +6017,6 @@ html[data-surface="permission-helper"] #root {
 }
 
 .review-hero__more { position: relative; }
-
-/* 纪要模板：与生成按钮同一行，视觉上作为「生成方式的说明」而不是独立设置项。 */
-.review-hero__template {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 8px 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--ink-muted);
-  font-size: var(--text-state);
-  transition: border-color 160ms var(--ease-out-ui), background 160ms var(--ease-out-ui);
-}
-
-.review-hero__template:hover { border-color: color-mix(in srgb, var(--accent) 38%, var(--line)); background: var(--surface-raised); }
-.review-hero__template:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
-
-.review-hero__template select {
-  max-width: 132px;
-  padding: 2px 2px;
-  border: 0;
-  background: transparent;
-  color: var(--ink-soft);
-  font-size: var(--text-state);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.review-hero__template select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 
 .review-hero__more-button {
   width: 36px;
@@ -7920,6 +7856,8 @@ html[data-surface="permission-helper"] #root {
   background: color-mix(in srgb, var(--surface) 94%, transparent);
   box-shadow: 0 1px 0 light-dark(rgba(55, 42, 34, .015), rgb(0 0 0 / 0.116));
 }
+/* 菜单打开时顶栏要高过收起菜单用的遮罩（49），否则菜单看得见、点不到。 */
+.document-header:has(.more-menu) { z-index: 50; }
 .document-header__title input { padding: 4px 6px; margin-left: -6px; border-radius: 6px; font-size: 17px; font-weight: 680; transition: background-color var(--motion-fast), box-shadow var(--motion-fast); }
 .document-header__title input:hover { background: var(--surface-hover); }
 .document-header__title input:focus { background: var(--surface-raised); }
@@ -7972,7 +7910,7 @@ html[data-surface="permission-helper"] #root {
 }
 .document-section h2 { color: var(--ink); font-size: 16px; font-weight: 680; }
 .summary-cadence { margin-left: 2px; border: 1px solid var(--line-soft); color: var(--ink-muted); }
-.editable-list,
+.agenda,
 .summary-points,
 .action-table,
 .summary-detail-grid,
@@ -9352,12 +9290,6 @@ select {
   border-radius: 999px;
   color: var(--ink-soft);
 }
-.review-hero__template {
-  border: 0 !important;
-  border-radius: var(--r-md) !important;
-  background: color-mix(in srgb, var(--ink) 4%, transparent) !important;
-  box-shadow: none !important;
-}
 .review-hero__generate {
   color: var(--accent-text);
   background: var(--surface);
@@ -9394,7 +9326,7 @@ select {
   font-size: 11px;
 }
 
-.editable-list,
+.agenda,
 .summary-points,
 .action-table,
 .summary-detail-grid,
@@ -11907,7 +11839,7 @@ select {
 }
 
 /* 会后精修：未装模型时的下载行，与上下的开关行同一套排版。 */
-.settings-card > label + .settings-refine-action { border-top: 1px solid var(--line-soft); }
+.settings-card > :is(label, .settings-refine-action) + .settings-refine-action { border-top: 1px solid var(--line-soft); }
 .settings-refine-action > span { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .settings-refine-action > span strong { color: var(--ink); font-size: 13px; font-weight: 600; }
 .settings-refine-action > span small { color: var(--settings-muted, var(--ink-muted)); font-size: 12px; line-height: 1.5; }

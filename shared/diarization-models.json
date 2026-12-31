@@ -29,11 +29,37 @@
     "fileName": "3dspeaker_speech_eres2netv2_sv_zh-cn_16k-common.onnx",
     "digestAlgorithm": "sha256",
     "digest": "bf1a75b9930474cf3389ef415e6e5d38ca96fea4a3a00f7e301d080a58ee2239",
-    "source": "k2-fsa/sherpa-onnx speaker-recongition-models",
+    "source": "k2-fsa/sherpa-onnx speaker-recongition-models（上游 2026-11 换过文件，这里保留原来的那份）",
     "license": "Apache-2.0",
     "urlsBySource": {
-      "official": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2netv2_sv_zh-cn_16k-common.onnx",
+      "official": "https://zensoft.top/minuteflow/dl/models/3dspeaker_speech_eres2netv2_sv_zh-cn_16k-common.onnx",
       "mirror": "https://zensoft.top/minuteflow/dl/models/3dspeaker_speech_eres2netv2_sv_zh-cn_16k-common.onnx"
+    }
+  },
+  {
+    "id": "diarization-nemotron-3",
+    "name": "更准的发言人识别（Nemotron 3）",
+    "description": "「我来」这样的短句和抢话分得更准，最多分 8 个人，录音时也能看到谁在说。",
+    "engine": "diarization",
+    "format": "ONNX",
+    "group": "diarization",
+    "optional": true,
+    "platform": "darwin-arm64",
+    "sizeBytes": 104148546,
+    "fileName": "nemotron-3-diarization.int8.onnx",
+    "digestAlgorithm": "sha256",
+    "digest": "f8080df07a3d4f9410cca87d2af09f07d0d71eb293665a7913ae13a262af3040",
+    "source": "nvidia/Nemotron-3-Diarization（sherpa-onnx 转换）",
+    "license": "OpenMDW-1.1",
+    "urlsBySource": {
+      "official": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-nemotron-3-diarization-int8-2026-12-21.tar.bz2",
+      "mirror": "https://zensoft.top/minuteflow/dl/models/nemotron-3-diarization.int8.onnx"
+    },
+    "archive": {
+      "source": "official",
+      "sizeBytes": 67813246,
+      "digest": "cbc655c4bead88b20d4b229b84db6084631a1699170d3c8c5ea38bfa3e5ccf53",
+      "entry": "sherpa-onnx-nemotron-3-diarization-int8-2026-12-21/nemotron-3-diarization.int8.onnx"
     }
   }
 ]

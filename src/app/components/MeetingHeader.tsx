@@ -5,10 +5,12 @@
 import { useRef, type RefObject } from "react";
 import {
   ArrowClockwise,
+  Image as ImageIcon,
   ChatTeardropText,
   CloudCheck,
   DotsThree,
   Export,
+  Eye,
   FolderOpen,
   NotePencil,
   PencilSimple,
@@ -43,6 +45,9 @@ type Props = {
   onTitleChange: (title: string) => void;
   onToggleFavorite: () => void;
   onOpenRecordingFolder: () => Promise<void>;
+  onAddPhotos: () => void;
+  /** 有画面时才有：挑几页让模型看图。 */
+  onReadPages?: () => void;
   onContinueRecording?: () => void;
   onRetranscribe?: () => void;
   onDelete: () => void;
@@ -167,6 +172,14 @@ export function MeetingHeader(props: Props) {
                 <Star size={16} weight={meeting.favorite ? "fill" : "regular"} />
                 {meeting.favorite ? "取消收藏" : "添加到收藏"}
               </button>
+              <button role="menuitem" onClick={runAndClose(props.onAddPhotos)}>
+                <ImageIcon size={16} />添加图片
+              </button>
+              {props.onReadPages && (
+                <button role="menuitem" onClick={runAndClose(props.onReadPages)}>
+                  <Eye size={16} />让模型看图
+                </button>
+              )}
               {props.onContinueRecording && (
                 <button role="menuitem" onClick={runAndClose(props.onContinueRecording)}>
                   <PlayCircle size={16} />继续录音

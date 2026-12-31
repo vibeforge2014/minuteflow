@@ -123,6 +123,108 @@ export function morphFromOrigin(element: HTMLElement, origin: MorphOrigin) {
 }
 
 /**
+ * 浮层从触发它的按钮处展开，关闭时收回到同一处。按钮在浮层外（例如正下方）时，
+ * 从最靠近按钮的边上那一段长出来。返回动画结束的时刻，关闭时据此卸载。
+ */
+export async function revealFrom(panel: HTMLElement, trigger: Element, closing = false) {
+  if (prefersReducedMotion() || typeof panel.animate !== "function") return;
+  const target = panel.getBoundingClientRect();
+  const origin = trigger.getBoundingClientRect();
+  if (!target.width || !target.height) return;
+  const clamp = (value: number, max: number) => Math.min(max, Math.max(0, value));
+  const edges = [
+    clamp(origin.top - target.top, target.height), clamp(target.right - origin.right, target.width),
+    clamp(target.bottom - origin.bottom, target.height), clamp(origin.left - target.left, target.width)
+  ];
+  const collapsed = { clipPath: `inset(${edges.map((edge) => `${edge}px`).join(" ")} round 16px)`, opacity: 0 };
+  const full = { clipPath: `inset(0px 0px 0px 0px round ${getComputedStyle(panel).borderTopLeftRadius || "0px"})`, opacity: 1 };
+  const { easing, duration } = springToken("snappy");
+  const animation = panel.animate(closing ? [full, collapsed] : [collapsed, full],
+    { duration: closing ? duration * 0.45 : duration, easing: closing ? "ease-in" : easing, fill: closing ? "forwards" : "none" });
+  await animation.finished.catch(() => undefined);
+}
+
+/**
+ * 从原话拉一条线到它促成的那一条，线到了就收进去。
+ * 任一端不在视野里、窗口在后台或减弱动态效果时返回 null，调用方直接显示结果。
+ */
+export function traceTo(from: Element, to: Element, delay = 0): Promise<void> | null {
+  if (prefersReducedMotion() || document.visibilityState === "hidden" || typeof SVGElement === "undefined") return null;
+  // 从最后一行字的末尾出发；整段是满宽的，取边框会从空白处长出来。
+  const words = document.createRange();
+  words.selectNodeContents(from);
+  const start = [...words.getClientRects()].filter((rect) => rect.width > 0).at(-1) ?? from.getBoundingClientRect();
+  const end = to.getBoundingClientRect();
+  const startY = start.top + start.height / 2;
+  const endX = end.left + end.width / 2;
+  const endY = end.top + end.height / 2;
+  // 滚出视野或被别的面板盖住的一端没有东西可连。
+  const visible = (element: Element, x: number, y: number) => {
+    const hit = document.elementFromPoint(x, y);
+    return Boolean(hit && (element.contains(hit) || hit.contains(element)));
+  };
+  if (!visible(from, start.left + start.width / 2, startY) || !visible(to, endX, endY)) return null;
+  const startX = endX > start.right ? start.right + 6 : start.left - 6;
+  const bend = Math.max(40, Math.abs(endX - startX) / 2) * Math.sign(endX - startX || 1);
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "source-trace");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", `M ${startX} ${startY} C ${startX + bend} ${startY}, ${endX - bend} ${endY}, ${endX} ${endY}`);
+  path.setAttribute("pathLength", "1");
+  svg.append(path);
+  document.body.append(svg);
+  const { duration } = springToken("smooth");
+  // 先画过去，再从起点收进终点：虚线长度等于整条线，偏移量 1 → 0 → -1。
+  const animation = path.animate(
+    [{ strokeDashoffset: 1, easing: "cubic-bezier(.4, 0, .2, 1)" }, { strokeDashoffset: 0, offset: 0.6, easing: "cubic-bezier(.4, 0, 1, 1)" }, { strokeDashoffset: -1 }],
+    { duration: duration * 1.5, delay, fill: "both" }
+  );
+  return animation.finished.then(() => undefined, () => undefined).finally(() => svg.remove());
+}
+
+/**
+ * 让一张图从 from 飞进 target 的位置。target 往往在会滚动的列表里，落点一直在动，
+ * 所以每帧重新读取目标位置，用弹簧追过去；飞行的是挂在 body 上的副本，不会被列表裁掉。
+ */
+export function flyInto(target: HTMLElement, from: DOMRect, imageUrl: string) {
+  if (prefersReducedMotion() || !from.width || document.visibilityState === "hidden") return;
+  const ghost = document.createElement("img");
+  ghost.src = imageUrl;
+  ghost.alt = "";
+  ghost.className = "page-flight";
+  document.body.append(ghost);
+  target.style.visibility = "hidden";
+  const omega = 11;
+  let position = 0;
+  let velocity = 0;
+  let last = performance.now();
+  const startedAt = last;
+  const finish = () => {
+    ghost.remove();
+    target.style.visibility = "";
+  };
+  const step = (now: number) => {
+    const dt = Math.min(0.034, Math.max(0.001, (now - last) / 1000));
+    last = now;
+    velocity += (omega * omega * (1 - position) - 2 * omega * velocity) * dt;
+    position += velocity * dt;
+    const to = target.getBoundingClientRect();
+    if (!target.isConnected || !to.width || position > 0.998 || now - startedAt > 1_500) return finish();
+    const mix = (start: number, end: number) => start + (end - start) * position;
+    // 缩放跟随宽度，纵向位置略快于横向，轨迹是一道自然的弧。
+    const width = mix(Math.min(from.width, 56), to.width);
+    const lift = Math.sin(Math.PI * position) * -18;
+    ghost.style.width = `${width}px`;
+    ghost.style.transform = `translate(${mix(from.left + from.width / 2 - 28, to.left)}px, ${mix(from.top, to.top) + lift}px)`;
+    ghost.style.borderRadius = `${mix(6, 10)}px`;
+    ghost.style.opacity = String(Math.min(1, 0.3 + position * 2));
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+/**
  * 跟随到底部的弹簧滚动：新内容撑高列表时，视口像被轻轻带上去，而不是一帧跳到底。
  * 临界阻尼弹簧，每帧重新读取目标（滚动途中又来新字也能连续追上）；用户一旦滚轮/触摸/按键，
  * 立刻把控制权还给手指。onProgrammaticScroll 在每次程序滚动前调用，供调用方屏蔽「用户脱离跟随」判定。

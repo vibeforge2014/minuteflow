@@ -4,9 +4,40 @@
   flex-wrap: wrap;
   gap: 2px 12px;
 }
-.live-summary__title span { color: var(--ink-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.live-summary__title span,
+.live-summary__agenda summary span:last-child {
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+}
 .live-summary__actions { flex-shrink: 0; }
-.live-summary__detail p { margin: 0; }
+
+.live-summary__agenda { padding-bottom: 10px; margin-bottom: 16px; }
+.live-summary__agenda summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 0;
+  list-style: none;
+  cursor: pointer;
+  color: var(--ink-soft);
+  font-size: 13px;
+  font-weight: 620;
+}
+.live-summary__agenda summary::-webkit-details-marker { display: none; }
+.live-summary__agenda summary svg { color: var(--ink-muted); }
+.live-summary__agenda[open] summary svg { transform: rotate(90deg); }
+.live-summary__agenda .agenda { margin-top: 8px; }
+.agenda-meter { display: flex; width: min(22%, 92px); margin-left: auto; gap: 3px; overflow: hidden; }
+.agenda-meter i { height: 4px; flex: 1; border-radius: 4px; background: var(--line); }
+.agenda-meter i[data-status="discussed"] { background: var(--accent); }
+.agenda-meter i[data-status="settled"] { background: var(--green); }
+@media (prefers-reduced-motion: no-preference) {
+  .live-summary__agenda summary svg { transition: transform var(--motion-fast) var(--ease-out-ui); }
+  .agenda-meter i { transition: background-color var(--motion-content); }
+}
+
 .live-summary .minutes-overview {
   padding: 14px 17px 15px;
   background: color-mix(in srgb, var(--accent-soft) 75%, var(--surface));

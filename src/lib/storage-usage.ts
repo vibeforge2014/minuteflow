@@ -4,7 +4,7 @@
  */
 import type { StorageMeetingUsage, StorageReport } from "../types";
 
-export type StorageCategoryKey = "recordings" | "models" | "deleted" | "text" | "cache";
+export type StorageCategoryKey = "recordings" | "screens" | "models" | "deleted" | "text" | "cache";
 
 export interface StorageCategory {
   key: StorageCategoryKey;
@@ -14,6 +14,7 @@ export interface StorageCategory {
 
 export const STORAGE_CATEGORY_LABELS: Record<StorageCategoryKey, string> = {
   recordings: "录音",
+  screens: "画面",
   models: "模型",
   deleted: "最近删除",
   text: "转写与纪要",
@@ -49,10 +50,12 @@ export function meetingsWithAudio(report: StorageReport, order: "size" | "date" 
 export function storageCategories(report: StorageReport): StorageCategory[] {
   const sum = (items: Array<{ audioBytes?: number; sizeBytes?: number }>) =>
     items.reduce((total, item) => total + (item.audioBytes ?? item.sizeBytes ?? 0), 0);
+  const pages = (items: StorageMeetingUsage[]) => items.reduce((total, item) => total + (item.pageBytes ?? 0), 0);
   const bytes: Record<StorageCategoryKey, number> = {
     recordings: sum(activeMeetings(report)),
+    screens: pages(activeMeetings(report)),
     models: sum(report.models),
-    deleted: sum(deletedMeetings(report)),
+    deleted: sum(deletedMeetings(report)) + pages(deletedMeetings(report)),
     text: report.databaseBytes,
     cache: sum(report.cache.parts)
   };

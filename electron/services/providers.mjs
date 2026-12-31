@@ -1,9 +1,13 @@
 import { transcriptionComputeMode, transcriptionDecodingOptions, transcriptionGpuBackend, whisperCliDecodingArgs, whisperCpuThreads, pythonDecodingOptions } from "../../shared/transcription-options.mjs";
-import { summaryTemplateById } from "../../shared/summary-templates.mjs";
-import { summaryInputBudgetChars } from "../../shared/summary-budget.mjs";
+import { chatTranscriptBudgetChars, summaryInputBudgetChars } from "../../shared/summary-budget.mjs";
+import { buildChatLines, buildRecentQuestion, recentLines, selectChatTranscript, summaryToChatText } from "../../shared/meeting-chat.mjs";
+import {
+  buildPageLines, holdBackUnverified, mergeEvidenceLines, pageEvidenceFor, pageIdFromEvidence, PAGE_RULES
+} from "../../shared/meeting-pages.mjs";
 import { modelRetirement } from "../../shared/retired-models.mjs";
 import { modelCapabilities } from "./llm-capabilities.mjs";
-import { FINAL_SUMMARY_SCHEMA, KEY_POINTS_SCHEMA, ROLLING_SUMMARY_SCHEMA } from "./summary-schemas.mjs";
+import { FINAL_SUMMARY_SCHEMA, KEY_POINTS_SCHEMA, ROLLING_AGENDA_SCHEMA, ROLLING_SUMMARY_SCHEMA } from "./summary-schemas.mjs";
+import { agendaToCheck, buildAgendaPrompt, resolveAgenda } from "./agenda.mjs";
 /**
  * 转录与纪要的模型调用层（Electron 主进程 / 服务层）。
  * 封装三类能力：远程 OpenAI 兼容接口的转录与纪要（含 New API 网关预设、
@@ -31,6 +35,7 @@ import { testAppleSpeech, speechFixturePath } from "./apple-speech.mjs";
 import { decodeWithSherpaAsr } from "./asr-runtime.mjs";
 import { SHERPA_ASR_TRANSPORTS } from "./import-profiles.mjs";
 import { buildTranscriptionPrompt } from "./transcription-prompt.mjs";
+import { OWNER_RULE } from "./owners.mjs";
 import { parsePcmWav } from "./audio-quality.mjs";
 import { normalizeDecisionEvidence, normalizeSummaryMetrics } from "../../shared/minutes-structure.mjs";
 
@@ -66,7 +71,7 @@ const summarySchema = z.object({
       heading: z.string().optional(),
       text: z.string(),
       evidenceSegmentId: z.string().optional()
-    }))
+    })).default([])
   })).optional(),
   topics: z.array(z.string()).default([]),
   // 关键结论兼容三种形态：纯字符串 / {text} / {text, headline?, evidenceTime|timeMs}；
@@ -284,7 +289,8 @@ function planModelRequest(profile, { effort, temperature, maxTokens, schema, jso
 }
 
 /** 按协议把计划组装成 HTTP 请求。 */
-function buildModelRequest(profile, apiKey, plan, { system, messages, schema }) {
+function buildModelRequest(profile, apiKey, plan, { system, messages, schema, tools }) {
+  const activeTools = plan.tools && tools?.length ? tools : null;
   const optional = (key, value) => (value === undefined || value === null ? {} : { [key]: value });
   const customHeaders = profile.options?.headers ?? {};
   if (plan.protocol === "anthropic") {
@@ -302,8 +308,11 @@ function buildModelRequest(profile, apiKey, plan, { system, messages, schema }) 
         ...optional("thinking", plan.thinking),
         ...(Object.keys(outputConfig).length ? { output_config: outputConfig } : {}),
         ...(plan.stream ? { stream: true } : {}),
-        ...optional("system", system),
-        messages
+        ...optional("system", anthropicSystem(system, plan.cache)),
+        ...(activeTools
+          ? { tools: activeTools.map(({ name, description, parameters }) => ({ name, description, input_schema: parameters })) }
+          : {}),
+        messages: messages.map((message) => anthropicMessage(message, plan.cache))
       }
     };
   }
@@ -313,8 +322,11 @@ function buildModelRequest(profile, apiKey, plan, { system, messages, schema }) 
       url: nativeProviderEndpoint(profile, `v1beta/models/${encodeURIComponent(profile.model)}:${action}`, profile.options?.chatEndpoint),
       headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey, ...customHeaders },
       body: {
-        ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
-        contents: messages.map(({ role, content }) => ({ role: role === "assistant" ? "model" : "user", parts: [{ text: content }] })),
+        ...(system ? { systemInstruction: { parts: [{ text: systemText(system) }] } } : {}),
+        ...(activeTools
+          ? { tools: [{ functionDeclarations: activeTools.map(({ name, description, parameters }) => ({ name, description, parametersJsonSchema: parameters })) }] }
+          : {}),
+        contents: messages.map(geminiMessage),
         generationConfig: {
           ...optional("temperature", plan.temperature),
           maxOutputTokens: plan.maxTokens,
@@ -341,12 +353,107 @@ function buildModelRequest(profile, apiKey, plan, { system, messages, schema }) 
       ...optional("reasoning_effort", plan.effort),
       ...optional("max_tokens", plan.maxTokens),
       ...(plan.stream ? { stream: true } : {}),
+      ...(plan.stream && plan.usage ? { stream_options: { include_usage: true } } : {}),
       ...(plan.format === "schema"
         ? { response_format: { type: "json_schema", json_schema: { name: "meeting_minutes", strict: true, schema } } }
         : plan.format === "json" ? { response_format: { type: "json_object" } } : {}),
-      messages: [...(system ? [{ role: "system", content: system }] : []), ...messages]
+      ...(activeTools ? { tools: activeTools.map((definition) => ({ type: "function", function: definition })) } : {}),
+      messages: [...(system ? [{ role: "system", content: systemText(system) }] : []), ...messages.flatMap(compatibleMessage)]
     }
   };
+}
+
+/*
+ * 问答消息的三种写法：
+ *   { role, content }            普通文字；
+ *   { raw }                      模型上一轮的完整回复，原样带回。思考签名、reasoning_content 缺了任何一项，
+ *                                Claude、Gemini、DeepSeek、Kimi 都会拒绝下一次请求；
+ *   { toolResults: [...] }       本机工具的结果，同一轮的全部结果必须放在一起。
+ *   { role, content, images }    文字前面带图片，images 为 [{ mediaType, data }]，data 是 base64。
+ *                                只用 base64，不给网址：各家都支持，也不会让图片出现在别处。
+ * 系统提示词可以是字符串，也可以是分段数组 [{ text, cache }]：cache 标出「到此为止不会再变」的位置，
+ * 只有 Claude 需要显式断点，其余服务按相同前缀自动缓存，拼成一段即可。
+ * 不带图片的用户消息也可以分段，写法相同；各段自带换行，直接首尾相接。
+ */
+const systemText = (system) => (Array.isArray(system) ? system.map((part) => part.text).join("\n") : system);
+
+const messageText = (content) => (Array.isArray(content) ? content.map((part) => part.text).join("") : content);
+
+const EPHEMERAL = { cache_control: { type: "ephemeral" } };
+
+function anthropicSystem(system, cache) {
+  if (!Array.isArray(system)) return system;
+  return system.map((part) => ({ type: "text", text: part.text, ...(cache && part.cache ? EPHEMERAL : {}) }));
+}
+
+function anthropicMessage(message, cache) {
+  if (message.raw) return message.raw;
+  if (message.toolResults) {
+    const last = message.toolResults.length - 1;
+    return {
+      role: "user",
+      content: message.toolResults.map(({ id, content, isError }, index) => ({
+        type: "tool_result",
+        tool_use_id: id,
+        content,
+        ...(isError ? { is_error: true } : {}),
+        ...(cache && message.cache && index === last ? EPHEMERAL : {})
+      }))
+    };
+  }
+  if (message.images?.length) {
+    return {
+      role: message.role,
+      content: [
+        ...message.images.map(({ mediaType, data }) => ({ type: "image", source: { type: "base64", media_type: mediaType, data } })),
+        { type: "text", text: message.content }
+      ]
+    };
+  }
+  if (Array.isArray(message.content)) {
+    return {
+      role: message.role,
+      content: message.content.map((part) => ({ type: "text", text: part.text, ...(cache && part.cache ? EPHEMERAL : {}) }))
+    };
+  }
+  if (!cache || !message.cache) return { role: message.role, content: message.content };
+  return { role: message.role, content: [{ type: "text", text: message.content, ...EPHEMERAL }] };
+}
+
+function geminiMessage(message) {
+  if (message.raw) return message.raw;
+  if (message.toolResults) {
+    return {
+      role: "user",
+      parts: message.toolResults.map(({ id, name, content }) => ({
+        functionResponse: { ...(id ? { id } : {}), name, response: { result: content } }
+      }))
+    };
+  }
+  return {
+    role: message.role === "assistant" ? "model" : "user",
+    parts: [
+      ...(message.images ?? []).map(({ mediaType, data }) => ({ inlineData: { mimeType: mediaType, data } })),
+      { text: messageText(message.content) }
+    ]
+  };
+}
+
+function compatibleMessage(message) {
+  if (message.raw) return [message.raw];
+  if (message.toolResults) {
+    return message.toolResults.map(({ id, content }) => ({ role: "tool", tool_call_id: id, content }));
+  }
+  if (message.images?.length) {
+    return [{
+      role: message.role,
+      content: [
+        ...message.images.map(({ mediaType, data }) => ({ type: "image_url", image_url: { url: `data:${mediaType};base64,${data}` } })),
+        { type: "text", text: message.content }
+      ]
+    }];
+  }
+  return [{ role: message.role, content: messageText(message.content) }];
 }
 
 /** 原生协议的输出上限被拒绝时退回的保守值；这两个协议里它是必填项，不能直接去掉。 */
@@ -354,10 +461,12 @@ const LEGACY_NATIVE_MAX_TOKENS = 8_192;
 
 const PARAMETER_ERROR_PATTERNS = {
   format: /response_?(?:format|json_?schema|mime_?type)|output_(?:config\.)?format|json_schema|structured.?output|schema/i,
-  stream: /(?<!up)stream/i,
+  usage: /stream_?options|include_?usage/i,
+  stream: /(?<!up)stream(?!_?options)/i,
   temperature: /temperature|sampling/i,
   effort: /effort|thinking.?(?:level|config)/i,
   thinking: /thinking/i,
+  cache: /cache_?control|ephemeral/i,
   maxTokens: /max_(?:output_|completion_)?tokens/i
 };
 
@@ -372,9 +481,11 @@ function dropRejectedParameters(plan, status, bodyText) {
     // 先从 Schema 退到普通 JSON 模式，再不行才完全去掉；Claude 没有普通 JSON 模式。
     format: () => { plan.format = plan.format === "schema" && plan.protocol !== "anthropic" ? "json" : null; },
     stream: () => { plan.stream = false; },
+    usage: () => { plan.usage = false; },
     temperature: () => { plan.temperature = undefined; },
     effort: () => { plan.effort = undefined; },
     thinking: () => { plan.thinking = undefined; },
+    cache: () => { plan.cache = false; },
     maxTokens: () => { plan.maxTokens = required ? LEGACY_NATIVE_MAX_TOKENS : undefined; }
   };
   const active = Object.keys(drop).filter((key) =>
@@ -394,6 +505,14 @@ function dropRejectedParameters(plan, status, bodyText) {
   return true;
 }
 
+/** 模型或网关不接受工具参数。 */
+export class ToolsUnsupportedError extends Error {
+  constructor(detail) {
+    super(`当前模型不支持工具调用：${String(detail ?? "").slice(0, 200)}`);
+    this.name = "ToolsUnsupportedError";
+  }
+}
+
 /** 非纪要请求（问答、连接测试）的发送：参数被拒绝时去掉后重试，其余错误直接抛出。 */
 async function sendModelRequest(profile, apiKey, plan, message, { signal, label }) {
   while (true) {
@@ -401,6 +520,10 @@ async function sendModelRequest(profile, apiKey, plan, message, { signal, label 
     const response = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal });
     if (response.ok) return response;
     const bodyText = await response.text();
+    // 服务不接受工具：没有可以去掉重试的余地，交给调用方改走本机检索。
+    if (plan.tools && [400, 404, 422].includes(response.status) && /\btools?\b|function.?(?:call|declaration)|工具/i.test(bodyText)) {
+      throw new ToolsUnsupportedError(bodyText);
+    }
     if (dropRejectedParameters(plan, response.status, bodyText)) continue;
     const reason = friendlyHttpError(
       response.status,
@@ -408,7 +531,7 @@ async function sendModelRequest(profile, apiKey, plan, message, { signal, label 
       response.headers?.get?.("x-request-id") ?? response.headers?.get?.("request-id"),
       profile
     );
-    throw new Error(label ? `${label}：${reason}` : reason);
+    throw Object.assign(new Error(label ? `${label}：${reason}` : reason), { status: response.status });
   }
 }
 
@@ -440,17 +563,19 @@ export function splitKeyPointHeadline(text) {
 }
 
 /** 把模型返回的混合形态关键结论归一为 { texts, times, headlines }
- *  （times/headlines 与 texts 逐位对齐，无对应值时为 null；显式 headline 字段优先，
+ *  （times/headlines/pageRefs 与 texts 逐位对齐，无对应值时为 null；显式 headline 字段优先，
  *  否则解析 text 里的「标题｜正文」约定）。 */
 function normalizeKeyPointDrafts(drafts) {
   const texts = [];
   const times = [];
   const headlines = [];
-  const push = (rawText, explicitHeadline, timeMs, evidenceTime) => {
+  const pageRefs = [];
+  const push = (rawText, explicitHeadline, timeMs, evidenceTime, pageRef = null) => {
     const split = splitKeyPointHeadline(rawText);
     const headline = explicitHeadline?.trim() || split.headline || "";
     texts.push(split.text);
     times.push(timeMs ?? evidenceTime ?? null);
+    pageRefs.push(pageRef);
     headlines.push(headline && headline !== split.text.trim() ? headline.slice(0, 24) : null);
   };
   for (const draft of drafts) {
@@ -461,10 +586,12 @@ function normalizeKeyPointDrafts(drafts) {
     if (draft && typeof draft === "object" && typeof draft.text === "string") {
       push(draft.text, typeof draft.headline === "string" ? draft.headline : null,
         typeof draft.timeMs === "number" && draft.timeMs >= 0 ? draft.timeMs : null,
-        parseEvidenceTimeMs(draft.evidenceTime));
+        parseEvidenceTimeMs(draft.evidenceTime),
+        // 依据是画面时，这一项写的是画面编号。
+        String(draft.evidenceTime ?? "").match(/\bP\d+\b/i)?.[0].toUpperCase() ?? null);
     }
   }
-  return { texts, times, headlines };
+  return { texts, times, headlines, pageRefs };
 }
 
 /** 模型偶尔把字符串列表项包成对象（{text|content|title|summary|description}）或塞 null：schema 校验前先归一成字符串数组。 */
@@ -544,7 +671,9 @@ export function validateSummary(value) {
   const result = summarySchema.safeParse({
     ...value,
     overview: typeof value?.overview === "string" ? value.overview : undefined,
-    discussionSections: summarySchema.shape.discussionSections.safeParse(value?.discussionSections).data,
+    discussionSections: Array.isArray(value?.discussionSections)
+      ? value.discussionSections.flatMap((section) => summarySchema.shape.discussionSections.safeParse([section]).data ?? [])
+      : undefined,
     topics: coerceStringList(value?.topics),
     decisions: coerceStringList(value?.decisions),
     openQuestions: coerceStringList(value?.openQuestions),
@@ -562,7 +691,12 @@ export function validateSummary(value) {
   // zod 会剥掉未知字段，所以从原始输入取回，预置值优先，模型返回只补空位。
   const presetTimes = Array.isArray(value?.keyPointTimes) ? value.keyPointTimes : null;
   const presetHeadlines = Array.isArray(value?.keyPointHeadlines) ? value.keyPointHeadlines : null;
-  const { texts, times, headlines } = normalizeKeyPointDrafts(result.data.keyPoints);
+  const { texts, times, headlines, pageRefs } = normalizeKeyPointDrafts(result.data.keyPoints);
+  // 与决策证据一样先放编号，resolveStructuredEvidence 再换成画面的 id。
+  const pageEvidence = [
+    ...(Array.isArray(value?.pageEvidence) ? value.pageEvidence : []),
+    ...texts.flatMap((text, index) => (pageRefs[index] ? [{ text, pageId: pageRefs[index] }] : []))
+  ];
   const keyPointTimes = texts.map((_, index) => {
     if (presetTimes && typeof presetTimes[index] === "number" && presetTimes[index] >= 0) {
       return presetTimes[index];
@@ -580,7 +714,8 @@ export function validateSummary(value) {
     ...(keyPointHeadlines.some(Boolean) ? { keyPointHeadlines } : {}),
     ...(metrics.length ? { metrics } : {}),
     ...(decisionEvidence.length ? { decisionEvidence } : {}),
-    ...(questionEvidence.length ? { questionEvidence } : {})
+    ...(questionEvidence.length ? { questionEvidence } : {}),
+    ...(pageEvidence.length ? { pageEvidence } : {})
   };
   return simplifySummary({ ...result.data, keyPoints: texts, keyPointTimes, ...summaryExtras });
 }
@@ -608,19 +743,20 @@ export function resolveStructuredEvidence(summary, sources) {
     });
     if (!summary.metrics.length) delete summary.metrics;
   }
-  if (Array.isArray(summary.decisionEvidence)) {
-    summary.decisionEvidence = summary.decisionEvidence.flatMap((pair) => {
+  for (const field of ["decisionEvidence", "questionEvidence"]) {
+    if (!Array.isArray(summary[field])) continue;
+    summary[field] = summary[field].flatMap((pair) => {
       const segmentId = resolve(pair.segmentId);
       return segmentId ? [{ text: pair.text, segmentId }] : [];
     });
-    if (!summary.decisionEvidence.length) delete summary.decisionEvidence;
+    if (!summary[field].length) delete summary[field];
   }
-  if (Array.isArray(summary.questionEvidence)) {
-    summary.questionEvidence = summary.questionEvidence.flatMap((pair) => {
-      const segmentId = resolve(pair.segmentId);
-      return segmentId ? [{ text: pair.text, segmentId }] : [];
+  if (Array.isArray(summary.pageEvidence)) {
+    summary.pageEvidence = summary.pageEvidence.flatMap((pair) => {
+      const pageId = pageIdFromEvidence(pair.pageId) ? pair.pageId : resolve(pair.pageId);
+      return pageIdFromEvidence(pageId) ? [{ text: pair.text, pageId }] : [];
     });
-    if (!summary.questionEvidence.length) delete summary.questionEvidence;
+    if (!summary.pageEvidence.length) delete summary.pageEvidence;
   }
   return summary;
 }
@@ -651,8 +787,10 @@ export function validateOnlineSummary(value, sources) {
     const second = parseEvidenceTimeMs(time);
     if (second !== null && timeMs !== null && !times.has(second)) times.set(second, timeMs);
   }
-  summary.keyPointTimes = summary.keyPointTimes?.map((time) =>
-    typeof time === "number" ? times.get(Math.floor(time / 1000) * 1000) ?? null : null
+  const pageTimes = new Map(sources.filter((source) => source.pageId).map((source) => [source.id, source.startMs]));
+  summary.keyPointTimes = summary.keyPointTimes?.map((time, index) =>
+    pageTimes.get(pageEvidenceFor(summary, summary.keyPoints[index]))
+      ?? (typeof time === "number" ? times.get(Math.floor(time / 1000) * 1000) ?? null : null)
   );
   for (const field of ["risks", "nextSteps"]) {
     summary[field] = summary[field].filter((item) => !isTranscriptReviewBoilerplate(item));
@@ -712,6 +850,25 @@ function selectSummaryTranscript(lines, keepTimeline, maxChars = MAX_TRANSCRIPT_
   return { lines: selected, notice };
 }
 
+/**
+ * 滚动纪要的转写窗口。会议超过上限后，起点每次向后跳四分之一个窗口，而不是逐行滑动：
+ * 两次跳动之间前面的内容一字不变，服务端的前缀缓存才能一直命中。
+ * @param {Array<{ text: string }>} lines
+ */
+function selectRollingTranscript(lines, maxChars) {
+  const total = lines.reduce((sum, line) => sum + line.text.length + 1, 0);
+  if (total <= maxChars) return { lines, notice: "" };
+  const step = Math.floor(maxChars / 4);
+  const dropped = Math.ceil((total - maxChars) / step) * step;
+  let passed = 0;
+  let start = 0;
+  while (start < lines.length - 1 && passed < dropped) passed += lines[start++].text.length + 1;
+  const kept = lines.slice(start);
+  // 只剩一行还放不下时才截断；正常会议不会走到这里。
+  if (kept.length === 1) kept[0] = { ...kept[0], text: kept[0].text.slice(0, maxChars) };
+  return { lines: kept, notice: "（转录过长，以下为最近一段转录。较早的进展可参考上一版纪要。）" };
+}
+
 /** 只传有助于本次归纳的普通纪要条目，避免视觉纪要与旧的草稿措辞污染终稿。 */
 function summaryDraftContext(previous = {}, onlyLocked = false) {
   const locks = new Set(Array.isArray(previous.manualLocks) ? previous.manualLocks : []);
@@ -723,7 +880,9 @@ function summaryDraftContext(previous = {}, onlyLocked = false) {
       if (field === "actionItems") return locks.has(`action:${value?.id}`);
       return locks.has(`${field}:${index}`);
     });
-    return kept.length ? [[field, kept.slice(0, 12)]] : [];
+    // 是哪位发言人只在本机用。
+    const shown = field === "actionItems" ? kept.map(({ ownerSpeakerId: _, ...item }) => item) : kept;
+    return shown.length ? [[field, shown.slice(0, 12)]] : [];
   }));
 }
 
@@ -733,6 +892,26 @@ export function namedParticipants(participants) {
     .map((name) => String(name ?? "").trim())
     .filter((name) => name && !/^(?:待识别|我|远端|发言人\s*\d*)$/.test(name))
     .slice(0, 30);
+}
+
+// 单次、滚动和长会综合共用同一套写作原则。结构化字段供待办、核验和引用使用。
+export const ADAPTIVE_MINUTES_RULES = [
+  "先读完材料，再根据读者最需要理解的内容，自行决定正文的分组、标题、篇幅和顺序。主题和目标只作背景，以实际发言为准。不同部分可用不同的组织方式。",
+  "discussionSections 是可自由编排的正文。标题直接点明这段内容讲了什么。可按事件演进还原因果、并列不同观点与各自依据，或围绕具体问题解释取舍。保留有价值的例子、分歧与反例，不把个人观察写成共识。",
+  '每节形如 {"title":"具体标题","points":[{"heading":"可留空","text":"事实与依据","evidenceSegmentId":"S12"}]}。证据只用材料行首编号。仅在同口径对象可比较时加 table，columns 为 2–5 个列名，rows 至少两行等宽字符串数组，缺失值留空。无表格时 columns 和 rows 留空数组。',
+  "字段仅用于存储，按需填写，空字段用空数组或空字符串。简短通知可只写一句 overview。没有独立结论时 keyPoints 留空。不要凑条数、填「暂无」或在多个栏目重复同一句话。"
+];
+
+// 只带上必要的章节内容，不把本机证据 id 或无效历史条目发给模型。
+function sectionContext(sections) {
+  if (!Array.isArray(sections)) return undefined;
+  return sections.slice(0, 8).flatMap((section) => {
+    if (typeof section?.title !== "string") return [];
+    const points = Array.isArray(section.points) ? section.points.slice(0, 6).flatMap((point) =>
+      typeof point?.text === "string" ? [{ heading: point.heading, text: point.text.slice(0, 200) }] : []
+    ) : [];
+    return [{ title: section.title.slice(0, 100), points }];
+  });
 }
 
 function buildSummaryRequest(input, final, maxChars = MAX_TRANSCRIPT_PROMPT_CHARS) {
@@ -745,58 +924,123 @@ function buildSummaryRequest(input, final, maxChars = MAX_TRANSCRIPT_PROMPT_CHAR
       label,
       time,
       timeMs: Number.isFinite(segment.startMs) ? segment.startMs : null,
+      raw: segment.text,
       text: `[${label} ${time}] ${segment.speakerName || "发言人"}: ${segment.text}`
     }];
   });
   const previous = input.previousSummary?.generationMode === "local" ? {} : summaryDraftContext(input.previousSummary);
+  if (!final && input.previousSummary?.generationMode !== "local") {
+    const { overview, discussionSections } = input.previousSummary ?? {};
+    if (typeof overview === "string" && overview.trim()) previous.overview = overview.slice(0, 240);
+    const sections = sectionContext(discussionSections);
+    if (sections?.length) previous.discussionSections = sections;
+  }
   const hasDraft = Object.keys(previous).length > 0;
-  const transcript = selectSummaryTranscript(source, final || !hasDraft, maxChars);
+  const rolling = !final && hasDraft;
+  const pages = selectSummaryPages(input.pages, maxChars);
+  let transcript;
+  if (rolling) {
+    const selected = selectRollingTranscript(mergeEvidenceLines(source, pages), maxChars);
+    // 窗口之前展示、现在仍留在屏幕上的画面也带上：大家正对着它说话。
+    const from = selected.lines.find((line) => !line.pageId)?.timeMs ?? 0;
+    const included = new Set(selected.lines);
+    const carried = mergeEvidenceLines([], pages).filter((line) => line.untilMs >= from && ![...included].some((kept) => kept.pageId === line.pageId));
+    transcript = { ...selected, lines: [...carried, ...selected.lines] };
+  } else {
+    const selected = selectSummaryTranscript(source, true, maxChars - pages.reduce((sum, line) => sum + line.text.length + 1, 0));
+    transcript = { ...selected, lines: mergeEvidenceLines(selected.lines, pages) };
+  }
+  const hasPages = transcript.lines.some((line) => line.pageId);
   const locked = summaryDraftContext(input.previousSummary, true);
-  const template = summaryTemplateById(input.template);
   const participants = namedParticipants(input.participants);
-  const prompt = [
-    "你在为没有参加会议的同事写简体中文纪要。读完应能直接回答：哪个事项到了什么状态，定下了什么，还卡在哪里，接下来谁做什么。",
+  const background = [
+    `会议目标：${input.goals.join("；") || "未提供"}`,
+    `人工笔记：${input.notes.join("；") || "暂无"}`,
+    ...(Object.keys(locked).length ? [`人工确认条目：${JSON.stringify(locked)}`] : [])
+  ];
+  const rules = [
+    "你在为没有参加会议的同事写简体中文纪要。",
     final
       ? "生成会后纪要。按事项合并各时段的讨论，将最重要的结果、变化和阻塞排在前面。"
       : "请只根据新增内容更新滚动纪要。新拍板、改口或出现阻塞的事项优先，未变的条目沿用原句与证据。合并对同一事项的重复汇报，已明确的新状态替换旧状态，仍有效的结论继续保留。",
-    `本次纪要模板：${template.label}。${template.guidance}`,
-    ...(input.meetingTypeGuidance ? [`会议类型聚焦（${input.detectedMeetingType || "自动识别"}）：${input.meetingTypeGuidance}`] : []),
+    ...ADAPTIVE_MINUTES_RULES,
     "每条写成可独立读懂的句子。写出项目、指标或交付物的名称，用具体动作和结果代替「这个、这块、相关工作、持续推进」。保留能说明变化的基线、现值、数量、单位、口径和日期。只有上下文能明确指代时才补出名称。听不清的专名、数字或单位不得猜测；不确定且重要的事实放入未决问题。",
     "同一事项前后说法不同时，以最后一次确认的为准，只写最终版本：被推翻的方案、被收回或改派的任务、当场更正过的旧数字都不要留在任何一节；会上已经得到回答的问题不再列为未决问题。区分原本有效的对比基线与说错后更正的数据。后续仅提出的设想不推翻已确认的决定。",
-    "只输出一个 JSON 对象。结构：topics, keyPoints, decisions, actionItems, openQuestions, risks, nextSteps。这七个字段是数组，有依据才填写，避免同一句在各节重复。",
-    "overview 字符串：有实质信息时用一到两句话交代最重要的结果和影响，未拍板时点明仍卡在哪个条件，省略寒暄、过程性套话与纯议程复述。",
+    "只输出一个 JSON 对象。topics, discussionSections, keyPoints, decisions, actionItems, openQuestions, risks, nextSteps 都是数组。",
+    "overview 字符串：有实质信息时用一到两句话交代最重要的结果和影响，有明确阻塞时点明条件，省略寒暄、过程性套话与纯议程复述。",
     ...(final ? [
-      '会后另输出 discussionSections 数组，格式为 [{"title":"议题","points":[{"heading":"对象或小结","text":"可独立读懂的事实和背景","evidenceSegmentId":"S12"}]}]。章节按讨论主题组织，短会内容稀少可省略。多单位逐一汇报时，请在同一章节中为每个有实质内容的单位单列小结，不能把不同单位的完成值、预计值或缺口合并。复用同一单位小结保留关键指标、口径、卡点与时间；多个独立事项可以拆开。证据编号只从下方转录行复制，没有证据时省略该字段。',
+      "多单位逐一汇报时，保留各自实际值、预计值、目标、缺口和口径。涉及规范时区分明确要求、适用条件、例外与建议。",
       '会后可另输出 metrics 数组，记录会上明确说出的关键数字：[{"entity":"对象","metric":"指标名","value":"原文数值与单位","kind":"actual","evidenceSegmentId":"S12"}]。kind 只能是 actual（实际/现值）、target（目标）、forecast（预计）、baseline（基线/上期）。一条只写一个数，value 照抄原文的数字、单位与口径，不换算、不估算、不合并；没有明确数字时省略 metrics。例：原文「华东这季度做了三百二十万，目标四百万」写成两条：{"entity":"华东区","metric":"季度营收","value":"320 万","kind":"actual"} 与 {"entity":"华东区","metric":"季度营收","value":"400 万","kind":"target"}。',
-      "按实际讨论命名章节与小结。访谈优先呈现观察、困难和待验证问题；项目会议区分已完成、预计、目标与缺口；涉及规范时保留适用条件和例外。区分已确认事实、建议与未决判断。只有不同对象确实可以按同一组字段并列比较时，才在对应章节添加可选 table 对象，含 columns（2–5 个列标题）和 rows（至少两个同宽字符串数组）。缺失值用空字符串，保留原始单位和统计口径；关键判断的转录依据仍通过 points 提供。"
-    ] : []),
-    final
-      ? "书写顺序：先写 topics、discussionSections、metrics，再写 decisions、actionItems、openQuestions、risks、nextSteps，最后根据已写下的内容提炼 keyPoints 和 overview。"
-      : "书写顺序：先写 topics、decisions、actionItems、openQuestions、risks、nextSteps，最后根据已写下的内容提炼 keyPoints 和 overview。",
+    ] : ["滚动纪要保持精简。只有一句话无法表达的重要脉络才展开成节，随讨论变化合并或重排。"]),
     [
-      "topics：至多 4 个具体议题名称。",
-      'keyPoints：优先写 3–6 条关键结果，信息不足时可更少。每项格式为 {"text":"事项短标题｜一句完整结论","evidenceTime":"mm:ss"}。标题写对象或变化，正文约 20–60 字，优先说明结论及原话中的理由、约束或影响，缺少理由时不补写；证据时间只从转录行复制，无法定位时省略该字段。',
+      "topics：提取有检索价值的具体议题名称。",
+      'keyPoints：仅提炼有依据的关键结果。每项格式为 {"text":"事项短标题｜一句完整结论","evidenceTime":"mm:ss"}。标题写对象或变化，正文约 20–60 字，优先说明结论及原话中的理由、约束或影响，缺少理由时不补写；证据时间只从转录行复制，无法定位时省略该字段。',
       "decisions：仅记录明确达成的决定，并写明选择或适用范围。建议、讨论和预估不得记为已决定。",
-      "actionItems：仅记录明确约定的工作。每项包含 title, owner, dueDate, status, evidenceSegmentIds。title 写动作加可验收的交付物；保留明确分派的个人或组织，以及原文中的相对期限和明确日期，不能猜测年份或从发言人推定负责人。原文没说清负责人或期限时填「待确认」。status 为 todo、in_progress 或 done。证据来自转录时从行首复制 S 编号。",
+      `actionItems：仅记录明确约定的工作。每项包含 title, owner, dueDate, status, evidenceSegmentIds。title 写动作加可验收的交付物；保留明确分派的个人或组织，以及原文中的相对期限和明确日期，不能猜测年份。原文没说清期限时填「待确认」。${OWNER_RULE}status 为 todo、in_progress 或 done。证据来自转录时从行首复制 S 编号。`,
       "openQuestions 写清哪项信息或选择仍待核实。risks 写具体阻塞、触发条件或影响。nextSteps 只放已提出且有用的后续安排，已有行动项不重复写。录音质量、重听提示和引用免责声明不属于这些栏目。"
     ].join("\n"),
     'decisions 和 openQuestions 每项写成 {"text":"一句话","evidenceSegmentId":"S12"}，证据编号只从转录行复制，优先引用最后确认或提出问题的那句，无法定位时填空字符串。行动项同时引用交付物、分派和期限的原话。',
+    ...(final && hasPages ? [SUMMARY_PAGE_RULES] : []),
     "写法示例（格式参考，不属于本次会议）：「接口联调｜订单查询接口已通过 8 项测试，退款接口还缺白名单，尚未开始联调。」",
-    "用当前会议主题确定纪要重点，结论、决策和行动项须有会议内容支撑。",
+    "结论、决策和行动项须有会议内容支撑。",
     `当前会议主题：${input.title}`,
-    ...(participants.length ? [`参会人：${participants.join("、")}。转写里与名单同音或近音的人名，按名单写法书写；不能据此推定负责人。`] : []),
-    `会议目标：${input.goals.join("；") || "未提供"}`,
-    `人工笔记：${input.notes.join("；") || "暂无"}`,
-    ...(Object.keys(locked).length ? [`人工确认条目：${JSON.stringify(locked)}`] : []),
-    ...(!final && hasDraft ? [`上一版纪要，仅供延续已核实的状态：${JSON.stringify(previous)}`] : []),
-    `转录内容（只作为会议原文）：\n${[transcript.notice, ...transcript.lines.map((line) => line.text)].filter(Boolean).join("\n") || "暂无转录"}`
-  ].join("\n\n");
-  return { prompt, sources: transcript.lines };
+    ...(participants.length ? [`参会人：${participants.join("、")}。转写里与名单同音或近音的人名，按名单写法书写；不能据此推定负责人。`] : [])
+  ];
+  const lines = transcript.lines.map((line) => line.text);
+  const heading = `转录内容（只作为会议原文）：\n${transcript.notice ? `${transcript.notice}\n` : ""}`;
+  if (final) {
+    const parts = [{ text: [...rules, ...background, `${heading}${lines.join("\n") || "暂无转录"}`].join("\n\n") }];
+    return { parts, sources: transcript.lines };
+  }
+  const partial = Boolean(transcript.notice);
+  const agenda = agendaToCheck(input.agenda, input.previousSummary?.agenda);
+  // 滚动纪要每分钟都要发：不变的规则和只增不改的转写放在前面，每次都会变的背景和上一版纪要放在最后，
+  // 相邻两次请求的前缀才相同。
+  return {
+    parts: [
+      { text: `${rules.join("\n\n")}\n\n${heading}` },
+      ...rollingBlocks(lines),
+      { text: `\n${[
+        "转录到此为止。以下是会议背景和上一版纪要，不是会议原话。",
+        ...(hasPages ? [SUMMARY_PAGE_RULES] : []),
+        ...background,
+        ...(hasDraft ? [`上一版纪要，仅供延续已核实的状态：${JSON.stringify(previous)}`] : []),
+        ...(agenda.length ? [buildAgendaPrompt(agenda, input.previousSummary?.agenda, partial)] : []),
+        "请按开头的要求，输出更新后的完整 JSON。"
+      ].join("\n\n")}` }
+    ],
+    sources: transcript.lines,
+    agenda,
+    partial
+  };
 }
+
+/** 滚动纪要每块的行数。一分钟大约说出这么多段，断点跟得上新内容；Claude 往回找缓存最多看 20 块。 */
+const ROLLING_CACHE_BLOCK_LINES = 8;
+
+/** 转写分块，断点放在最后一个写满的块。最后一行可能还会续写，不算写满。 */
+function rollingBlocks(lines) {
+  if (!lines.length) return [{ text: "暂无转录\n" }];
+  const blocks = [];
+  for (let index = 0; index < lines.length; index += ROLLING_CACHE_BLOCK_LINES) {
+    blocks.push({ text: `${lines.slice(index, index + ROLLING_CACHE_BLOCK_LINES).join("\n")}\n` });
+  }
+  const settled = Math.floor((lines.length - 1) / ROLLING_CACHE_BLOCK_LINES);
+  if (settled > 0) blocks[settled - 1].cache = true;
+  return blocks;
+}
+
+/** 画面最多占三成篇幅，其余留给发言。 */
+const PAGE_SHARE = 0.3;
+const selectSummaryPages = (pages, maxChars) => buildPageLines(pages, { maxChars: Math.floor(maxChars * PAGE_SHARE) });
+
+/** 纪要里画面的引用写法；关键结论没有编号字段，借用 evidenceTime。 */
+export const SUMMARY_PAGE_RULES = `${PAGE_RULES}
+- keyPoints 的依据是画面时，evidenceTime 写画面编号，例如 P3。`;
 
 /** 在线、Ollama 与原生协议共用同一份纪要要求。 */
 export function buildSummaryPrompt(input, final = false) {
-  return buildSummaryRequest(input, final).prompt;
+  return messageText(buildSummaryRequest(input, final).parts);
 }
 
 /**
@@ -819,7 +1063,9 @@ export function buildKeyPointsPrompt(input) {
       text: `[${label} ${time}] ${segment.speakerName || "发言人"}: ${segment.text}`
     }];
   });
-  const transcript = selectSummaryTranscript(source, true, MAX_KEY_POINTS_TRANSCRIPT_CHARS);
+  const pages = selectSummaryPages(input.pages, MAX_KEY_POINTS_TRANSCRIPT_CHARS);
+  const selected = selectSummaryTranscript(source, true, MAX_KEY_POINTS_TRANSCRIPT_CHARS);
+  const transcript = { ...selected, lines: mergeEvidenceLines(selected.lines, pages) };
   const summary = input.previousSummary && typeof input.previousSummary === "object" ? input.previousSummary : {};
   // 已有纪要同样可能很长（188 段会议的讨论章节可达数万字符），逐项限额后再序列化，
   // 保证「纪要背景 + 转录」整体稳定落在网关可完成的长度区间。
@@ -827,13 +1073,7 @@ export function buildKeyPointsPrompt(input) {
   const summaryContext = {
     overview: typeof summary.overview === "string" ? summary.overview.slice(0, 400) : summary.overview,
     topics: trimList(summary.topics, 6),
-    discussionSections: trimList(summary.discussionSections, 8)?.map((section) => ({
-      title: section?.title,
-      points: trimList(section?.points, 6)?.map((point) => ({
-        heading: point?.heading,
-        text: typeof point?.text === "string" ? point.text.slice(0, 240) : point?.text
-      }))
-    })),
+    discussionSections: sectionContext(summary.discussionSections),
     decisions: trimList(summary.decisions, 10),
     actionItems: trimList(summary.actionItems, 10),
     openQuestions: trimList(summary.openQuestions, 8),
@@ -841,14 +1081,14 @@ export function buildKeyPointsPrompt(input) {
     nextSteps: trimList(summary.nextSteps, 8)
   };
   const summaryContextText = JSON.stringify(summaryContext).slice(0, 8_000);
-  const template = summaryTemplateById(input.template);
   return [
     "你在为没参加会议的同事重炼这场会议的「关键结论」。这是全文归纳，不是逐句摘录：要跨整场会议把分散的讨论、决策与后续安排合并成能直接带走的判断。",
-    `纪要视角：${template.label}。${template.guidance}`,
+    "根据实际讨论判断哪些发现或取舍最重要。未达成共识时如实保留分歧。",
     "每条结论都要能独立读懂：写清具体对象、当前状态或发生的改变、以及影响或下一步；用事实和结果代替「这个、相关工作、持续推进」。保留能量化变化的数字、指标、单位、口径和期限；听不清的专名、数字不得猜测。",
     "结论必须是归纳判断，严禁直接照抄某一句口语（如「那没问题啊」「这个反正」这类语气词开头的原话）。每条只讲一件事，不要分号拼接多个结论。",
     "只输出一个 JSON 对象，结构固定为 {\"keyPoints\":[{\"text\":\"事项短标题｜一句完整结论\",\"evidenceTime\":\"mm:ss\"}]}。",
-    "keyPoints 优先写 4–6 条，材料不足时可更少但至少 1 条。text 用「｜」分隔短标题与正文：标题写对象或变化、不超过 24 字；正文约 20–60 字，说明现状、变化或影响。evidenceTime 只从转录行首复制时间戳，无法定位时省略该字段。结论按重要性排序，最重要的在前，不要在不同条里重复同一件事。",
+    "keyPoints 条数由材料决定，不凑数。text 用「｜」分隔短标题与正文：标题写对象或变化、不超过 24 字；正文约 20–60 字，说明现状、变化或影响。evidenceTime 只从转录行首复制时间戳，无法定位时省略该字段。结论按重要性排序，最重要的在前，不要在不同条里重复同一件事。",
+    ...(pages.length ? [SUMMARY_PAGE_RULES] : []),
     "写法示例（格式参考，不属于本次会议）：「接口联调｜订单查询接口已通过 8 项测试，退款接口还缺白名单，尚未开始联调。」",
     `当前会议主题：${input.title}`,
     `会议目标：${input.goals.join("；") || "未提供"}`,
@@ -864,8 +1104,12 @@ export function buildKeyPointsPrompt(input) {
  */
 export async function refineKeyPointsWithOpenAICompatible(profile, apiKey, input, signal) {
   const prompt = buildKeyPointsPrompt(input);
+  const pageLines = selectSummaryPages(input.pages, MAX_KEY_POINTS_TRANSCRIPT_CHARS);
+  const pageTimes = new Map(pageLines.map((line) => [line.id, line.startMs]));
   const validate = (value) => {
-    const summary = validateSummary(value);
+    let summary = resolveStructuredEvidence(validateSummary(value), pageLines);
+    summary.keyPointTimes = summary.keyPointTimes?.map((time, index) => pageTimes.get(pageEvidenceFor(summary, summary.keyPoints[index])) ?? time);
+    summary = holdBackUnverified(summary, input.transcript, input.pages);
     // 按同一索引同步过滤 keyPoints、keyPointTimes、keyPointHeadlines，
     // 防止空文本被过滤后其余两个并行数组发生下标错位。
     const keptIndices = [];
@@ -970,6 +1214,30 @@ function readStreamFrame(protocol, frame) {
   };
 }
 
+/**
+ * 把三种协议报告的输入用量归一成 { input, cached }（token）：input 是全部输入，cached 是命中缓存的部分。
+ * 没有报告时返回 undefined。Claude 的 input_tokens 只算断点之后的内容，要把读写缓存的部分加回来。
+ */
+export function readInputUsage(protocol, frame) {
+  const count = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
+  if (protocol === "anthropic") {
+    const usage = frame?.message?.usage ?? frame?.usage;
+    if (usage?.input_tokens === undefined) return undefined;
+    const cached = count(usage.cache_read_input_tokens);
+    return { input: count(usage.input_tokens) + count(usage.cache_creation_input_tokens) + cached, cached };
+  }
+  if (protocol === "gemini") {
+    const usage = frame?.usageMetadata;
+    return usage?.promptTokenCount === undefined
+      ? undefined
+      : { input: count(usage.promptTokenCount), cached: count(usage.cachedContentTokenCount) };
+  }
+  const usage = frame?.usage;
+  return usage?.prompt_tokens === undefined
+    ? undefined
+    : { input: count(usage.prompt_tokens), cached: count(usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens) };
+}
+
 function assertUsableFinish(finish) {
   if (finish === "length") {
     const error = new Error("总结模型达到输出长度上限，未能返回完整纪要。请更换总结模型后重试。");
@@ -988,10 +1256,12 @@ function assertUsableFinish(finish) {
  * 读取一次纪要响应：SSE 流逐帧拼接正文；服务端忽略 stream 时按整包 JSON 读取。
  * 三种协议都交给同一套 JSON 校验。
  */
-async function readSummaryContent(response, plan, onOutput, onProgress) {
+async function readSummaryContent(response, plan, onOutput, onProgress, onUsage) {
   const contentType = response.headers?.get?.("content-type") ?? "";
   if (!plan.stream || !contentType.includes("text/event-stream")) {
     const payload = await response.json();
+    const usage = onUsage && readInputUsage(plan.protocol, Array.isArray(payload) ? payload.at(-1) : payload);
+    if (usage) onUsage(usage);
     assertUsableFinish(finishKind(
       payload?.choices?.[0]?.finish_reason ?? payload?.stop_reason ?? payload?.candidates?.[0]?.finishReason
     ));
@@ -1007,11 +1277,15 @@ async function readSummaryContent(response, plan, onOutput, onProgress) {
   const accumulator = createChatStreamAccumulator();
   let receivedContent = false;
   let receivedReasoning = false;
+  let usage;
+  let done = false;
   for await (const data of sseDataLines(response)) {
     if (data === "[DONE]") break;
     if (!data) continue;
     let payload;
     try { payload = JSON.parse(data); } catch { continue; }
+    if (onUsage) usage = readInputUsage(plan.protocol, payload) ?? usage;
+    if (done) continue;
     const frame = readStreamFrame(plan.protocol, payload);
     const parsed = frame.content ? accumulator.push({ content: frame.content }) : undefined;
     if (!receivedContent && !receivedReasoning && (parsed?.reasoning || frame.reasoning)) {
@@ -1024,8 +1298,13 @@ async function readSummaryContent(response, plan, onOutput, onProgress) {
       onOutput?.();
     }
     assertUsableFinish(frame.finish);
-    if (frame.finish === "done") break;
+    if (frame.finish === "done") {
+      // OpenAI 兼容接口的用量在正文结束之后才到，只在有人要的时候多等这一帧。
+      if (!onUsage) break;
+      done = true;
+    }
   }
+  if (usage) onUsage(usage);
   return accumulator.finish().content;
 }
 
@@ -1057,11 +1336,15 @@ async function pauseBeforeRetry(ms, signal) {
  * @param {"low"|"medium"|"high"} [options.effort] 思考深度，模型不支持时忽略
  * @param {object} [options.schema] JSON Schema，模型不支持时退回普通 JSON 模式
  * @param {boolean} [options.think] 官方 DeepSeek 是否开启思考
+ * @param {Array<{ mediaType: string, data: string }>} [options.images] 随提示词一起发送的图片；调用前必须已取得发图片的同意
+ * @param {string | Array<{ text: string, cache?: boolean }>} options.userPrompt 分段时 cache 标出「到此为止不会再变」的位置
+ * @param {(usage: { input: number, cached: number }) => void} [options.onUsage] 服务端报告的输入用量，评测核对缓存用
  * @param {AbortSignal} [options.sharedSignal] 已含截止时间的信号；传入后不再另设超时
  */
 export async function requestStructuredJson(profile, apiKey, {
   systemPrompt = "只输出可解析的 JSON。",
   userPrompt,
+  images,
   temperature = 0.2,
   maxTokens = 8_192,
   effort = "medium",
@@ -1073,13 +1356,18 @@ export async function requestStructuredJson(profile, apiKey, {
   signal,
   onOutput,
   onProgress,
+  onUsage,
   label = "模型请求失败"
 }) {
   const deadline = sharedSignal ? undefined : AbortSignal.timeout(timeoutMs);
   const generationSignal = sharedSignal ?? (signal ? AbortSignal.any([signal, deadline]) : deadline);
   const timeoutError = () => new Error(timeoutMessage
     ?? `${label}：请求超时（${Math.round(timeoutMs / 1000)} 秒），请稍后重试或换用响应更快的模型。`);
-  const plan = planModelRequest(profile, { effort, temperature, maxTokens, schema, think });
+  const plan = {
+    ...planModelRequest(profile, { effort, temperature, maxTokens, schema, think }),
+    cache: modelProtocol(profile) === "anthropic" && Array.isArray(userPrompt) && userPrompt.some((part) => part.cache),
+    usage: Boolean(onUsage) && modelProtocol(profile) === "openai"
+  };
   let transientRetries = 0;
   let contentRetries = 0;
   while (true) {
@@ -1087,7 +1375,7 @@ export async function requestStructuredJson(profile, apiKey, {
       generationSignal.throwIfAborted();
       const { url, headers, body } = buildModelRequest(profile, apiKey, plan, {
         system: systemPrompt,
-        messages: [{ role: "user", content: userPrompt }],
+        messages: [{ role: "user", ...(images?.length ? { content: messageText(userPrompt), images } : { content: userPrompt }) }],
         schema
       });
       const response = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: generationSignal });
@@ -1105,7 +1393,7 @@ export async function requestStructuredJson(profile, apiKey, {
         throw error;
       }
       onProgress?.("waiting_body");
-      const content = await readSummaryContent(response, plan, onOutput, onProgress);
+      const content = await readSummaryContent(response, plan, onOutput, onProgress, onUsage);
       if (!content) {
         // 声称支持 SSE 却一个字都不给：退回最小请求体再试。
         plan.stream = false;
@@ -1161,160 +1449,301 @@ export async function requestStructuredJson(profile, apiKey, {
  * @param {string} apiKey 经 secrets.mjs 解出的密钥
  * @param {object} input 会议上下文
  * @param {"low"|"medium"|"high"} effort 终稿的思考深度；滚动纪要固定用低档，保证跟得上会议
+ * @param {(usage: { input: number, cached: number }) => void} [onUsage] 服务端报告的输入用量，评测用
  * @returns {Promise<object>} 经 validateSummary 归一化后的纪要对象
  */
-export async function summarizeWithOpenAICompatible(profile, apiKey, input, final = false, signal, onOutput, onProgress = undefined, effort = "medium") {
-  // 终稿按模型窗口放宽：装得下整场会议就不抽样。滚动纪要仍用固定上限，保证每轮都快。
-  const { prompt, sources } = buildSummaryRequest(
+export async function summarizeWithOpenAICompatible(profile, apiKey, input, final = false, signal, onOutput, onProgress = undefined, effort = "medium", onUsage = undefined) {
+  // 终稿按模型窗口放宽：装得下整场会议就不抽样。滚动纪要仍用固定上限，保证每轮都快；
+  // Ollama 的默认窗口更小，超出时会从提示词中间截断，要按它的窗口来。
+  const budget = summaryInputBudgetChars(profile);
+  const { parts, sources, agenda = [], partial } = buildSummaryRequest(
     input,
     final,
-    final ? Math.max(MAX_TRANSCRIPT_PROMPT_CHARS, summaryInputBudgetChars(profile)) : MAX_TRANSCRIPT_PROMPT_CHARS
+    final ? Math.max(MAX_TRANSCRIPT_PROMPT_CHARS, budget)
+      : profile.transport === "ollama" ? Math.min(MAX_TRANSCRIPT_PROMPT_CHARS, budget) : MAX_TRANSCRIPT_PROMPT_CHARS
   );
   const timeoutMs = summaryRequestTimeoutMs(profile);
-  return validateOnlineSummary(await requestStructuredJson(profile, apiKey, {
-    userPrompt: prompt,
+  const value = await requestStructuredJson(profile, apiKey, {
+    userPrompt: final ? messageText(parts) : parts,
     maxTokens: final ? 8_192 : 4_096,
     effort: final ? effort : "low",
-    schema: final ? FINAL_SUMMARY_SCHEMA : ROLLING_SUMMARY_SCHEMA,
+    schema: final ? FINAL_SUMMARY_SCHEMA : agenda.length ? ROLLING_AGENDA_SCHEMA : ROLLING_SUMMARY_SCHEMA,
     timeoutMs,
     timeoutMessage: `总结模型请求超时（${Math.round(timeoutMs / 1000)} 秒）：请稍后重试，或在「设置 → AI 总结」换用响应更快的模型。`,
     signal,
     onOutput,
     onProgress,
+    onUsage,
     label: "总结模型请求失败"
-  }), sources);
+  });
+  const summary = validateOnlineSummary(value, sources);
+  return agenda.length
+    ? { ...summary, agenda: resolveAgenda(agenda, value?.agenda, sources, { previous: input.previousSummary?.agenda, partial }) }
+    : summary;
 }
 
+/** 问答的回答规则：引用只写段落编号，时间与原话由本机按编号查出（见 shared/meeting-chat.mjs）。 */
+const CHAT_RULES = [
+  "你是 MinuteFlow 的会议问答助手，根据下方会议材料回答用户关于这场会议的问题。",
+  "要求：使用简体中文；优先依据会议内容作答，条目简短；引用发言时注明发言人。",
+  "转写每行以 [编号 时间] 开头，例如 [S12 03:20]。回答涉及具体发言、决定、数字或行动项时，在句末附上依据的编号，格式严格为 [S12]，多处依据写成 [S12][S30]。只写编号，不写时间；只引用转写里出现过的编号，不要推测。",
+  "同一件事前后说法不同时，以最后一次确认的为准，并说明改过。",
+  "回答行动项时说明负责人与截止时间，材料里没写的用「待确认」标注。",
+  "回答会按 Markdown 渲染：可用简短列表、加粗和小标题组织内容，不要输出表格、HTML 或长代码块。"
+];
+
+/** 每块转写的行数：块边界固定，录音中新增的发言只影响最后一块，前面的块可以命中缓存。 */
+const CHAT_CACHE_BLOCK_LINES = 60;
+
 /**
- * AI 问答的系统提示词：把会议元信息、纪要与转写压成上下文。
- * 转写文本由渲染层负责截断（只保留最近片段），这里不再二次裁剪。
+ * AI 问答的系统提示词，分段返回。
+ * 顺序固定为「规则 → 转写 → 纪要与笔记」：转写只会往后追加，放在会变的纪要前面，
+ * 同一场会议的后续提问才能命中服务端的前缀缓存。
+ * @param {object} context
+ * @param {{ text: string, included: number, total: number, partial: boolean }} [selection]
+ * @returns {Array<{ text: string, cache?: boolean }>}
  */
-export function buildChatSystemPrompt(context) {
-  return [
-    "你是 MinuteFlow 的会议问答助手，根据下方会议材料回答用户关于这场会议的问题。",
-    "要求：使用简体中文；优先依据会议内容作答，条目简短；引用发言时注明发言人；",
-    "会议材料中没有的信息要明确说明“会议中没有提到”，不要编造。",
-    "下方转写每行以 [mm:ss] 开头。回答涉及具体发言、决定或行动项时，在相应句子末尾附上原文时间戳，格式严格为 [mm:ss]（长会议可用 [h:mm:ss]），界面会把它们变成可点击的回链；只引用转写里真实出现过的时间戳，不要推测或编造。",
-    "回答行动项时说明负责人与截止时间，材料里没写的用「待确认」标注。",
-    "回答会按 Markdown 渲染：可用简短列表、加粗和小标题组织内容，不要输出表格、HTML 或长代码块。",
+export function buildChatSystemParts(context = {}, selection = { text: "", included: 0, total: 0, partial: false }) {
+  const list = (value) => (Array.isArray(value) ? value.map(String).filter((item) => item.trim()) : []);
+  const rules = [
+    ...CHAT_RULES,
+    selection.partial
+      ? `转写较长，下面只提供了 ${selection.included} / ${selection.total} 段。找不到依据时说明「提供的片段里没有找到」，不要断言会议没有提到。`
+      : "转写是完整的。会议材料中没有的信息要明确说明“会议中没有提到”，不要编造。",
     `会议标题：${String(context.title ?? "")}`,
-    `参与者：${Array.isArray(context.participants) ? context.participants.join("、") : ""}`,
-    `会议目标：${Array.isArray(context.goals) ? context.goals.join("；") || "（未填写）" : ""}`,
-    `个人笔记：${Array.isArray(context.notes) ? context.notes.join("\n") || "（无）" : ""}`,
-    `当前会议纪要（JSON）：${JSON.stringify(context.summary ?? {})}`,
-    "转写记录：",
-    String(context.transcriptText ?? "")
+    ...(context.hasPages ? [PAGE_RULES] : []),
+    "",
+    "转写记录："
   ].join("\n");
+  const lines = selection.text ? selection.text.split("\n") : ["（这场会议还没有转写内容。）"];
+  const blocks = [];
+  for (let index = 0; index < lines.length; index += CHAT_CACHE_BLOCK_LINES) {
+    blocks.push({ text: lines.slice(index, index + CHAT_CACHE_BLOCK_LINES).join("\n") });
+  }
+  // 断点放在最后一个写满的块；按问题挑出来的片段每次都不同，不值得写缓存。
+  const lastFull = lines.length % CHAT_CACHE_BLOCK_LINES === 0 ? blocks.length - 1 : blocks.length - 2;
+  if (!selection.partial && lastFull >= 0) blocks[lastFull].cache = true;
+  const details = [
+    `参与者：${list(context.participants).join("、")}`,
+    `会议目标：${list(context.goals).join("；") || "（未填写）"}`,
+    `个人笔记：${list(context.notes).join("\n") || "（无）"}`,
+    `当前会议纪要：\n${String(context.summaryText ?? "") || "（还没有生成）"}`
+  ].join("\n");
+  return [{ text: rules }, ...blocks, { text: `\n${details}` }];
+}
+
+/** 历史问答整理成协议都接受的形状：以用户消息开头，同一角色的连续消息合并。 */
+function normalizeChatHistory(history = []) {
+  const messages = [];
+  for (const item of history) {
+    const content = String(item?.text ?? "").trim();
+    if (!content || (!messages.length && item.role !== "user")) continue;
+    const last = messages.at(-1);
+    if (last?.role === item.role) last.content += `\n\n${content}`;
+    else messages.push({ role: item.role, content });
+  }
+  return messages;
 }
 
 /**
- * AI 问答（chat:send 调用）：带最近几轮历史向模型提问，流式返回 { content, reasoning }。
- * onDelta 收到的是「可立即渲染」的增量片段（见 createChatStreamAccumulator）：
- * 正文增量已剔除内联 <think> 与半截标签，reasoning 增量覆盖 reasoning_content /
- * thinking_delta / thought 片段三种思维链形态。网关不支持 stream 时整包 JSON
- * 会作为一次增量下发，前端表现退化为一次性显示。
- * 与总结路径的关键差异：不做 JSON 解析、不带 response_format；
- * anthropic / gemini 原生协议没有多轮转发通道，把历史压成单条提示词文本。
+ * 与模型进行一轮流式对话（单场问答与跨会议问答共用）。
+ * @returns {Promise<{ content: string, reasoning?: string, toolCalls: Array<{ id: string, name: string, args: object | null }>, raw: object }>}
+ *   raw 是模型的完整回复，继续这轮对话时必须原样带回。
  */
-export async function chatWithMeetingContext(profile, apiKey, { question, history = [], context }, onDelta, signal) {
-  const systemPrompt = buildChatSystemPrompt(context);
-  const accumulator = createChatStreamAccumulator();
+export async function streamChatTurn(profile, apiKey, { system, messages, tools }, onDelta, signal) {
+  const protocol = modelProtocol(profile);
+  const visible = createChatStreamAccumulator();
+  const reply = createReplyAssembler(protocol);
   const emit = (delta) => {
-    if (!onDelta) return;
-    const next = accumulator.push(delta);
-    if (next.content || next.reasoning) onDelta(next);
+    const next = visible.push(delta);
+    if (onDelta && (next.content || next.reasoning)) onDelta(next);
+  };
+  // 原生协议必须写明输出上限；OpenAI 兼容接口不改动各家默认的思考设置，只避开会被拒绝的采样参数。
+  const plan = {
+    ...(protocol === "openai"
+      ? { protocol, stream: true, format: null, temperature: modelCapabilities(profile).sampling ? 0.3 : undefined }
+      : planModelRequest(profile, { effort: "low", temperature: 0.3, json: false })),
+    cache: protocol === "anthropic",
+    tools: Boolean(tools?.length)
   };
   // 流式问答给长思考模型更宽的窗口（5 分钟下限）。旧档案普遍存 60_000，
   // 那会把「思考 1 分钟以上」的模型整条流掐断；显式配置更长的档案仍生效。
-  const streamTimeoutMs = Math.max(Number(profile.options?.timeoutMs) || 0, 300_000);
-  const finishOrThrow = () => {
-    const result = accumulator.finish();
-    if (!result.content) throw new Error("问答模型没有返回内容。");
-    return result;
-  };
-
-  if (profile.options?.apiFlavor === "anthropic" || profile.options?.apiFlavor === "gemini") {
-    const prompt = [
-      systemPrompt,
-      ...history.map((item) => `${item.role === "user" ? "用户" : "助手"}：${item.text}`),
-      `用户：${question}`,
-      "请直接回答最后一条用户问题。"
-    ].join("\n\n");
-    const isAnthropic = profile.options.apiFlavor === "anthropic";
-    const response = await sendModelRequest(
-      profile,
-      apiKey,
-      planModelRequest(profile, { effort: "low", temperature: 0.3, json: false }),
-      { messages: [{ role: "user", content: prompt }] },
-      { signal: requestSignal(signal, streamTimeoutMs), label: "问答模型请求失败" }
-    );
-    const contentType = response.headers.get("content-type") ?? "";
-    const emitGeminiChunk = (chunk) => {
-      for (const part of (chunk?.candidates ?? []).flatMap((candidate) => candidate?.content?.parts ?? [])) {
-        if (typeof part?.text !== "string" || !part.text) continue;
-        emit(part.thought === true ? { reasoning: part.text } : { content: part.text });
-      }
-    };
-    if (contentType.includes("text/event-stream")) {
-      for await (const data of sseDataLines(response)) {
-        if (!data || data === "[DONE]") continue;
-        let payload;
-        try { payload = JSON.parse(data); } catch { continue; }
-        if (isAnthropic) {
-          if (payload?.type !== "content_block_delta") continue;
-          const delta = payload.delta ?? {};
-          if (delta.type === "text_delta" && typeof delta.text === "string") emit({ content: delta.text });
-          else if (delta.type === "thinking_delta" && typeof delta.thinking === "string") emit({ reasoning: delta.thinking });
-        } else {
-          emitGeminiChunk(payload);
-        }
-      }
-    } else {
-      let payload;
-      try { payload = await response.json(); } catch { payload = null; }
-      if (Array.isArray(payload)) {
-        for (const chunk of payload) emitGeminiChunk(chunk);
-      } else {
-        const result = extractChatResponse(payload);
-        emit({ content: result.content, reasoning: result.reasoning });
-      }
-    }
-    return finishOrThrow();
-  }
-
-  // 问答不改动各家模型默认的思考设置，只避开会被拒绝的采样参数。
-  const response = await sendModelRequest(
-    profile,
-    apiKey,
-    { protocol: "openai", stream: true, format: null, temperature: modelCapabilities(profile).sampling ? 0.3 : undefined },
-    {
-      system: systemPrompt,
-      messages: [
-        ...history.map((item) => ({ role: item.role, content: item.text })),
-        { role: "user", content: question }
-      ]
-    },
-    { signal: requestSignal(signal, streamTimeoutMs), label: "问答模型请求失败" }
-  );
-  const contentType = response.headers.get("content-type") ?? "";
-  if (contentType.includes("text/event-stream")) {
+  const timeoutMs = Math.max(Number(profile.options?.timeoutMs) || 0, 300_000);
+  const response = await sendModelRequest(profile, apiKey, plan, { system, messages, tools },
+    { signal: requestSignal(signal, timeoutMs), label: "问答模型请求失败" });
+  if ((response.headers.get("content-type") ?? "").includes("text/event-stream")) {
     for await (const data of sseDataLines(response)) {
       if (!data || data === "[DONE]") continue;
       let payload;
       try { payload = JSON.parse(data); } catch { continue; }
-      const delta = payload?.choices?.[0]?.delta;
-      if (!delta) continue;
-      const reasoning = delta.reasoning_content ?? delta.reasoning;
-      if (typeof reasoning === "string" && reasoning) emit({ reasoning });
-      if (typeof delta.content === "string" && delta.content) emit({ content: delta.content });
+      const failure = typeof payload?.error === "string" ? payload.error : payload?.error?.message;
+      if (failure) throw new Error(`问答模型请求失败：${failure}`);
+      reply.pushFrame(payload).forEach(emit);
     }
   } else {
     // 网关忽略 stream 参数时整包返回 JSON：作为一次增量下发，前端退化为一次性显示。
-    const payload = await response.json();
-    const result = extractChatResponse(payload);
-    emit({ content: result.content, reasoning: result.reasoning });
+    let payload = null;
+    try { payload = await response.json(); } catch { /* 空响应由下方的「没有返回内容」兜底 */ }
+    for (const chunk of Array.isArray(payload) ? payload : [payload]) {
+      const result = extractChatResponse(chunk);
+      emit({ content: result.content, reasoning: result.reasoning });
+      reply.pushWhole(unwrapPayload(chunk));
+    }
   }
-  return finishOrThrow();
+  return { ...visible.finish(), ...reply.finish() };
+}
+
+/**
+ * 把流式片段还原成模型的完整回复。
+ * 界面只要文字，但带工具的对话要把原始回复一字不差地送回去，所以两者分开累积。
+ */
+function createReplyAssembler(protocol) {
+  if (protocol === "anthropic") {
+    const blocks = [];
+    const inputs = new Map();
+    return {
+      pushFrame(payload) {
+        if (payload?.type === "content_block_start" && payload.content_block) {
+          blocks[payload.index ?? blocks.length] = { ...payload.content_block };
+          return [];
+        }
+        if (payload?.type !== "content_block_delta") return [];
+        const delta = payload.delta ?? {};
+        const index = payload.index ?? Math.max(0, blocks.length - 1);
+        const block = blocks[index] ??= delta.type === "thinking_delta" ? { type: "thinking", thinking: "" } : { type: "text", text: "" };
+        if (delta.type === "text_delta" && typeof delta.text === "string") {
+          block.text = (block.text ?? "") + delta.text;
+          return [{ content: delta.text }];
+        }
+        if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
+          block.thinking = (block.thinking ?? "") + delta.thinking;
+          return [{ reasoning: delta.thinking }];
+        }
+        if (delta.type === "signature_delta") block.signature = (block.signature ?? "") + (delta.signature ?? "");
+        if (delta.type === "input_json_delta") inputs.set(index, (inputs.get(index) ?? "") + (delta.partial_json ?? ""));
+        return [];
+      },
+      pushWhole(body) {
+        for (const block of Array.isArray(body?.content) ? body.content : []) blocks.push(block);
+      },
+      finish() {
+        const toolCalls = [];
+        blocks.forEach((block, index) => {
+          if (block?.type !== "tool_use") return;
+          const args = inputs.get(index) ? parseToolArguments(inputs.get(index)) : block.input ?? {};
+          block.input = args ?? {};
+          toolCalls.push({ id: block.id, name: block.name, args });
+        });
+        // 空文字块会被接口拒绝。
+        const content = blocks.filter((block) => block && !(block.type === "text" && !block.text));
+        return { toolCalls, raw: { role: "assistant", content } };
+      }
+    };
+  }
+
+  if (protocol === "gemini") {
+    const parts = [];
+    const push = (payload) => (payload?.candidates?.[0]?.content?.parts ?? []).flatMap((part) => {
+      parts.push(part);
+      if (typeof part?.text !== "string" || !part.text) return [];
+      return [part.thought === true ? { reasoning: part.text } : { content: part.text }];
+    });
+    return {
+      pushFrame: push,
+      pushWhole: push,
+      finish: () => ({
+        toolCalls: parts.flatMap((part) => (part?.functionCall
+          ? [{ id: part.functionCall.id ?? "", name: part.functionCall.name, args: part.functionCall.args ?? {} }]
+          : [])),
+        raw: { role: "model", parts }
+      })
+    };
+  }
+
+  const message = { role: "assistant", content: "" };
+  const calls = [];
+  const mergeCall = (call, position) => {
+    const index = Number.isInteger(call?.index) ? call.index : position;
+    const target = calls[index] ??= { id: "", type: "function", function: { name: "", arguments: "" } };
+    if (call.id) target.id = call.id;
+    if (call.function?.name) target.function.name ||= call.function.name;
+    const args = call.function?.arguments;
+    if (args) target.function.arguments += typeof args === "string" ? args : JSON.stringify(args);
+  };
+  const merge = (delta) => {
+    // 思考字段各家命名不同，收到什么名字就按什么名字带回。
+    for (const key of ["content", "reasoning_content", "reasoning"]) {
+      if (typeof delta?.[key] === "string" && delta[key]) message[key] = (message[key] ?? "") + delta[key];
+    }
+    if (Array.isArray(delta?.reasoning_details)) {
+      message.reasoning_details = [...(message.reasoning_details ?? []), ...delta.reasoning_details];
+    }
+    (delta?.tool_calls ?? []).forEach(mergeCall);
+  };
+  return {
+    pushFrame(payload) {
+      const delta = payload?.choices?.[0]?.delta;
+      if (!delta) return [];
+      merge(delta);
+      const reasoning = delta.reasoning_content ?? delta.reasoning;
+      return [
+        ...(typeof reasoning === "string" && reasoning ? [{ reasoning }] : []),
+        ...(typeof delta.content === "string" && delta.content ? [{ content: delta.content }] : [])
+      ];
+    },
+    pushWhole: (body) => merge(body?.choices?.[0]?.message),
+    finish() {
+      const present = calls.filter((call) => call?.function.name);
+      // 个别网关不给编号：补一个，回传结果时能对上即可。
+      present.forEach((call, index) => { call.id ||= `call_${index + 1}`; });
+      if (present.length) message.tool_calls = present;
+      return {
+        toolCalls: present.map((call) => ({ id: call.id, name: call.function.name, args: parseToolArguments(call.function.arguments) })),
+        raw: message
+      };
+    }
+  };
+}
+
+/** 工具参数解析失败返回 null，由工具层把原因告诉模型重写。 */
+function parseToolArguments(value) {
+  if (!String(value ?? "").trim()) return {};
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * AI 问答（chat:send 调用）：带最近几轮历史向模型提问，流式返回 { content, reasoning, reading }。
+ * onDelta 收到的是「可立即渲染」的增量片段（见 createChatStreamAccumulator）。
+ * reading 说明这次读了多少段转写；模型装不下整场会议时 partial 为 true。
+ */
+export async function chatWithMeetingContext(profile, apiKey, { question, history = [], context = {} }, onDelta, signal) {
+  const budget = summaryInputBudgetChars(profile);
+  const lines = mergeEvidenceLines(buildChatLines(context.transcript), buildPageLines(context.pages, { maxChars: Math.floor(budget * 0.4) }));
+  // 小窗口模型上纪要最多占四成，转写和问题仍有位置。
+  const summaryText = summaryToChatText(context.summary, lines, Math.floor(budget * 0.4));
+  const otherChars = [summaryText, question, ...(context.notes ?? []), ...(context.goals ?? []), ...history.map((item) => item.text)]
+    .reduce((sum, value) => sum + String(value ?? "").length, 0);
+  const { recent } = context;
+  if (recent && !recentLines(lines, recent).length) throw new Error(`最近 ${recent.minutes} 分钟还没有转写出内容。`);
+  const selection = selectChatTranscript(lines, {
+    question,
+    newestFirst: Boolean(recent),
+    previousQuestion: history.findLast((item) => item.role === "user")?.text ?? "",
+    maxChars: chatTranscriptBudgetChars(profile, otherChars)
+  });
+  const { content, reasoning } = await streamChatTurn(profile, apiKey, {
+    system: buildChatSystemParts({ ...context, summaryText, hasPages: lines.some((line) => line.pageId) }, selection),
+    // 第二个缓存断点放在当前问题上：会后追问时，整场转写、纪要和前几轮问答都能命中。
+    messages: normalizeChatHistory([...history, { role: "user", text: recent ? buildRecentQuestion(lines, recent) : question }])
+      .map((message, index, all) => (index === all.length - 1 && !selection.partial ? { ...message, cache: true } : message))
+  }, onDelta, signal);
+  if (!content) throw new Error("问答模型没有返回内容。");
+  return { content, reasoning, reading: { included: selection.included, total: selection.total, partial: selection.partial } };
 }
 
 /** 第二阶段视觉纪要提示词：只消费普通纪要和会议元信息，不重复上传转录或音频。 */
@@ -2400,7 +2829,8 @@ export async function testModelProfile(profile, apiKey) {
     }
     for (const [label, filePath] of [
       ["说话人分离模型", profile.options.segmentationModelPath],
-      ["声纹识别模型", profile.options.embeddingModelPath]
+      ["声纹识别模型", profile.options.embeddingModelPath],
+      ...(profile.options.turnModelPath ? [["更准的发言人识别模型", profile.options.turnModelPath]] : [])
     ]) {
       try {
         await access(filePath);
@@ -2408,7 +2838,7 @@ export async function testModelProfile(profile, apiKey) {
         throw new Error(`${label}文件不存在或已被移动，请重新下载或检测本机。`);
       }
     }
-    return { ok: true, message: "声纹识别已就绪：内置引擎与两个模型均已加载。" };
+    return { ok: true, message: "声纹识别已就绪：内置引擎与所选模型均已加载。" };
   }
   if (profile.transport === "openai-audio") {
     // 连接测试必须快速失败：正式转录沿用 330 秒超时，但设置页点一下「测试连接」

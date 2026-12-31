@@ -5,7 +5,7 @@
  *   体积未知时只给文字建议，不猜具体模型。
  * 纯函数无副作用，测试见 tests/meeting-core.test.ts 的「设备感知模型推荐」。
  */
-import type { HardwareInfo } from "../types";
+import type { HardwareInfo, ModelProfile } from "../types";
 
 /** Whisper 模型 → 运行所需最低物理内存（GB，含系统与应用余量的保守值）。 */
 export const WHISPER_MODEL_MIN_RAM_GB: Record<string, number> = {
@@ -97,4 +97,15 @@ export function formatModelBytes(bytes: number): string {
 function formatBytes(bytes: number): string {
   if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
   return `${Math.round(bytes / 1024 ** 2)} MB`;
+}
+
+/**
+ * 会上每分钟都要问一次，同一家有更快更便宜的型号时推荐它；会后终稿仍用原来的模型。
+ * 只收录查证过价格和能力的组合，没有就不推荐。
+ */
+export function fasterLiveModel(profile: Pick<ModelProfile, "model" | "options"> | undefined): { model: string; label: string } | null {
+  if (profile?.options?.apiFlavor !== "anthropic") return null;
+  return /^claude-(?:opus|sonnet|fable|mythos)-[5-9]/.test(profile.model.trim().toLowerCase())
+    ? { model: "claude-haiku-5-5", label: "Claude Haiku 5.5" }
+    : null;
 }

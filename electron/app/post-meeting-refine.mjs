@@ -18,7 +18,8 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { listMeetingAudioAssets, loadMeeting, saveMeeting } from "../database.mjs";
+import { screenTerms } from "../../shared/meeting-pages.mjs";
+import { listMeetingAudioAssets, listMeetingPages, loadMeeting, saveMeeting } from "../database.mjs";
 import { transcribeWavFile } from "../services/file-transcription.mjs";
 import { extractMeetingVocabulary } from "../services/hotwords.mjs";
 import { learnedGlossaryForMeeting } from "./topic-vocabulary.mjs";
@@ -177,6 +178,7 @@ async function refineMeeting(meetingId, signal, onProgress) {
     learnedGlossary: learnedGlossaryForMeeting(meeting, preferences),
     selectedDomains: preferences?.hotwordDomains ?? []
   });
+  const snapTerms = screenTerms(listMeetingPages(meetingId));
   const profile = { transport: "whisper-cpp", options: { modelPath: model.path, ffmpegPath } };
   const workDir = await mkdtemp(path.join(tmpdir(), "minuteflow-refine-"));
   const refinedByTrack = {};
@@ -195,6 +197,7 @@ async function refineMeeting(meetingId, signal, onProgress) {
         language,
         glossary,
         aliases,
+        snapTerms,
         ffmpegPath,
         runFfmpeg: (args) => runFfmpeg(ffmpegPath, args, signal),
         signal,

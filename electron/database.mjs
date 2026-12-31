@@ -15,7 +15,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { simplifyChinese, simplifyMeetingAiText, simplifySummary } from "./services/chinese.mjs";
-import { buildMeetingSearchIndexRow, parseSearchTerms } from "../shared/meeting-search.mjs";
+import { buildMeetingSearchIndexRow, pageSearchSnippet, parseSearchTerms } from "../shared/meeting-search.mjs";
+import { SUMMARY_REVISION_LIMIT, revisionToKeep, summaryFingerprint } from "../shared/summary-revisions.mjs";
 
 let database;
 // node:sqlite's DatabaseSync is a single shared connection and all its
@@ -37,10 +38,10 @@ const safeJson = (value, fallback) => {
   }
 };
 
-/** 首次启动（空库）时写入的示例会议数据，让新用户直接看到完整的产品形态。 */
+/** 首次启动（空库）时写入的示例会议数据，让新用户直接看到完整的产品形态。编号须是 UUID，否则读不了录音和画面。 */
 const seedMeetings = [
   {
-    id: "product-weekly-2026-07-30",
+    id: "cc61e1ad-ddc5-4072-8b50-bb5f8a71f2b5",
     title: "产品团队周会",
     scheduledAt: "2026-07-30T10:00:00+08:00",
     durationSeconds: 1477,
@@ -103,7 +104,7 @@ const seedMeetings = [
     updatedAt: "2026-07-30T10:24:00+08:00"
   },
   {
-    id: "mobile-review-2026-07-28",
+    id: "dd8ef16c-b8e8-4c70-bd89-06c8bee71bb8",
     title: "项目复盘：移动端体验优化",
     scheduledAt: "2026-07-28T16:00:00+08:00",
     durationSeconds: 3492,
@@ -120,7 +121,7 @@ const seedMeetings = [
     updatedAt: "2026-07-28T17:02:00+08:00"
   },
   {
-    id: "design-review-2026-07-28",
+    id: "1bb5d08d-3736-4add-9b53-8e25ca88132d",
     title: "设计评审：登录流程改版",
     scheduledAt: "2026-07-28T10:00:00+08:00",
     durationSeconds: 2538,
@@ -137,7 +138,7 @@ const seedMeetings = [
     updatedAt: "2026-07-28T10:47:00+08:00"
   },
   {
-    id: "market-sync-2026-07-27",
+    id: "dee6eca7-7535-4933-b2a9-05f1e98ded36",
     title: "与市场团队对齐会",
     scheduledAt: "2026-07-27T14:30:00+08:00",
     durationSeconds: 2165,
@@ -194,6 +195,7 @@ function createSchema(db) {
       raw_text TEXT,
       corrected INTEGER NOT NULL DEFAULT 0,
       edited INTEGER NOT NULL DEFAULT 0,
+      speaker_picked INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'final',
       track TEXT NOT NULL DEFAULT 'mixed',
       confidence REAL,
@@ -201,6 +203,13 @@ function createSchema(db) {
     );
     CREATE INDEX IF NOT EXISTS transcript_meeting_time
       ON transcript_segments(meeting_id, start_ms);
+    CREATE TABLE IF NOT EXISTS speech_timings (
+      meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+      track TEXT NOT NULL,
+      start_ms INTEGER NOT NULL,
+      timing TEXT NOT NULL,
+      PRIMARY KEY (meeting_id, track, start_ms)
+    );
     CREATE TABLE IF NOT EXISTS model_profiles (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -296,6 +305,32 @@ function createSchema(db) {
       updated_at TEXT NOT NULL,
       UNIQUE(scope, term, wrong)
     );
+    CREATE TABLE IF NOT EXISTS summary_revisions (
+      id TEXT PRIMARY KEY,
+      meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+      reason TEXT NOT NULL DEFAULT 'generate',
+      summary_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_summary_revisions_meeting
+      ON summary_revisions(meeting_id, created_at);
+    CREATE TABLE IF NOT EXISTS meeting_pages (
+      id TEXT PRIMARY KEY,
+      meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+      source TEXT NOT NULL,
+      file_path TEXT NOT NULL,
+      width INTEGER NOT NULL,
+      height INTEGER NOT NULL,
+      start_ms INTEGER NOT NULL,
+      spans_json TEXT NOT NULL DEFAULT '[]',
+      text TEXT NOT NULL DEFAULT '',
+      boxes_json TEXT NOT NULL DEFAULT '[]',
+      reading_json TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_meeting_pages_meeting
+      ON meeting_pages(meeting_id, start_ms);
   `);
   const meetingColumns = db.prepare("PRAGMA table_info(meetings)").all();
   // 老库迁移：早期版本没有 notes_markdown 列，检测缺失时补列（SQLite 不支持 IF NOT EXISTS 的 ADD COLUMN）。
@@ -322,6 +357,10 @@ function createSchema(db) {
   // edited：用户手动改过文字的段落，会后精修不会覆盖。
   if (!transcriptColumns.some((column) => column.name === "edited")) {
     db.exec("ALTER TABLE transcript_segments ADD COLUMN edited INTEGER NOT NULL DEFAULT 0");
+  }
+  // speaker_picked：用户亲自选过是谁说的段落，后台重新分人不会覆盖。
+  if (!transcriptColumns.some((column) => column.name === "speaker_picked")) {
+    db.exec("ALTER TABLE transcript_segments ADD COLUMN speaker_picked INTEGER NOT NULL DEFAULT 0");
   }
   // timeline_offset_ms：这份录音在会议时间轴上的起点（续录从已有内容末尾接着排）。
   // 旧录音为 NULL，表示起点未知。
@@ -378,7 +417,7 @@ function detachVoiceprintSamples(db) {
 /** 把 meetings 行 + 关联转录段落转换为渲染层使用的驼峰字段会议对象。 */
 function rowToMeeting(db, row) {
   const transcript = db.prepare(`
-    SELECT id, start_ms, end_ms, speaker_id, speaker_name, text, raw_text, corrected, edited, status, track, confidence
+    SELECT id, start_ms, end_ms, speaker_id, speaker_name, text, raw_text, corrected, edited, speaker_picked, status, track, confidence
     FROM transcript_segments WHERE meeting_id = ? ORDER BY start_ms ASC
   `).all(row.id).map((segment) => ({
     id: segment.id,
@@ -390,6 +429,7 @@ function rowToMeeting(db, row) {
     ...(segment.raw_text != null ? { rawText: simplifyChinese(segment.raw_text) } : {}),
     ...(segment.corrected ? { corrected: true } : {}),
     ...(segment.edited ? { edited: true } : {}),
+    ...(segment.speaker_picked ? { speakerPicked: true } : {}),
     status: segment.status,
     track: segment.track,
     confidence: segment.confidence ?? undefined
@@ -420,7 +460,7 @@ function rowToMeeting(db, row) {
 
 /** 更新某会议的纯文本检索索引（仅收录用户可读内容，不含 JSON 键名与内部元数据）。 */
 function indexMeeting(db, meeting) {
-  const row = buildMeetingSearchIndexRow(meeting);
+  const row = buildMeetingSearchIndexRow({ ...meeting, pages: selectMeetingPages(db, meeting.id) });
   db.prepare(`
     INSERT INTO meeting_search_docs(
       meeting_id, title, meta, notes, summary, transcript, search_text, updated_at
@@ -455,7 +495,8 @@ function persistMeeting(db, meeting, options = {}) {
   // deleted_at 只能由 softDeleteMeeting / restoreMeeting 改变。渲染层列表里的会议
   // 不带删除标记，如果整行 UPSERT 把它写成 NULL，删除后迟到的那一次防抖保存就会
   // 让已删会议「复活」。未显式携带删除标记时沿用库里的原值。
-  const existingRow = db.prepare("SELECT deleted_at, topic_id FROM meetings WHERE id = ?").get(meeting.id);
+  const existingRow = db.prepare("SELECT deleted_at, topic_id, summary_json FROM meetings WHERE id = ?").get(meeting.id);
+  if (existingRow) keepSummaryRevision(db, meeting, safeJson(existingRow.summary_json, {}), timestamp);
   const storedDeletedAt = existingRow?.deleted_at ?? null;
   const deletedAt = meeting.deletedAt != null ? meeting.deletedAt : storedDeletedAt;
   const topicId = meeting.topicId === undefined
@@ -508,6 +549,23 @@ function persistMeeting(db, meeting, options = {}) {
   return persisted;
 }
 
+/** 纪要被整体改写之前留下旧的那份，每场会议只留最近几份。与会议保存在同一个事务里。 */
+function keepSummaryRevision(db, meeting, previousSummary, timestamp) {
+  const kept = revisionToKeep({ summary: previousSummary }, meeting);
+  if (!kept) return;
+  const latest = db.prepare(
+    "SELECT summary_json FROM summary_revisions WHERE meeting_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1"
+  ).get(meeting.id);
+  if (latest && summaryFingerprint(safeJson(latest.summary_json, {})) === summaryFingerprint(kept.summary)) return;
+  db.prepare("INSERT INTO summary_revisions(id, meeting_id, reason, summary_json, created_at) VALUES (?, ?, ?, ?, ?)")
+    .run(randomUUID(), meeting.id, kept.reason, JSON.stringify(kept.summary), timestamp);
+  db.prepare(`
+    DELETE FROM summary_revisions WHERE meeting_id = ? AND id NOT IN (
+      SELECT id FROM summary_revisions WHERE meeting_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?
+    )
+  `).run(meeting.id, meeting.id, SUMMARY_REVISION_LIMIT);
+}
+
 /**
  * 差量更新某会议的转录段落：删除已消失的 id、插入新 id、原地更新已有 id。
  * 相比旧的“先删全表再重插”，长会议滚动保存（每 8 秒一条新段落）不再重写全部行，
@@ -534,9 +592,9 @@ function persistTranscriptSegments(db, meeting, timestamp, preserveNewerSegments
   }
   const upsertSegment = db.prepare(`
     INSERT INTO transcript_segments(
-      id, meeting_id, start_ms, end_ms, speaker_id, speaker_name, text, raw_text, corrected, edited,
+      id, meeting_id, start_ms, end_ms, speaker_id, speaker_name, text, raw_text, corrected, edited, speaker_picked,
       status, track, confidence, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       start_ms = excluded.start_ms,
       end_ms = excluded.end_ms,
@@ -546,12 +604,13 @@ function persistTranscriptSegments(db, meeting, timestamp, preserveNewerSegments
       raw_text = excluded.raw_text,
       corrected = excluded.corrected,
       edited = excluded.edited,
+      speaker_picked = excluded.speaker_picked,
       status = excluded.status,
       track = excluded.track,
       confidence = excluded.confidence
-    WHERE (start_ms, end_ms, speaker_id, speaker_name, text, raw_text, corrected, edited, status, track, confidence)
+    WHERE (start_ms, end_ms, speaker_id, speaker_name, text, raw_text, corrected, edited, speaker_picked, status, track, confidence)
       IS NOT (excluded.start_ms, excluded.end_ms, excluded.speaker_id, excluded.speaker_name, excluded.text,
-        excluded.raw_text, excluded.corrected, excluded.edited, excluded.status, excluded.track, excluded.confidence)
+        excluded.raw_text, excluded.corrected, excluded.edited, excluded.speaker_picked, excluded.status, excluded.track, excluded.confidence)
   `);
   for (const segment of incoming) {
     upsertSegment.run(
@@ -565,12 +624,32 @@ function persistTranscriptSegments(db, meeting, timestamp, preserveNewerSegments
       segment.rawText ?? null,
       segment.corrected ? 1 : 0,
       segment.edited ? 1 : 0,
+      segment.speakerPicked ? 1 : 0,
       segment.status ?? "final",
       segment.track ?? "mixed",
       segment.confidence ?? null,
       timestamp
     );
   }
+}
+
+/**
+ * 记下一块转写里每个字的时间（见 services/speech-timing.mjs），按说话人切段时用。
+ * 只在主进程里用，不随会议发给界面。同一块重新识别时替换旧的。
+ */
+export function saveSpeechTiming(meetingId, track, startMs, endMs, timing) {
+  const db = openDatabase();
+  db.prepare("DELETE FROM speech_timings WHERE meeting_id = ? AND track = ? AND start_ms >= ? AND start_ms < ?")
+    .run(meetingId, track, Math.round(startMs), Math.round(endMs));
+  if (!timing) return;
+  db.prepare("INSERT OR REPLACE INTO speech_timings(meeting_id, track, start_ms, timing) SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM meetings WHERE id = ?)")
+    .run(meetingId, track, Math.round(startMs), JSON.stringify(timing), meetingId);
+}
+
+/** 一条音轨上全部的逐字时间，按先后排列。 */
+export function listSpeechTimings(meetingId, track) {
+  return openDatabase().prepare("SELECT timing FROM speech_timings WHERE meeting_id = ? AND track = ? ORDER BY start_ms")
+    .all(meetingId, track).map((row) => JSON.parse(row.timing));
 }
 
 /** 按主键读取单条会议（含转录），不存在返回 null。 */
@@ -610,6 +689,17 @@ export function openDatabase() {
   migrateAiTextToSimplified(database);
   migrateSearchIndex(database);
   return database;
+}
+
+/**
+ * 只读打开，给外部助手的只读服务用：不建表、不迁移，之后本模块的查询都走这个连接。
+ * 主应用还没建过库时会报错。
+ */
+export function openDatabaseReadOnly() {
+  if (database) return;
+  const opened = new DatabaseSync(path.join(app.getPath("userData"), "data", "meetings.sqlite"), { readOnly: true });
+  opened.exec("PRAGMA busy_timeout = 5000");
+  database = opened;
 }
 
 /**
@@ -728,6 +818,68 @@ export function listMeetings(query = "", includeDeleted = false) {
   return rows.map((row) => rowToMeeting(db, row));
 }
 
+/**
+ * 会议目录：标题、时间、参会人、主题与纪要，不含转写和最近删除的会议。
+ * 跨会议问答先看目录再决定读哪几场，避免一次把整个会议库的逐字稿读进内存。
+ */
+export function listMeetingCatalog() {
+  return openDatabase().prepare(`
+    SELECT id, title, scheduled_at, duration_seconds, participants_json, topic_id, summary_json
+    FROM meetings WHERE deleted_at IS NULL ORDER BY scheduled_at DESC
+  `).all().map((row) => ({
+    id: row.id,
+    title: row.title,
+    scheduledAt: row.scheduled_at,
+    durationSeconds: row.duration_seconds,
+    participants: safeJson(row.participants_json, []),
+    topicId: row.topic_id ?? undefined,
+    summary: simplifySummary(safeJson(row.summary_json, {}))
+  }));
+}
+
+/**
+ * 一个检索词出现在哪些会议的哪些部分（词须已归一化）。
+ * @returns {Array<{ id: string, title: boolean, summary: boolean, notes: boolean, transcript: boolean }>}
+ */
+export function matchMeetingTerm(term) {
+  return openDatabase().prepare(`
+    SELECT s.meeting_id AS id,
+      INSTR(s.title, ?1) > 0 AS title,
+      INSTR(s.summary, ?1) > 0 OR INSTR(s.meta, ?1) > 0 AS summary,
+      INSTR(s.notes, ?1) > 0 AS notes,
+      INSTR(s.transcript, ?1) > 0 AS transcript
+    FROM meeting_search_docs s JOIN meetings m ON m.id = s.meeting_id
+    WHERE m.deleted_at IS NULL AND INSTR(s.search_text, ?1) > 0
+  `).all(term).map((row) => ({
+    id: row.id,
+    title: Boolean(row.title),
+    summary: Boolean(row.summary),
+    notes: Boolean(row.notes),
+    transcript: Boolean(row.transcript)
+  }));
+}
+
+/**
+ * 同主题、时间更早、最近一场有纪要的会议（「上次遗留」用）；没归主题或没有上一场时返回 null。
+ * 空录音、没生成纪要的会议没有可跟进的内容，跳过去看更早的一场。
+ */
+export function loadPreviousTopicMeeting(id) {
+  const db = openDatabase();
+  const current = db.prepare("SELECT topic_id, scheduled_at FROM meetings WHERE id = ?").get(id);
+  if (!current?.topic_id) return null;
+  const rows = db.prepare(`
+    SELECT id, title, scheduled_at, summary_json FROM meetings
+    WHERE topic_id = ? AND id != ? AND deleted_at IS NULL AND scheduled_at < ?
+    ORDER BY scheduled_at DESC LIMIT 20
+  `).all(current.topic_id, id, current.scheduled_at);
+  for (const row of rows) {
+    const summary = simplifySummary(safeJson(row.summary_json, {}));
+    const hasMinutes = ["keyPoints", "decisions", "actionItems", "openQuestions"].some((key) => summary[key]?.length);
+    if (hasMinutes) return { id: row.id, title: row.title, scheduledAt: row.scheduled_at, summary };
+  }
+  return null;
+}
+
 /** 按会议 ID 读取完整会议数据（meetings:get / 导入流水线调用），不存在返回 null。 */
 export function loadMeeting(id) {
   return getMeeting(openDatabase(), id);
@@ -779,6 +931,117 @@ export function saveMeeting(meeting, options = {}) {
     console.error("更新会议搜索索引失败：", error);
   }
   return saved;
+}
+
+/** 某会议留下的纪要版本，新的在前。 */
+export function listSummaryRevisions(meetingId) {
+  return openDatabase().prepare(
+    "SELECT id, reason, summary_json, created_at FROM summary_revisions WHERE meeting_id = ? ORDER BY created_at DESC, rowid DESC"
+  ).all(meetingId).map((row) => ({
+    id: row.id,
+    reason: row.reason,
+    createdAt: row.created_at,
+    summary: simplifySummary(safeJson(row.summary_json, {}))
+  }));
+}
+
+function rowToPage(row) {
+  const reading = safeJson(row.reading_json, null);
+  return {
+    id: row.id,
+    meetingId: row.meeting_id,
+    source: row.source,
+    filePath: row.file_path,
+    width: row.width,
+    height: row.height,
+    startMs: row.start_ms,
+    spans: safeJson(row.spans_json, []),
+    text: row.text,
+    boxes: safeJson(row.boxes_json, []),
+    ...(reading ? { reading } : {}),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function selectMeetingPages(db, meetingId) {
+  return db.prepare("SELECT * FROM meeting_pages WHERE meeting_id = ? ORDER BY start_ms ASC, created_at ASC, rowid ASC")
+    .all(meetingId).map(rowToPage);
+}
+
+/** 某会议收录的画面（投屏、截图、照片），按出现的先后。 */
+export function listMeetingPages(meetingId) {
+  return selectMeetingPages(openDatabase(), meetingId);
+}
+
+export function loadMeetingPage(id) {
+  const row = openDatabase().prepare("SELECT * FROM meeting_pages WHERE id = ?").get(id);
+  return row ? rowToPage(row) : null;
+}
+
+/** 画面的文字变了就重建这场会议的检索行；失败只影响搜索，不影响画面本身。 */
+function reindexMeetingPages(db, meetingId) {
+  try {
+    const meeting = getMeeting(db, meetingId);
+    if (meeting) indexMeeting(db, meeting);
+  } catch (error) {
+    console.error("更新会议搜索索引失败：", error);
+  }
+}
+
+/** 新增或更新一页画面。画面单独存表：会议对象会被渲染层整场回写，放进去会互相覆盖。 */
+export function saveMeetingPage(page) {
+  const db = openDatabase();
+  const timestamp = nowIso();
+  const previous = db.prepare("SELECT text, reading_json FROM meeting_pages WHERE id = ?").get(page.id);
+  const reading = page.reading ? JSON.stringify(page.reading) : null;
+  db.prepare(`
+    INSERT INTO meeting_pages(
+      id, meeting_id, source, file_path, width, height, start_ms, spans_json, text, boxes_json, reading_json, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      file_path = excluded.file_path,
+      width = excluded.width,
+      height = excluded.height,
+      start_ms = excluded.start_ms,
+      spans_json = excluded.spans_json,
+      text = excluded.text,
+      boxes_json = excluded.boxes_json,
+      reading_json = excluded.reading_json,
+      updated_at = excluded.updated_at
+  `).run(
+    page.id, page.meetingId, page.source, page.filePath, page.width, page.height, Math.max(0, Math.round(page.startMs)),
+    JSON.stringify(page.spans ?? []), page.text ?? "", JSON.stringify(page.boxes ?? []), reading, timestamp, timestamp
+  );
+  if (!previous || previous.text !== (page.text ?? "") || previous.reading_json !== reading) reindexMeetingPages(db, page.meetingId);
+  return loadMeetingPage(page.id);
+}
+
+export function deleteMeetingPage(id) {
+  const db = openDatabase();
+  const page = loadMeetingPage(id);
+  if (!page) return null;
+  db.prepare("DELETE FROM meeting_pages WHERE id = ?").run(id);
+  reindexMeetingPages(db, page.meetingId);
+  return page;
+}
+
+/** 画面文字的搜索命中：每场会议给出第一处，供侧栏说明「为什么搜到它」并直接打开那一页。 */
+export function searchMeetingPages(query) {
+  const terms = parseSearchTerms(query);
+  if (!terms.length) return [];
+  const hits = new Map();
+  const rows = openDatabase().prepare(`
+    SELECT p.* FROM meeting_pages p JOIN meetings m ON m.id = p.meeting_id
+    WHERE m.deleted_at IS NULL ORDER BY p.start_ms ASC
+  `).all();
+  for (const row of rows) {
+    if (hits.has(row.meeting_id)) continue;
+    const page = rowToPage(row);
+    const text = pageSearchSnippet(page, terms);
+    if (text) hits.set(row.meeting_id, { meetingId: row.meeting_id, pageId: page.id, startMs: page.startMs, text });
+  }
+  return [...hits.values()];
 }
 
 /** 新建一场草稿会议并落库（meetings:create / 导入入队时各建一场）。 */
@@ -1526,3 +1789,15 @@ export function markInterruptedRecordings() {
     WHERE status = 'recording'
   `).run(nowIso());
 }
+
+/** 会议库的只读查询（跨会议问答和外部助手共用）；最近删除的会议查不到。 */
+export const libraryStore = {
+  topics: listTopics,
+  catalog: listMeetingCatalog,
+  load: (id) => {
+    const meeting = loadMeeting(id);
+    return meeting && !meeting.deletedAt ? meeting : null;
+  },
+  pages: listMeetingPages,
+  match: matchMeetingTerm
+};

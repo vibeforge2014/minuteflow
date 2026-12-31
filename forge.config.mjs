@@ -116,7 +116,7 @@ export default {
     appCategoryType: "public.app-category.productivity",
     executableName: "MinuteFlow",
     icon: "./assets/app-icon",
-    // 两个平台都用中文样例测试本地识别；Apple Speech helper 只在 macOS 打包。
+    // 两个平台都用中文样例测试本地识别；两个 Swift helper 只在 macOS 打包。
     extraResource: ["./assets/licenses", "./resources/fixtures", ...(isMac ? ["./resources/bin"] : [])],
     osxSign: isMac
       ? {
@@ -150,7 +150,7 @@ export default {
       NSMicrophoneUsageDescription: "MinuteFlow需要访问麦克风，以录制并转录会议内容。",
       NSSpeechRecognitionUsageDescription: "MinuteFlow使用macOS内置语音识别在本机将会议音频转成文字，音频不会上传到任何服务器。",
       NSAudioCaptureUsageDescription: "MinuteFlow需要访问系统音频，以录制线上会议中的其他参与者。",
-      NSScreenCaptureUsageDescription: "MinuteFlow需要屏幕与系统音频权限，以捕获线上会议声音。",
+      NSScreenCaptureUsageDescription: "MinuteFlow需要屏幕与系统音频权限，以录制线上会议的声音，以及你选择收录的窗口画面。",
       NSHighResolutionCapable: true
     }
   },
@@ -176,7 +176,7 @@ export default {
         "utf8"
       );
     },
-    // Apple Speech helper 是构建产物（不入库）：打包前确保存在，缺失则现场构建。
+    // 语音识别与画面认字的 helper 是构建产物（不入库）：打包前确保存在，缺失则现场构建。
     prePackage: async () => {
       // 多入口构建自检：desktop.html 引用的每个资源都必须存在，且不能被
       // siteOnlyAssets 规则误排除——否则打包会成功但用户打开是白屏。
@@ -201,12 +201,13 @@ export default {
         }
       }
       if (!isMac) return;
-      const helper = "./resources/bin/mf-apple-speech-darwin-universal";
-      const helperSource = "./resources/apple-speech/mf-apple-speech.swift";
-      // 源码比产物新时也要重编：helper 负责拦截音频上传，不能把旧二进制打进安装包。
-      if (!existsSync(helper) || statSync(helper).mtimeMs < statSync(helperSource).mtimeMs) {
-        console.log("[forge] 构建 Apple Speech helper…");
-        execFileSync("bash", ["scripts/build-apple-speech.sh"], { stdio: "inherit" });
+      // 源码比产物新时也要重编：语音 helper 负责拦截音频上传，不能把旧二进制打进安装包。
+      for (const name of ["apple-speech", "screen-text"]) {
+        const helper = `./resources/bin/mf-${name}-darwin-universal`;
+        const source = `./resources/${name}/mf-${name}.swift`;
+        if (existsSync(helper) && statSync(helper).mtimeMs >= statSync(source).mtimeMs) continue;
+        console.log(`[forge] 构建 ${name} helper…`);
+        execFileSync("bash", [`scripts/build-${name}.sh`], { stdio: "inherit" });
       }
     },
     postMake: async (_forgeConfig, makeResults) => {

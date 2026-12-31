@@ -1,11 +1,20 @@
 /**
  * 会议录音回放状态：播放器开合、播放位置、跳转请求，以及纪要 → 原文的定位跳转。
- * 转写段落与 AI 回答里的 [mm:ss] 回链共用同一个 seekTo 入口。
+ * 纪要证据与 AI 回答里的引用都走 jumpToMinutesSource：没有录音也能定位到转写原文。
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Notify } from "./useToast";
 
-export type MinutesJump = { meetingId: string; ms: number; segmentId?: string; nonce: number };
+export type MinutesJump = {
+  meetingId: string;
+  ms: number;
+  segmentId?: string;
+  /** 定位到一页画面。 */
+  pageId?: string;
+  nonce: number;
+  /** 由转场承接位移：转写一次定位到位，不再平滑滚动。 */
+  instant?: boolean;
+};
 
 export function usePlayback(meetingId: string | undefined, notify: Notify) {
   const [playbackMs, setPlaybackMs] = useState(0);
@@ -36,10 +45,11 @@ export function usePlayback(meetingId: string | undefined, notify: Notify) {
     requestAnimationFrame(() => setSeekToMs(ms));
   }, [notify, playerAvailable]);
 
-  const jumpToMinutesSource = useCallback((targetMeetingId: string, ms: number, segmentId?: string) => {
-    setMinutesJump((previous) => ({ meetingId: targetMeetingId, ms, segmentId, nonce: (previous?.nonce ?? 0) + 1 }));
-    if (playerAvailable) seekTo(ms);
-  }, [playerAvailable, seekTo]);
+  const jumpToMinutesSource = useCallback((targetMeetingId: string, ms: number, segmentId?: string, instant = false, pageId?: string) => {
+    setMinutesJump((previous) => ({ meetingId: targetMeetingId, ms, segmentId, pageId, instant, nonce: (previous?.nonce ?? 0) + 1 }));
+    // 跳到另一场会议时播放器还没换过来，只定位原文，不拿旧会议的录音去跳。
+    if (playerAvailable && targetMeetingId === meetingId) seekTo(ms);
+  }, [meetingId, playerAvailable, seekTo]);
 
   const handlePlayerAvailability = useCallback((available: boolean) => {
     setPlayerAvailable(available);

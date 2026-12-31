@@ -10,6 +10,7 @@
 import { resolveTranscriptionLanguage } from "../lib/transcription-presets";
 import { isAppleOnDeviceUnsupported } from "../../shared/transcription-options.mjs";
 import { api } from "../lib/api";
+import type { LivePreviewEntry } from "../lib/live-preview";
 import { GATE_MAX_HOLD_MS, LiveTranscriptGate } from "../lib/live-transcript-gate";
 import { LIVE_CHUNK_FALLBACK_MS, LIVE_CHUNK_MAX_MS, PauseEndpointer } from "../lib/pause-endpointer";
 import {
@@ -18,7 +19,8 @@ import {
   shouldRequestMicrophone,
   SYSTEM_AUDIO_PERMISSION_REQUIRED
 } from "../lib/permissions";
-import type { AudioTrackKind, Meeting, ModelProfile, TranscriptSegment, TranscriptionChunkResult, TranscriptionTimeRange } from "../types";
+import type { AudioTrackKind, Meeting, ModelProfile, SpeakerActivity, TranscriptSegment, TranscriptionChunkResult, TranscriptionTimeRange } from "../types";
+import { LivePreviewScheduler, PcmTaps, previewBlockKey } from "./live-preview";
 
 /** 可直接采集的轨道类型（"mixed" 仅用于已落盘的合成产物，不能采集）。 */
 type CaptureTrack = Exclude<AudioTrackKind, "mixed">;
@@ -57,6 +59,12 @@ interface RecordingCallbacks {
   onTranscriptionRecovered?(): void;
   /** 系统/应用音频轨实际采集状态变化（开启 / 关闭 / 权限降级），驱动录音条实时开关与电平显示。 */
   onSystemAudioChange?(active: boolean): void;
+  /** 边说边出字的当前内容；null 表示没有在预览（未开启、未装模型、跟不上或已结束）。 */
+  onPreview?(entries: LivePreviewEntry[] | null): void;
+  /** 开始边录边分清谁在说话；now 返回会议时间轴上的当前位置。 */
+  onSpeakersStart?(track: CaptureTrack, now: () => number): void;
+  /** 谁在说话的最新判断；null 表示不再判断。 */
+  onSpeakers?(activity: SpeakerActivity | null): void;
 }
 
 /** 一条已绑定的采集轨道：流、归档录制器、块序号与在途落盘任务集合。 */
@@ -153,6 +161,11 @@ const MAX_BACKLOG_CHUNKS = 60;
 /** 补转重试节奏：4s/8s/15s 循环，模型下载/配置期间不用高频请求空转。 */
 const BACKLOG_RETRY_DELAYS_MS = [4_000, 8_000, 15_000];
 
+/** 预览启动时，正在录的这一块若已超过这么久，就等下一块再开始，免得只显示后半句。 */
+const PREVIEW_JOIN_MS = 1_500;
+/** 分清谁在说话：每攒半秒送一次。 */
+const SPEAKER_FEED_SAMPLES = 8_000;
+
 /** 用统一编码与码率创建录制器（归档 96kbps / 转写块 64kbps 由调用方指定）。 */
 function createAudioRecorder(stream: MediaStream, audioBitsPerSecond: number) {
   const mimeType = supportedMimeType();
@@ -235,19 +248,30 @@ export class MeetingRecorder {
   private startCancelled = false;
   /** 挂起的 getUserMedia/getDisplayMedia 的取消句柄。 */
   private rejectStart: ((error: Error) => void) | null = null;
+  /** 边说边出字：用户是否开启，以及运行中的取音频与调度。 */
+  private previewWanted: boolean;
+  private preview: { scheduler: LivePreviewScheduler } | null = null;
+  /** 边录边分清谁在说话：只取一条音轨，攒够半秒送一次。 */
+  private speakers: { track: CaptureTrack; frames: Float32Array[]; length: number; atMs: number; unsubscribe(): void } | null = null;
+  /** 从录音流取 16 kHz 采样，预览和分人共用一份。 */
+  private taps: PcmTaps | null = null;
+  private tapped = new Set<CaptureTrack>();
+  /** 每条轨道正在录的那一块的起点；预览中途启动时据此接上。 */
+  private openChunkStarts = new Map<CaptureTrack, number>();
 
   constructor(
     meeting: Meeting,
     sttProfile: ModelProfile | undefined,
     glossary: string[],
     callbacks: RecordingCallbacks,
-    options: { transcriptionLanguage?: string } = {}
+    options: { transcriptionLanguage?: string; livePreview?: boolean } = {}
   ) {
     this.meeting = meeting;
     this.sttProfile = sttProfile;
     this.glossary = glossary;
     this.callbacks = callbacks;
     this.configuredLanguage = options.transcriptionLanguage || "zh";
+    this.previewWanted = options.livePreview === true;
   }
 
   private effectiveLanguage() {
@@ -261,6 +285,11 @@ export class MeetingRecorder {
   private positionMs() {
     const now = this.pausedAt ?? performance.now();
     return this.timelineBaseMs + Math.max(0, Math.round(now - (this.startedAt ?? now) - this.pausedMs));
+  }
+
+  /** 会议时间轴上的当前位置，收录的画面与转写共用。 */
+  get timelineMs() {
+    return this.positionMs();
   }
 
   /** 本次录音在会议时间轴上的起点（start() 成功后有效）。 */
@@ -331,6 +360,8 @@ export class MeetingRecorder {
       }
       if (this.startCancelled) throw new Error("录音启动已取消。");
       this.startLevelMeter();
+      void this.startPreview();
+      void this.startSpeakers();
       return session;
     } catch (error) {
       for (const binding of this.bindings) {
@@ -379,11 +410,14 @@ export class MeetingRecorder {
           binding.archive.pause();
         }
         this.attachAnalyser(binding);
+        this.tap(binding);
         this.setSystemAudioActive(true);
         audioTracks[0]?.addEventListener("ended", () => {
           if (this.stopTranscription) return;
           binding.timelineDrift = true;
           this.analysers.delete("system");
+          this.taps?.detach("system");
+          this.tapped.delete("system");
           this.setSystemAudioActive(false);
           this.callbacks.onWarning("系统音频采集已中断，将继续录制麦克风。");
         }, { once: true });
@@ -563,7 +597,7 @@ export class MeetingRecorder {
   /**
    * 转写循环：每轮独立录一个自包含块（录满 5 秒后在说话停顿处结束，最长 12 秒），
    * 立刻送主进程转写（不落盘、用完即弃）。
-   * 等待期间只跟踪待补转区间，识别出文字后才进入界面；
+   * 等待期间只跟踪待补转区间，界面由独立预览和实际识别结果驱动；
    * 瞬时失败按 1.5s/5s/15s 退避多轮重试，仍失败才告警并留空该块（按序提交不受影响）。
    * 暂停期间只休眠不采集；块时间戳换算为相对会议起点，供转写段落排序与播放器同步。
    */
@@ -576,14 +610,21 @@ export class MeetingRecorder {
         continue;
       }
       const startMs = this.positionMs();
+      const previewKey = previewBlockKey(track, startMs);
+      this.openChunkStarts.set(track, startMs);
+      this.preview?.scheduler.begin(track, startMs);
       const chunk = await this.captureStandaloneChunk(track, stream);
+      this.openChunkStarts.delete(track);
+      this.preview?.scheduler.seal(track);
       if (this.discardLateTranscriptions) break;
-      if (!chunk.blob?.size || chunk.endMs <= startMs) continue;
+      if (!chunk.blob?.size || chunk.endMs <= startMs) {
+        this.preview?.scheduler.settle(previewKey);
+        continue;
+      }
       this.noteCaptureGap(binding, startMs);
       const { blob, endMs } = chunk;
       binding.coveredThroughMs = endMs;
       const sequence = state.issued++;
-      const previewKey = `${track}-${sequence}-${startMs}`;
       this.uncoveredChunks.set(previewKey, { track, offsetMs, startMs, endMs });
       const profileId = this.sttProfile?.id;
       const language = this.effectiveLanguage();
@@ -864,7 +905,9 @@ export class MeetingRecorder {
   private releaseLiveGate({ flush = false } = {}) {
     if (this.discardLateTranscriptions) return;
     const now = performance.now();
-    const { segments } = this.liveGate.release(this.gatedTracks(), now, { flush });
+    const { segments, settledPreviewKeys } = this.liveGate.release(this.gatedTracks(), now, { flush });
+    // 撤掉预览与定稿上屏在同一次同步调用里，界面上是原地换字。
+    for (const key of settledPreviewKeys) this.preview?.scheduler.settle(key);
     for (const segment of segments) this.callbacks.onTranscript(segment);
     if (this.liveGateTimer !== null) {
       window.clearTimeout(this.liveGateTimer);
@@ -940,6 +983,130 @@ export class MeetingRecorder {
     }
   }
 
+  /** 录音中开关「边说边出字」。 */
+  setLivePreview(enabled: boolean) {
+    if (enabled === this.previewWanted) return;
+    this.previewWanted = enabled;
+    if (enabled) void this.startPreview();
+    else void this.closePreview();
+  }
+
+  /** 开始预览。没装本机模型、设备不支持或中途出错都只是没有预览，不影响录音和转写。 */
+  private async startPreview() {
+    if (!this.previewWanted || this.preview || this.stopTranscription) return;
+    try {
+      const { available } = await api.transcription.startPreview({ meetingId: this.meeting.id });
+      if (!available || !this.previewWanted || this.preview || this.stopTranscription) return;
+      this.preview = {
+        scheduler: new LivePreviewScheduler({
+          recognize: (samples) => api.transcription.preview({ meetingId: this.meeting.id, samples }),
+          publish: (entries) => this.callbacks.onPreview?.(entries),
+          onGiveUp: (reason) => {
+            console.warn("[live-preview] 本场停止预览：", reason);
+            void this.closePreview();
+          }
+        })
+      };
+      this.callbacks.onPreview?.([]);
+      for (const [track, openSince] of this.openChunkStarts) {
+        if (this.positionMs() - openSince < PREVIEW_JOIN_MS) this.preview.scheduler.begin(track, openSince);
+      }
+      for (const binding of this.bindings) this.tap(binding);
+    } catch (error) {
+      console.warn("[live-preview] 预览没有启动：", error instanceof Error ? error.message : error);
+      void this.closePreview();
+    }
+  }
+
+  /** 开始取这条音轨的采样；预览和分人都没开时不取。 */
+  private tap(binding: RecorderBinding) {
+    const { track } = binding;
+    if ((!this.preview && !this.speakers) || !binding.stream.active || this.tapped.has(track)) return;
+    const taps = this.taps ??= new PcmTaps();
+    this.tapped.add(track);
+    taps.attach(track, binding.stream, (frame) => {
+      this.preview?.scheduler.push(track, frame);
+      this.feedSpeakers(track, frame);
+    }).catch((error: unknown) => {
+      if (this.taps !== taps) return;
+      console.warn("[pcm-tap] 取音频失败：", error instanceof Error ? error.message : error);
+      this.closeSpeakers();
+      void this.closePreview();
+    });
+  }
+
+  private async releaseTaps() {
+    if (this.preview || this.speakers) return;
+    const { taps } = this;
+    this.taps = null;
+    this.tapped.clear();
+    await taps?.close();
+  }
+
+  /** 边录边分清谁在说话：线下会议听麦克风，线上会议听远端。没有就沿用逐块标注。 */
+  private async startSpeakers() {
+    const track = this.meeting.mode === "online" ? "system" : "microphone";
+    try {
+      const { available } = await api.transcription.startSpeakers({ meetingId: this.meeting.id, track });
+      if (!available || this.speakers || this.stopTranscription) return;
+      this.speakers = {
+        track, frames: [], length: 0, atMs: 0,
+        unsubscribe: api.transcription.onSpeakerActivity((activity) => {
+          if (activity.meetingId !== this.meeting.id) return;
+          if (activity.ended) this.closeSpeakers();
+          else this.callbacks.onSpeakers?.(activity);
+        })
+      };
+      this.callbacks.onSpeakersStart?.(track, () => this.positionMs());
+      for (const binding of this.bindings) this.tap(binding);
+    } catch (error) {
+      console.warn("[live-speakers] 没有启动：", error instanceof Error ? error.message : error);
+    }
+  }
+
+  private feedSpeakers(track: CaptureTrack, frame: Float32Array) {
+    const feed = this.speakers;
+    if (feed?.track !== track) return;
+    if (this.paused || this.stopTranscription || (track === "system" && this.systemAudioMuted)) return this.sendSpeakers();
+    if (!feed.length) feed.atMs = Math.max(0, this.positionMs() - Math.round(frame.length / 16));
+    feed.frames.push(frame);
+    feed.length += frame.length;
+    if (feed.length >= SPEAKER_FEED_SAMPLES) this.sendSpeakers();
+  }
+
+  private sendSpeakers(final = false) {
+    const feed = this.speakers;
+    if (!feed || (!feed.length && !final)) return;
+    const samples = new Float32Array(feed.length);
+    let offset = 0;
+    for (const frame of feed.frames) {
+      samples.set(frame, offset);
+      offset += frame.length;
+    }
+    feed.frames = [];
+    feed.length = 0;
+    api.transcription.pushSpeakers({ meetingId: this.meeting.id, samples, atMs: feed.atMs, final }).then(({ active }) => {
+      if (!active && this.speakers === feed) this.closeSpeakers();
+    }, () => { if (this.speakers === feed) this.closeSpeakers(); });
+  }
+
+  private closeSpeakers() {
+    if (!this.speakers) return;
+    this.speakers.unsubscribe();
+    this.speakers = null;
+    this.callbacks.onSpeakers?.(null);
+    void this.releaseTaps();
+  }
+
+  private async closePreview() {
+    const preview = this.preview;
+    this.preview = null;
+    if (!preview) return;
+    preview.scheduler.close();
+    this.callbacks.onPreview?.(null);
+    await this.releaseTaps();
+  }
+
   /** 启动 rAF 电平表：每条轨接一个 AnalyserNode，按 RMS 计算输入电平（×4.5 增益后截断到 1）。 */
   private startLevelMeter() {
     if (!this.audioContext || this.audioContext.state === "closed") this.audioContext = new AudioContext();
@@ -1013,6 +1180,8 @@ export class MeetingRecorder {
     }
     this.analysers.clear();
     this.setSystemAudioActive(false);
+    this.closeSpeakers();
+    await this.closePreview();
     await this.audioContext?.close().catch(() => {});
     return api.recordings.abort({
       meetingId: this.meeting.id,
@@ -1029,6 +1198,8 @@ export class MeetingRecorder {
   async stop(durationSeconds: number, flushTranscript?: () => Promise<void>) {
     this.pausedAt ??= performance.now();
     const endMs = this.positionMs();
+    // 剩下的声音先送去判断，最后一句的转写要用。
+    this.sendSpeakers(true);
     this.stopTranscription = true;
     this.wakeCaptureLoops();
     // 立即停掉正在采集的 8 秒转写块：否则收尾还要白等它自然结束。
@@ -1064,6 +1235,8 @@ export class MeetingRecorder {
     }
     this.releaseLiveGate({ flush: true });
     this.discardLateTranscriptions = true;
+    this.closeSpeakers();
+    await this.closePreview();
     if (this.liveGateTimer !== null) window.clearTimeout(this.liveGateTimer);
     this.callbacks.onTranscriptionQueue(0);
     if (this.backlogTimer !== null) window.clearTimeout(this.backlogTimer);

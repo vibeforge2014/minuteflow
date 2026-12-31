@@ -29,7 +29,9 @@ const DEFAULTS = {
   /** 省略 thinking 就不思考、需要显式打开自适应思考的 Claude 版本。 */
   adaptiveThinking: false,
   /** 原生协议必须填写的输出上限；思考内容也计入其中，所以会思考的模型要留足。 */
-  maxOutput: LEGACY_MAX_OUTPUT
+  maxOutput: LEGACY_MAX_OUTPUT,
+  /** 能否在本应用使用的接口上流式调用工具。只对官方文档写明的模型打开，其余走本机检索。 */
+  tools: false
 };
 
 function claudeCapabilities(name) {
@@ -41,7 +43,8 @@ function claudeCapabilities(name) {
     effort: version >= 4.55 || (match[1] === "opus" && version >= 4.45) ? sameEffort : null,
     schema: version >= 4.45,
     adaptiveThinking: version >= 4.55 && version < 5,
-    maxOutput: version >= 4.55 ? 64_000 : version >= 4.45 ? 32_000 : LEGACY_MAX_OUTPUT
+    maxOutput: version >= 4.55 ? 64_000 : version >= 4.45 ? 32_000 : LEGACY_MAX_OUTPUT,
+    tools: version >= 4
   };
 }
 
@@ -55,7 +58,9 @@ function geminiCapabilities(name) {
     // Gemini 3 Pro 预览版只有低、高两档。
     effort: version < 3 ? null : /gemini-3-pro/.test(name) ? lowOrHigh : sameEffort,
     schema: version >= 2.5,
-    maxOutput: version >= 2.5 ? 64_000 : LEGACY_MAX_OUTPUT
+    maxOutput: version >= 2.5 ? 64_000 : LEGACY_MAX_OUTPUT,
+    // 官方只在 gemini-3.6-flash 的页面写明支持；调用结果必须连同 thoughtSignature 原样带回，否则返回 400。
+    tools: version >= 3.55
   };
 }
 
@@ -67,8 +72,17 @@ const COMPATIBLE_FAMILIES = [
   [/^kimi-k2/, { sampling: false }],
   [/^glm-(?:5\.[2-9]|[6-9])/, { effort: lowOrHigh }],
   [/^minimax-m/, { sampling: false }],
-  [/^qwen(?:4-max|3\.[78]-(?:plus|max|flash))/, { schema: true }]
+  // 官方档位是 low / high / xhigh，没有 medium。
+  [/^qwen4-max/, { effort: lowOrHigh, schema: true }],
+  [/^qwen3\.[78]-(?:plus|max|flash)/, { schema: true }]
 ];
+
+/**
+ * 官方文档写明支持 Chat Completions 工具调用的模型。没有列入的原因：
+ *   - GPT-6.1 Terra / Sol、GPT-6 Astra：工具只能走 Responses API；GPT-6 Sol / Luna 要关掉思考才行；
+ *   - MiniMax：接口文档列出了 tools，但没有说明流式返回的格式。
+ */
+const COMPATIBLE_TOOL_MODELS = /^(?:deepseek-flash|kimi-k3|glm-(?:5\.[3-9]|[6-9])|qwen-plus|qwen3|qwen4-max|doubao-seed-2-0-lite)/;
 
 /** 模型档案对应的请求能力。 */
 export function modelCapabilities(profile) {
@@ -80,5 +94,5 @@ export function modelCapabilities(profile) {
   if (name.includes("claude")) return { ...DEFAULTS, sampling: claudeCapabilities(name).sampling };
   if (name.includes("gemini")) return { ...DEFAULTS, sampling: geminiCapabilities(name).sampling };
   const family = COMPATIBLE_FAMILIES.find(([pattern]) => pattern.test(name));
-  return family ? { ...DEFAULTS, ...family[1] } : DEFAULTS;
+  return { ...DEFAULTS, ...family?.[1], tools: COMPATIBLE_TOOL_MODELS.test(name) };
 }

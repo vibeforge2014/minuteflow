@@ -6,7 +6,7 @@
  * 下方的文字纪要照常可读，不会白屏。图形一律原生 SVG / CSS 绘制，不引入图表依赖。
  */
 import { Component, useId, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Check } from "@phosphor-icons/react";
+import { CaretRight, Check } from "@phosphor-icons/react";
 import {
   METRIC_KIND_LABELS,
   deriveMetricViews,
@@ -21,6 +21,7 @@ import {
   type SummaryMetric
 } from "../../shared/minutes-structure.mjs";
 import type { ActionItem, MeetingSummary, TranscriptSegment } from "../types";
+import { useEvidence } from "../hooks/useEvidence";
 import { MinutesSource, type MinutesSourceJump } from "./MinutesSections";
 import "./minutes-structure.css";
 
@@ -47,13 +48,6 @@ export class MinutesVisualBoundary extends Component<{ label: string; children: 
 }
 
 /** 段落 id → 原文时间，供图形元素回链转写。 */
-function useSegmentLookup(transcript: TranscriptSegment[]) {
-  return useMemo(() => {
-    const byId = new Map(transcript.filter((segment) => segment.status === "final").map((segment) => [segment.id, segment]));
-    return (segmentId?: string) => (segmentId ? byId.get(segmentId) : undefined);
-  }, [transcript]);
-}
-
 function activateOnKey(event: KeyboardEvent, action: () => void) {
   if (event.key === "Enter" || event.key === " ") {
     event.preventDefault();
@@ -150,7 +144,7 @@ function MindMapView({ map, transcript, onJump, onReveal }: {
   onJump: MinutesSourceJump;
   onReveal(target: MinutesRevealTarget): void;
 }) {
-  const lookup = useSegmentLookup(transcript);
+  const evidence = useEvidence(transcript);
   const layout = useMemo(() => {
     const rootWidth = measureLabel(map.root, MAP_ROOT_FONT);
     const branchWidths = map.branches.map((branch) => measureLabel(branchLabel(branch), MAP_FONT));
@@ -231,9 +225,9 @@ function MindMapView({ map, transcript, onJump, onReveal }: {
                 </text>
               </g>
               {leaves.map(({ leaf, y: leafY, width: leafWidth }, leafIndex) => {
-                const source = lookup(leaf.evidenceSegmentId);
+                const source = evidence(leaf.evidenceSegmentId);
                 const action = source
-                  ? () => onJump(source.startMs, source.id)
+                  ? () => onJump(source.ms, source.id)
                   : leaf.more && target ? () => onReveal(target) : null;
                 return (
                   <g
@@ -242,11 +236,11 @@ function MindMapView({ map, transcript, onJump, onReveal }: {
                     transform={`translate(${layout.leafX} ${leafY - (MAP_NODE_HEIGHT - 4) / 2})`}
                     role={action ? "button" : undefined}
                     tabIndex={action ? 0 : undefined}
-                    aria-label={action ? (source ? `查看「${leaf.label}」的转写原文 ${formatClock(source.startMs)}` : `查看「${branch.label}」全部小结`) : undefined}
+                    aria-label={action ? (source ? `查看「${leaf.label}」的转写原文 ${formatClock(source.ms)}` : `查看「${branch.label}」全部小结`) : undefined}
                     onClick={action ?? undefined}
                     onKeyDown={action ? (event) => activateOnKey(event, action) : undefined}
                   >
-                    <title>{source ? `${leaf.label} · ${formatClock(source.startMs)}` : leaf.label}</title>
+                    <title>{source ? `${leaf.label} · ${formatClock(source.ms)}` : leaf.label}</title>
                     <rect width={leafWidth} height={MAP_NODE_HEIGHT - 4} rx={(MAP_NODE_HEIGHT - 4) / 2} />
                     <text x={MAP_PAD_X} y={(MAP_NODE_HEIGHT - 4) / 2}>{leaf.label}</text>
                   </g>
@@ -360,12 +354,11 @@ export function MinutesMetrics({ metrics, transcript, onJump }: {
   onJump: MinutesSourceJump;
 }) {
   const views = useMemo(() => deriveMetricViews(metrics), [metrics]);
-  const lookup = useSegmentLookup(transcript);
+  const evidence = useEvidence(transcript);
   if (!views.total) return null;
-  const source = (metric: SummaryMetric) => {
-    const segment = lookup(metric.evidenceSegmentId);
-    return <MinutesSource ms={segment?.startMs} segmentId={segment?.id} onJump={onJump} />;
-  };
+  const source = (metric: SummaryMetric) => (
+    <MinutesSource source={evidence(metric.evidenceSegmentId)} statement={[metric.entity, metric.metric, metric.raw].filter(Boolean).join(" ")} onJump={onJump} />
+  );
 
   return (
     <section className="minutes-metrics" aria-label="关键数据">
@@ -481,22 +474,26 @@ export function actionTransitionName(id: string) {
 
 const STATUS_LABELS: Record<ActionItem["status"], string> = { todo: "未开始", in_progress: "进行中", done: "已完成" };
 
-export function ActionBoard({ items, transcript, onJump, onToggleDone }: {
+export function ActionBoard({ items, transcript, onJump, onToggleDone, onOpenPerson }: {
   items: ActionItem[];
   transcript: TranscriptSegment[];
   onJump: MinutesSourceJump;
   onToggleDone(item: ActionItem): void;
+  /** 点开一个人：他答应的、问他还没回答的。 */
+  onOpenPerson?(name: string): void;
 }) {
   const groups = useMemo(() => groupActionsByOwner(items), [items]);
-  const lookup = useSegmentLookup(transcript);
+  const evidence = useEvidence(transcript);
   return (
     <div className="action-board">
       {groups.map((group) => (
         <section key={group.owner} className={`action-board__lane ${group.pending ? "is-pending" : ""}`} aria-label={`${group.owner}的行动项`}>
-          <header><h3>{group.owner}</h3><span>{group.items.length}</span></header>
+          <header>
+            <h3>{group.pending || !onOpenPerson ? group.owner : <button type="button" onClick={() => onOpenPerson(group.owner)}>{group.owner}<CaretRight size={11} weight="bold" aria-hidden="true" /></button>}</h3>
+            <span>{group.items.length}</span>
+          </header>
           <ul>
             {group.items.map((item) => {
-              const segment = item.evidenceSegmentIds?.map((id) => lookup(id)).find(Boolean);
               return (
                 <li
                   key={item.id}
@@ -517,7 +514,7 @@ export function ActionBoard({ items, transcript, onJump, onToggleDone }: {
                   <div className="action-card__meta">
                     <span className={`action-card__due ${!item.dueDate || item.dueDate === "待确认" ? "is-pending" : ""}`}>{item.dueDate || "待确认"}</span>
                     <span className={`status status--${item.status}`}>{STATUS_LABELS[item.status] ?? STATUS_LABELS.todo}</span>
-                    <MinutesSource ms={segment?.startMs} segmentId={segment?.id} onJump={onJump} />
+                    <MinutesSource source={evidence(item.evidenceSegmentIds)} statement={item.title} onJump={onJump} />
                   </div>
                 </li>
               );

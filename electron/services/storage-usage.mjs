@@ -3,6 +3,7 @@
  *
  * 磁盘布局（userData 下）：
  *   data/meetings.sqlite(+wal/shm)      会议文字：逐字稿、纪要、笔记、声纹、词表
+ *   meetings/<meetingId>/pages/         收录的画面与照片（JPEG）
  *   meetings/<meetingId>/audio/         录音分轨、线上会议回放混音、导入原件与播放副本
  *   models/whisper/                     Whisper 单文件模型 + 说话人分离/声纹 ONNX
  *   models/asr/<catalogId>/             SenseVoice / Paraformer 等多文件模型
@@ -182,6 +183,7 @@ export async function collectMeetingUsage(meetingsRoot, rows) {
   const orphans = [];
   const chunkLeftovers = [];
   const audioBytes = new Map();
+  const pageBytes = new Map();
   await mapLimit(entries, 8, async (entry) => {
     const directory = path.join(meetingsRoot, entry.name);
     if (!known.has(entry.name)) {
@@ -197,8 +199,9 @@ export async function collectMeetingUsage(meetingsRoot, rows) {
       else total += size;
     }
     audioBytes.set(entry.name, total);
+    pageBytes.set(entry.name, await pathSize(path.join(directory, "pages")));
   });
-  const meetings = rows.map((row) => ({ ...row, audioBytes: audioBytes.get(row.id) ?? 0 }));
+  const meetings = rows.map((row) => ({ ...row, audioBytes: audioBytes.get(row.id) ?? 0, pageBytes: pageBytes.get(row.id) ?? 0 }));
   return { meetings, orphans, chunkLeftovers };
 }
 

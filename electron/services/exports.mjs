@@ -7,11 +7,15 @@
  * 副作用：系统保存/打开对话框、写导出文件（PDF 借助隐藏窗口 printToPDF）。
  */
 import { BrowserWindow, dialog } from "electron";
-import { copyFile, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import { Document, HeadingLevel, Packer, Paragraph, Table, TableCell, TableRow, TextRun, WidthType } from "docx";
+import { Document, HeadingLevel, ImageRun, Packer, Paragraph, Table, TableCell, TableRow, TextRun, WidthType } from "docx";
 import JSZip from "jszip";
-import { exportNameSuffix, formatTime, markdown, printDocumentHtml, structuredExport, subtitle } from "./formatters.mjs";
+import { agendaLines } from "../../shared/agenda.mjs";
+import { carriedOverLines } from "../../shared/carried-over.mjs";
+import { exportPages } from "../../shared/meeting-pages.mjs";
+import { citedPages, exportNameSuffix, formatTime, markdown, printDocumentHtml, structuredExport, subtitle } from "./formatters.mjs";
 
 /** HTML 转义，防止会议内容中的尖括号破坏 PDF 导出页面结构。 */
 const escapeHtml = (value) => String(value)
@@ -62,7 +66,7 @@ const printHtml = (meeting, options = {}) => printDocumentHtml(meeting, options)
  * options.scope / includeTimestamps / includeSpeakers 与 Markdown 导出同一套语义：
  * 「纪要文档」只含纪要，「原文转写」只含逐字稿并可按需去掉时间戳或发言人前缀。
  */
-async function docxBuffer(meeting, options = {}) {
+async function docxBuffer(meeting, options = {}, readPage = async () => null) {
   const scope = options.scope === "summary" || options.scope === "transcript" ? options.scope : "all";
   const includeTimestamps = options.includeTimestamps !== false;
   const includeSpeakers = options.includeSpeakers !== false;
@@ -114,29 +118,34 @@ async function docxBuffer(meeting, options = {}) {
         children.push(new Paragraph({ text: note, bullet: { level: 0 } }));
       }
     }
-    if (meeting.summary?.discussionSections?.length) {
-      children.push(new Paragraph({ text: "分议题纪要", heading: HeadingLevel.HEADING_1 }));
-      // 模型可能只给表格不给要点，或混进 null：只跳过坏的那条，不让整份 Word 导出失败。
-      for (const chapter of meeting.summary.discussionSections) {
-        if (!chapter || typeof chapter !== "object") continue;
-        const { title, points, table: sectionTable } = chapter;
-        children.push(new Paragraph({ text: String(title ?? ""), heading: HeadingLevel.HEADING_2 }));
-        if (Array.isArray(sectionTable?.columns) && Array.isArray(sectionTable?.rows)) children.push(table(sectionTable.columns, sectionTable.rows));
-        for (const point of Array.isArray(points) ? points : []) {
-          if (!point || typeof point !== "object") continue;
-          const { heading, text } = point;
-          children.push(new Paragraph({ text: heading ? `${heading}：${text ?? ""}` : String(text ?? ""), bullet: { level: 0 } }));
-        }
-      }
+    for (const chapter of structured.chapters) {
+      children.push(new Paragraph({ text: chapter.title, heading: HeadingLevel.HEADING_1 }));
+      if (chapter.table) children.push(table(chapter.table.columns, chapter.table.rows));
+      for (const text of chapter.points) children.push(new Paragraph({ text, bullet: { level: 0 } }));
     }
     // 与 Markdown 预览保持同一组章节：少一段就会让「预览看到的」和「Word 里有的」不一致。
-    section("会议目标", meeting.goals);
+    section("议程", agendaLines(meeting.goals, meeting.summary?.agenda));
     section("我的记录", meeting.notes);
     section("已确认决策", structured.decisions);
     section("行动项", structured.actionItems);
+    section("上次遗留", carriedOverLines(meeting.summary));
     section("未决问题", structured.openQuestions);
     section("风险", meeting.summary?.risks);
     section("下一步", meeting.summary?.nextSteps);
+  }
+  if (options.includePages && scope !== "transcript") {
+    const attached = citedPages(meeting);
+    if (attached.length) children.push(new Paragraph({ text: "引用的画面", heading: HeadingLevel.HEADING_1 }));
+    for (const page of attached) {
+      const data = await readPage(page);
+      if (!data) continue;
+      // Word 正文宽约 600 像素，竖拍的照片再按高度收一次。
+      const scale = Math.min(600 / page.width, 460 / page.height, 1);
+      children.push(
+        new Paragraph({ keepNext: true, children: [new ImageRun({ type: "jpg", data, transformation: { width: Math.round(page.width * scale), height: Math.round(page.height * scale) } })] }),
+        new Paragraph({ children: [new TextRun({ text: `${page.title}（${formatTime(page.startMs)}）`, size: 18, color: "6B7079" })] })
+      );
+    }
   }
   if (scope !== "summary") {
     section("完整转录", meeting.transcript.map((item) => {
@@ -157,6 +166,7 @@ async function docxBuffer(meeting, options = {}) {
  * @param {string} format md/txt/srt/vtt/json/docx/pdf/zip/audio/visual-png
  * @param {BrowserWindow} parentWindow 对话框的父窗口
  * @param {Array<{path: string, label?: string}|string>} audioFiles 随导出携带的音频（可带轨道名）
+ * @param {object[]} storedPages 这场会议收录的画面（库里的行，含 filePath）
  * @returns {Promise<{canceled: boolean, filePath?: string, filePaths?: string[]}>}
  */
 /**
@@ -196,7 +206,12 @@ export function siblingAudioPath(primaryPath, file, index) {
   return `${base}-${file.label || index + 1}${extension}`;
 }
 
-export async function exportMeeting(meeting, format, parentWindow, audioFiles = [], options = {}) {
+export async function exportMeeting(input, format, parentWindow, audioFiles = [], options = {}, storedPages = []) {
+  const files = new Map(storedPages.map((page) => [page.id, page.filePath]));
+  // 画面以库里的为准，不用渲染层传来的。
+  const meeting = { ...input, pages: exportPages(storedPages) };
+  if (!meeting.pages.length) delete meeting.pages;
+  const readPage = (page) => readFile(files.get(page.id)).catch(() => null);
   const audio = normalizeAudioFiles(audioFiles);
   const primaryAudio = audio[0];
   if (format === "audio" && !primaryAudio) throw new Error("这场会议没有可导出的录音文件。");
@@ -232,12 +247,20 @@ export async function exportMeeting(meeting, format, parentWindow, audioFiles = 
     return { canceled: false, filePath: written[0], filePaths: written };
   } else if (format === "pdf") {
     const window = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
-    await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(printHtml(meeting, options))}`);
-    const buffer = await window.webContents.printToPDF({ printBackground: true, pageSize: "A4" });
-    window.destroy();
-    await writeFile(result.filePath, buffer);
+    // 带图片的页面放不进 data 地址（有长度上限），先写到临时目录再打开。
+    const workspace = await mkdtemp(path.join(tmpdir(), "minuteflow-export-"));
+    try {
+      if (options.includePages) for (const page of citedPages(meeting)) await copyFile(files.get(page.id), path.join(workspace, page.file)).catch(() => {});
+      const document = path.join(workspace, "document.html");
+      await writeFile(document, printHtml(meeting, { ...options, pageHref: (page) => page.file }), "utf8");
+      await window.loadFile(document);
+      await writeFile(result.filePath, await window.webContents.printToPDF({ printBackground: true, pageSize: "A4" }));
+    } finally {
+      window.destroy();
+      await rm(workspace, { recursive: true, force: true }).catch(() => {});
+    }
   } else if (format === "docx") {
-    await writeFile(result.filePath, await docxBuffer(meeting, options));
+    await writeFile(result.filePath, await docxBuffer(meeting, options, readPage));
   } else if (format === "srt" || format === "vtt") {
     await writeFile(result.filePath, subtitle(meeting, format, options), "utf8");
   } else if (format === "json") {
@@ -251,9 +274,20 @@ export async function exportMeeting(meeting, format, parentWindow, audioFiles = 
       const contents = await readFile(file.path).catch(() => null);
       if (contents) zip.file(`audio/${path.basename(file.path)}`, contents);
     }
+    for (const page of meeting.pages ?? []) {
+      const contents = await readPage(page);
+      if (contents) zip.file(`画面/${page.file}`, contents);
+    }
     await writeFile(result.filePath, await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" }));
   } else {
-    await writeFile(result.filePath, markdown(meeting, options), "utf8");
+    const attached = options.includePages && options.scope !== "transcript" ? citedPages(meeting) : [];
+    const folder = `${path.basename(result.filePath, path.extname(result.filePath))}-画面`;
+    if (attached.length) {
+      const directory = path.join(path.dirname(result.filePath), folder);
+      await mkdir(directory, { recursive: true });
+      for (const page of attached) await copyFile(files.get(page.id), path.join(directory, page.file)).catch(() => {});
+    }
+    await writeFile(result.filePath, markdown(meeting, { ...options, pageHref: (page) => `${folder}/${page.file}` }), "utf8");
   }
   return { canceled: false, filePath: result.filePath };
 }

@@ -89,7 +89,7 @@ jobs:
             if [ "$SIGNED_RELEASE" = "1" ]; then
               echo "本版本的 macOS 构建已完成签名与公证。"
             else
-              echo "macOS 首次打开若被系统拦截，请在「系统设置 → 隐私与安全性」中允许；Windows 可能出现 SmartScreen 提示。"
+              echo "Windows 版首次运行时可能出现 SmartScreen 提示。"
             fi
             echo
             changelog_body="$(node -e '
@@ -116,30 +116,12 @@ jobs:
               --notes-file "$notes"
           fi
 
-      - name: Update website macOS manifest
-        env:
-          RELEASE_TAG: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          release_version="${RELEASE_TAG#v}"
-          git fetch origin main
-          git checkout main
-          git pull --ff-only origin main
-          node scripts/write-release-manifest.mjs \
-            --version "$release_version" \
-            --dmg "release/MinuteFlow-${release_version}-macOS-arm64.dmg" \
-            --published-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          if git diff --quiet -- public/releases/latest-macos.json; then
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add public/releases/latest-macos.json
-          git commit -m "更新 macOS 官网更新清单 ${RELEASE_TAG}"
-          git push origin main
-
-      # GITHUB_TOKEN 的推送不会触发新的 workflow（防递归），显式派发站点部署。
-      - name: Trigger site deploy
+      # GITHUB_TOKEN 创建的 Release 不会触发 published 工作流。等安装包上传并校验后，
+      # 由同步任务统一更新两端清单和自动更新源，避免清单先指向尚不存在的文件。
+      - name: Sync installers and update feeds
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh workflow run deploy-site.yml --repo "$GITHUB_REPOSITORY"
+          RELEASE_TAG: ${{ inputs.version }}
+        run: |
+          gh workflow run sync-release-assets.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f version="${RELEASE_TAG#v}" -f sync_origin=false

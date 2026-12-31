@@ -1,11 +1,14 @@
 /** transcription:* IPC 通道。由 ipc/index.mjs 统一注册，全部经 trustedHandle 校验发送方。 */
 import { resolveTranscriptionLanguage } from "../../shared/transcription-options.mjs";
+import { screenTerms } from "../../shared/meeting-pages.mjs";
 import { randomUUID } from "node:crypto";
 import {
   listMeetingAudioAssets,
+  listMeetingPages,
   listModelProfiles,
   loadMeeting,
-  saveMeeting
+  saveMeeting,
+  saveSpeechTiming
 } from "../database.mjs";
 import { resolveProfile } from "../services/import-profiles.mjs";
 import { readSecret } from "../services/secrets.mjs";
@@ -30,15 +33,27 @@ import { retranscribeSingleSegment } from "../services/segment-retranscribe.mjs"
 import { transcribeWithAppleSpeech } from "../services/apple-speech.mjs";
 import { managedFfmpegPath } from "../services/local-models.mjs";
 import { requireLicense } from "../services/licensing.mjs";
+import { decodeLivePreview, startLivePreview } from "../services/live-preview.mjs";
+import { labelLiveSpeakers, nameLiveSpeaker, pushLiveSpeakers, startLiveSpeakers } from "../services/live-speakers.mjs";
+import { timingFromResult } from "../services/speech-timing.mjs";
 import { getLiveDiarizationSession } from "../services/live-diarization-runtime.mjs";
 import { splitTimedTranscriptText } from "../services/transcript-grouping.mjs";
 import {
+  localModelDirectory,
   transcribeLocally,
   LOCAL_TRANSCRIPTION_TRANSPORTS,
   resolveLocalTranscriptionProfile
 } from "../app/local-transcription.mjs";
 import { assertUuid, trustedHandle } from "../app/guards.mjs";
 import { loadPreferences } from "../app/preferences.mjs";
+import { recordingFiles } from "../app/state.mjs";
+
+/** 预览只服务于正在录音的会议；能录音就已经过授权检查，不再逐次验证。 */
+function assertRecording(meetingId) {
+  assertUuid(meetingId, "会议 ID");
+  for (const record of recordingFiles.values()) if (record.meetingId === meetingId && !record.closing) return;
+  throw new Error("这场会议没有在录音。");
+}
 
 export function registerTranscriptionIpc() {
   // transcription:chunk — 对一小段音频执行转录（付费功能）：本地 transport 先做就绪
@@ -143,8 +158,13 @@ export function registerTranscriptionIpc() {
         payload.previousText ?? ""
       );
     }
+    // 逐字时间取自改字之前的结果；按说话人切段时再和改过的文字逐字对齐。
+    const filtered = filterTranscriptionResult(rawResult);
+    const timing = timingFromResult(filtered);
     // 热词归位：读音或拼写与术语对得上的片段改成标准写法，所有引擎共用。
-    const result = withSegmentConfidence(snapTranscriptionResult(filterTranscriptionResult(rawResult), effectiveGlossary, effectiveAliases));
+    // 画面上出现过的专名只在这里用，不进 Whisper 提示词：提示词里的词越多，越容易照抄。
+    const snapTerms = meetingContext ? screenTerms(listMeetingPages(meetingContext.id)) : [];
+    const result = withSegmentConfidence(snapTranscriptionResult(filtered, [...effectiveGlossary, ...snapTerms], effectiveAliases));
     const resolvedLanguage = resolveChunkLanguage({
       configured: engineLanguage,
       resultLanguage: result.language,
@@ -183,13 +203,22 @@ export function registerTranscriptionIpc() {
     // 按 2.2s 子窗检测块内是否有人突然插话，单人块沿用整块高置信聚类，
     // 混合插话块按子窗轮次切分贴标且不污染原质心；任何失败都回退按轨标签。
     let labeledRelative = relativeSegments;
-    if (speakerSession && relativeSegments.length && normalizedWav) {
+    const shiftTiming = (offsetMs) => (timing ? { ...timing, at: timing.at.map((time) => time + offsetMs) } : null);
+    // 正在边录边分清人时直接用它的结果；没有才逐块比声纹。
+    const known = meetingContext ? await labelLiveSpeakers(
+      meetingContext.id, payload.track,
+      relativeSegments.map((segment) => ({ ...segment, startMs: segment.startMs + payload.startMs, endMs: segment.endMs + payload.startMs })),
+      shiftTiming(payload.startMs)
+    ) : null;
+    if (known) {
+      labeledRelative = known.map((segment) => ({ ...segment, startMs: segment.startMs - payload.startMs, endMs: segment.endMs - payload.startMs }));
+    } else if (speakerSession && relativeSegments.length && normalizedWav) {
       try {
         const diarizationProfile = resolveProfile(listModelProfiles(), "diarization");
         const meetingForLabel = diarizationProfile ? loadMeeting(payload.meetingId) : null;
         const diarizedTrack = meetingForLabel?.mode === "offline" ? "microphone" : "system";
         if (diarizationProfile?.options?.embeddingModelPath && meetingForLabel && payload.track === diarizedTrack) {
-          const labeled = await speakerSession.label(prepared.audio, relativeSegments, diarizationProfile.options.embeddingModelPath, payload.track);
+          const labeled = await speakerSession.label(prepared.audio, relativeSegments, diarizationProfile.options.embeddingModelPath, payload.track, timing);
           if (labeled?.length) labeledRelative = labeled;
         }
       } catch (error) {
@@ -197,6 +226,9 @@ export function registerTranscriptionIpc() {
       }
     }
 
+    if (timing && meetingContext) {
+      saveSpeechTiming(meetingContext.id, payload.track, payload.startMs, payload.endMs, shiftTiming(payload.startMs));
+    }
     const segments = labeledRelative.map((fragment) => ({
       ...fragment,
       startMs: payload.startMs + fragment.startMs,
@@ -208,6 +240,38 @@ export function registerTranscriptionIpc() {
       ...(resolvedLanguage ? { language: resolvedLanguage } : {})
     };
   });
+
+  // transcription:preview-start — 录音开始时询问能不能边说边出字；装了 Paraformer 就先载入模型。
+  trustedHandle("transcription:preview-start", (_event, payload) => {
+    assertRecording(payload.meetingId);
+    return startLivePreview({ modelDirectory: localModelDirectory(), profiles: listModelProfiles() });
+  });
+
+  // transcription:preview — 识别正在说的这一块（16 kHz 单声道采样）。只在本机进行，结果不写入会议。
+  trustedHandle("transcription:preview", (_event, payload) => {
+    assertRecording(payload.meetingId);
+    return decodeLivePreview(payload.samples);
+  });
+
+  // transcription:speakers-start — 录音开始时询问能不能边录边分清谁在说话（装了可选模型才行）。
+  trustedHandle("transcription:speakers-start", (event, payload) => {
+    assertRecording(payload.meetingId);
+    return startLiveSpeakers({
+      meetingId: payload.meetingId,
+      track: payload.track,
+      modelPath: resolveProfile(listModelProfiles(), "diarization")?.options?.turnModelPath,
+      transcript: loadMeeting(payload.meetingId)?.transcript,
+      onActivity: (activity) => {
+        if (!event.sender.isDestroyed()) event.sender.send("transcription:speaker-activity", activity ?? { meetingId: payload.meetingId, ended: true });
+      }
+    });
+  });
+
+  // transcription:speakers — 送来刚录到的一小段声音（16 kHz 单声道采样）。只在本机判断，不落盘。
+  trustedHandle("transcription:speakers", (_event, payload) => pushLiveSpeakers(payload.meetingId, payload));
+
+  // transcription:name-speaker — 录音时给一个人写了名字，之后的转写直接用它。
+  trustedHandle("transcription:name-speaker", (_event, payload) => nameLiveSpeaker(payload.meetingId, payload));
 
   // transcription:correct — 对指定会议的定稿转写执行受控 LLM 语义纠错（付费功能）：
   // 结合动态热词与上下文修复同音/术语错别字，带数值与否定极性护栏，保留原稿 rawText。
@@ -299,6 +363,7 @@ export function registerTranscriptionIpc() {
       ffmpegPath,
       hotwords,
       aliases,
+      snapTerms: screenTerms(listMeetingPages(meetingId)),
       language: engineLanguage,
       transcribeWav: async ({ audio, fileName, language, glossary, previousText }) => {
         if (isAppleSpeech) {

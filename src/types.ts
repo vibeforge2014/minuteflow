@@ -8,6 +8,8 @@
 
 import type { TranscriptionComputeMode } from "../shared/transcription-options.mjs";
 import type { ChangelogRelease } from "../shared/changelog.mjs";
+import type { ChatSourceIndex } from "../shared/meeting-chat.mjs";
+import type { OpenItem } from "../shared/carried-over.mjs";
 import type { DecisionEvidence, SummaryMetric } from "../shared/minutes-structure.mjs";
 
 export type { DecisionEvidence, SummaryMetric, SummaryMetricKind } from "../shared/minutes-structure.mjs";
@@ -47,6 +49,21 @@ export interface TranscriptSegment {
   confidence?: number;
   /** 用户手动改过文字：会后精修不会覆盖这一段。 */
   edited?: boolean;
+  /** 用户亲自选过这一段是谁说的：后台重新分人不会覆盖。 */
+  speakerPicked?: boolean;
+}
+
+/** 录音时谁在说话：每约 2 秒来一次，只含这一次新判断出来的部分。 */
+export interface SpeakerActivity {
+  meetingId: string;
+  /** 不再判断：跟不上、没装模型或已结束，回到逐块标注。 */
+  ended?: boolean;
+  track?: "microphone" | "system";
+  /** 已经判断到会议时间轴上的哪一刻。 */
+  throughMs?: number;
+  /** 会上有谁，按开口先后。 */
+  people?: { id: string; name: string }[];
+  turns?: { id: string; startMs: number; endMs: number }[];
 }
 
 /** 会后精修状态推送。done 时附带精修开始时的快照与各音轨精修段落（主进程已保存过一次）。 */
@@ -81,6 +98,8 @@ export interface ActionItem {
   title: string;
   /** 负责人姓名。 */
   owner: string;
+  /** 他自己答应下来的：是哪位发言人。改名后负责人跟着变；用户手填负责人后去掉。 */
+  ownerSpeakerId?: string;
   /** 截止日期。 */
   dueDate: string;
   status: "todo" | "in_progress" | "done";
@@ -135,11 +154,6 @@ export interface VisualSummary {
   providerProfileId?: string;
 }
 
-/** 纪要模板 id：只改归纳视角（提示词关注点），不改变纪要结构。
- * 定义在 shared/summary-templates.mjs，渲染层与主进程共用。
- */
-export type SummaryTemplateId = "general" | "weekly" | "interview" | "retro";
-
 /** 处理质量模式：fast（单次快速）/ standard（自动纠错 + 长会分章提取与综合）/ high（增加独立事实核验与定点修订）。 */
 export type ProcessingQualityMode = "fast" | "standard" | "high";
 
@@ -163,6 +177,175 @@ export interface SummaryPipelineStats {
  * AI 会议纪要：结构化的会议产出，分为主题、要点、决定、行动项、待澄清问题、风险与下一步。
  * stale 表示转写有更新而纪要尚未重新生成；manualLocks 记录用户手动锁定、AI 不得覆盖的字段键。
  */
+export type CarriedOverStatus = "done" | "in_progress" | "not_mentioned";
+
+/** 「上次遗留」的一条：上一场未完成的行动项或未决问题。 */
+export interface CarriedOverItem {
+  /** 行动项沿用上一场里的 id，「标为完成」据此写回。 */
+  id: string;
+  kind: "action" | "question";
+  text: string;
+  owner?: string;
+  dueDate?: string;
+  status: CarriedOverStatus;
+  /** 本场的原文证据；「这次没提到」没有。 */
+  evidenceSegmentId?: string;
+  /** 用户点过「标为完成」。 */
+  resolved?: boolean;
+}
+
+export interface CarriedOverSource {
+  id: string;
+  title: string;
+  scheduledAt: string;
+}
+
+export type SummaryChange = "generate" | "rolling" | "section" | "key-points" | "edit" | "restore";
+
+export type PageKind = "chart" | "diagram" | "whiteboard" | "table" | "slide" | "photo";
+
+/** 读图所得：先存成文字再用。unverified 表示数字或文字在同一页本机认出的字里对不上。 */
+export interface PageReading {
+  kind: PageKind;
+  title: string;
+  facts: Array<{ text: string; unverified?: boolean }>;
+  table?: { columns: string[]; rows: string[][]; unverified?: boolean };
+  model?: string;
+  readAt?: string;
+}
+
+/** 会上展示的一页画面：自动收录的投屏、手动截图，或拍下来的白板照片。 */
+export interface MeetingPage {
+  id: string;
+  meetingId: string;
+  source: "screen" | "shot" | "photo";
+  /** 首次出现的时刻（录音时间轴，毫秒）。 */
+  startMs: number;
+  /** 每次展示的起止；翻走又翻回来会有多段。 */
+  spans: Array<{ startMs: number; endMs: number }>;
+  width: number;
+  height: number;
+  /** 本机认出的文字，及每行在图上的位置（归一化，左上角为原点）。 */
+  text: string;
+  boxes: Array<{ text: string; x: number; y: number; w: number; h: number }>;
+  reading?: PageReading;
+  /** 图片地址，内容更新后随之变化。 */
+  url: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CaptureWindow {
+  id: string;
+  name: string;
+  /** 缩略图与应用图标，data URL。 */
+  thumbnail: string;
+  icon?: string;
+}
+
+export interface CaptureSources {
+  /** denied：没有录屏权限；unsupported：这台设备不能收录窗口。 */
+  status: "ready" | "denied" | "unsupported";
+  /** 能否在本机认字；不能时只提供「截一张」。 */
+  textRecognition: boolean;
+  windows: CaptureWindow[];
+}
+
+export interface AddPageInput {
+  meetingId: string;
+  source: MeetingPage["source"];
+  image: ArrayBuffer;
+  /** 这一页出现的时刻与看到它的时刻（录音时间轴，毫秒）。 */
+  startMs: number;
+  seenMs: number;
+}
+
+export interface AddPageResult {
+  /** new 新的一页；continued 同一页换了新图；back 翻回旧页；same 没有变化；empty 没有可收录的内容；limit 到了页数上限。 */
+  outcome: "new" | "continued" | "back" | "same" | "empty" | "limit";
+  page?: MeetingPage;
+}
+
+/** 搜索命中了画面里的字。 */
+export interface PageSearchHit { meetingId: string; pageId: string; startMs: number; text: string }
+
+/** 被换下来的一份纪要。 */
+export interface SummaryRevision {
+  id: string;
+  /** 是哪个动作换掉了它。 */
+  reason: SummaryChange;
+  createdAt: string;
+  summary: MeetingSummary;
+}
+
+export type SummaryEditField =
+  | "overview" | "keyPoints" | "decisions" | "actionItems" | "openQuestions" | "risks" | "nextSteps"
+  | "sections" | "points";
+
+export interface SummaryEditText {
+  text: string;
+  headline?: string;
+  owner?: string;
+  dueDate?: string;
+  /** 行动项的 id。 */
+  id?: string;
+}
+
+/** 新写的内容从哪里来。none 是找不到出处，minutes 是只换了说法。 */
+export interface SummaryEditSource {
+  kind: "transcript" | "page" | "manual" | "minutes" | "none";
+  id?: string;
+  label?: string;
+  ms?: number;
+}
+
+/** 一条待接受的修改。 */
+export interface SummaryEdit {
+  id: string;
+  action: "rewrite" | "delete" | "merge" | "add";
+  field: SummaryEditField;
+  /** 议题要点所在的议题标题。 */
+  section?: string;
+  before: SummaryEditText[];
+  after?: SummaryEditText;
+  source: SummaryEditSource;
+  /** 找不到出处的数字、人名或日期；非空时不随「全部接受」进纪要。 */
+  unverified: string[];
+  locked?: boolean;
+}
+
+export interface SummaryEditResult {
+  edits: SummaryEdit[];
+  /** 做不到时模型给的一句原因。 */
+  note: string;
+  /** 因为锁定且没被点名而没有动的条数。 */
+  keptLocked: number;
+  partial: boolean;
+}
+
+/** 一条议程谈到了哪一步：没谈到 / 谈过 / 有结论。 */
+export type AgendaStatus = "pending" | "discussed" | "settled";
+
+/** 议程进展，按文字对应 meeting.goals 里的那一条。 */
+export interface AgendaEntry {
+  text: string;
+  status: AgendaStatus;
+  evidenceSegmentId?: string;
+  /** 依据那句话的时间；会后精修换掉段落后仍能跳回原处。 */
+  atMs?: number;
+  /** 用户亲手定的，不再自动改。 */
+  manual?: boolean;
+}
+
+export type OpenItemKind = "agenda" | "action" | "question";
+
+/** 「还差几项」里用户处理掉的一条；answered 表示当场给了答案。 */
+export interface OpenItemDismissal {
+  kind: OpenItemKind;
+  text: string;
+  answered?: boolean;
+}
+
 export interface MeetingSummary {
   overview?: string;
   discussionSections?: {
@@ -192,12 +375,21 @@ export interface MeetingSummary {
   metrics?: SummaryMetric[];
   /** 决策的证据段落（按决策文本寻址，改写或删除决策不会错位）。 */
   decisionEvidence?: DecisionEvidence[];
+  /** 未决问题的证据段落，同样按文本寻址。 */
   questionEvidence?: DecisionEvidence[];
-  changedBy?: "rolling" | "generate";
-  /** 本次纪要采用的模板（缺省视为通用会议），用于在界面上说明归纳视角。 */
-  template?: SummaryTemplateId;
+  /** 议程进展（只在录音中随滚动纪要更新）。 */
+  agenda?: AgendaEntry[];
+  /** 「还差几项」里标为不需要或已当场回答的条目，按文字相似度认，不随滚动更新重新冒出来。 */
+  dismissed?: OpenItemDismissal[];
+  /** 结论等条目出自哪一页画面（按条目文本寻址，pageId 带 page: 前缀）。 */
+  pageEvidence?: { text: string; pageId: string }[];
+  /** 同主题上一场会议留下的事项在本场的下文（会后终稿）；没有上一场时为空。 */
+  carriedOver?: CarriedOverItem[];
+  carriedOverFrom?: CarriedOverSource;
   /** 纪要最近一次生成/更新的时间。 */
   updatedAt?: string;
+  /** 最近一次整体改写是什么动作，用来说明被换下来的那个版本。 */
+  changedBy?: SummaryChange;
   /** 当前纪要由在线模型或本机基础归纳生成。 */
   generationMode?: "online" | "local";
   /** 本次纪要已覆盖到的转录时间点。 */
@@ -216,6 +408,35 @@ export interface MeetingSummary {
   verification?: SummaryVerificationInfo;
   /** 多阶段流水线耗时与调用统计。 */
   pipelineStats?: SummaryPipelineStats;
+}
+
+/** 一次问答读了多少段转写；模型装不下整场会议时 partial 为 true。 */
+export interface ChatReading {
+  included: number;
+  total: number;
+  partial: boolean;
+}
+
+/** 跨会议问答的范围：默认是当前主题，整个会议库要用户主动选。 */
+export type LibraryChatScope = { kind: "topic"; topicId: string } | { kind: "all" };
+
+/** 跨会议问答读过的会议。 */
+export interface LibraryChatMeeting {
+  id: string;
+  title: string;
+  scheduledAt: string;
+}
+
+/** 问答的流式增量。activity / meetings / sources / reset 只在跨会议问答中出现。 */
+export interface ChatDelta {
+  content?: string;
+  reasoning?: string;
+  /** 正在做什么，来自真实的工具调用。 */
+  activity?: string;
+  meetings?: LibraryChatMeeting[];
+  sources?: ChatSourceIndex;
+  /** 前面写的是查资料前的过场话，清掉重新开始。 */
+  reset?: boolean;
 }
 
 /** 侧栏会议主题色标。 */
@@ -270,7 +491,7 @@ export interface Meeting {
   participants: string[];
   /** 标签列表。 */
   tags: string[];
-  /** 会议目标（新建时填写，作为 AI 总结的输入提示）。 */
+  /** 议程，一行一条；会上谈到哪一步记在 summary.agenda。 */
   goals: string[];
   /** 个人笔记条目（每条一段，含重点标记等时间线标注）。 */
   notes: string[];
@@ -338,6 +559,8 @@ export interface ModelProfile {
     segmentationModelPath?: string;
     /** 说话人嵌入模型路径。 */
     embeddingModelPath?: string;
+    /** 可选：直接判断谁在说话的模型（Nemotron 3）。留空沿用原来的分法。 */
+    turnModelPath?: string;
     /** 说话人聚类阈值。 */
     clusteringThreshold?: number;
     /** 接口格式：OpenAI 兼容 / Anthropic 原生 / Gemini 原生；new-api 仅供旧档案迁移。 */
@@ -358,6 +581,8 @@ export interface ModelProfile {
     visualSummaryVerifiedAt?: string;
     /** 验证时的端点/协议/模型指纹；配置变化会让验证自动失效。 */
     visualSummaryVerifiedFingerprint?: string;
+    /** 用内置样图实测能看图时的配置指纹；换了地址或模型就失效。 */
+    imageInputVerifiedFingerprint?: string;
   };
   /** 是否可用：保存即启用（默认 true），全部档案同时可用，同类互不影响。 */
   enabled: boolean;
@@ -491,8 +716,6 @@ export interface MeetingPreferences {
   summaryIntervalSeconds: number;
   /** 外观：浅色 / 深色 / 跟随系统；缺省跟随系统。 */
   appearance?: AppearanceMode;
-  /** 上一次选择的纪要模板；下次生成沿用，缺省为通用会议。 */
-  summaryTemplate?: SummaryTemplateId;
   /** 智能滚动纪要节奏版本；升级时把旧默认值迁移为约 1 分钟。 */
   summaryCadenceVersion?: number;
   /** 新建会议的默认形式（online/offline）。 */
@@ -509,8 +732,14 @@ export interface MeetingPreferences {
   silenceSkip?: boolean;
   /** 录音结束后用本机 Whisper turbo 重新转写整条录音；缺省开启，未装模型时不运行。 */
   postMeetingRefine?: boolean;
+  /** 录音时边说边出字；缺省开启，装了本机 Paraformer 才会运行。 */
+  livePreview?: boolean;
   /** 词汇记忆：从手动修改、全部替换和发言人改名里学专有名词，只存本机；缺省开启。 */
   vocabularyLearning?: boolean;
+  /** 已同意接收跨会议内容的服务地址。 */
+  libraryChatConsent?: string[];
+  /** 已同意接收会议图片的服务地址（读图）；与文字的同意分开。 */
+  imageReadingConsent?: string[];
   /** 会议保留天数；null 表示永久保留。 */
   retentionDays: number | null;
   /** 新手引导是否已完成。 */
@@ -533,6 +762,8 @@ export interface MeetingPreferences {
   correctionProfileId?: string;
   /** 可选：专门用于高精度事实核验的模型档案 ID；留空时复用默认总结模型。 */
   reviewProfileId?: string;
+  /** 可选：录音中的滚动纪要和问答用的模型档案 ID；留空时与总结模型相同。 */
+  liveProfileId?: string;
   /** 后台静默下载新版本更新（默认开启；关闭后仍可手动检查与下载）。 */
   autoDownloadUpdates?: boolean;
   /** 上次启动运行的桌面版本号，用于静默升级后首次启动提示查看更新内容。 */
@@ -688,6 +919,8 @@ export interface StorageMeetingUsage {
   status: string;
   deletedAt?: string;
   audioBytes: number;
+  /** 收录的画面。 */
+  pageBytes?: number;
   textBytes: number;
   /** 正在录音或后台处理，暂不可清理。 */
   busy: boolean;
@@ -784,6 +1017,8 @@ export interface DownloadableModel {
   /** 下载完整性校验算法（当前为 sha256）与官方摘要。 */
   digestAlgorithm?: "sha256" | "sha1";
   digest?: string;
+  /** 不装也能用的增强模型，不算在「还需配置」里。 */
+  optional?: boolean;
   /** 多文件 bundle（SenseVoice / Parakeet / Qwen3-ASR）：逐文件下载并校验。 */
   files?: DownloadableModelFile[];
 }
@@ -923,6 +1158,19 @@ export interface ExportOptions {
   includeTimestamps?: boolean;
   /** 逐字稿与字幕是否带「发言人：」前缀。 */
   includeSpeakers?: boolean;
+  /** 纪要文末附上被引用的画面（Word / PDF / Markdown）。 */
+  includePages?: boolean;
+}
+
+/** 外部助手能读哪些主题；"unfiled" 是没归主题的会议。 */
+export interface AssistantAccess { enabled: boolean; topicIds: string[] }
+
+export interface AssistantStatus {
+  /** 只支持 macOS。 */
+  supported: boolean;
+  access: AssistantAccess;
+  commands: { claudeCode: string; codex: string };
+  reads: { meetingId: string; title: string; client: string; at: string }[];
 }
 
 export interface MeetingAPI {
@@ -935,6 +1183,8 @@ export interface MeetingAPI {
     delete(id: string): Promise<boolean>;
     restore(id: string): Promise<Meeting>;
     setTopic(id: string, topicId: string | null): Promise<Meeting>;
+    /** 同主题上一场没做完的行动项和没结论的问题；没有时返回 null。 */
+    openItems(id: string): Promise<{ from: CarriedOverSource; items: OpenItem[] } | null>;
   };
   /** 左侧会议主题 CRUD。 */
   topics: {
@@ -1007,6 +1257,18 @@ export interface MeetingAPI {
   }
   /** 转写：把一个音频传输块交给所选 stt 档案处理，返回其中的原子识别片段。 */
   transcription: {
+    /** 录音开始时询问能不能边说边出字（本机装了 Paraformer 才行）。 */
+    startPreview(payload: { meetingId: string }): Promise<{ available: boolean }>;
+    /** 识别正在说的这一块（16 kHz 单声道采样），只在本机进行，不写入会议。 */
+    preview(payload: { meetingId: string; samples: Float32Array }): Promise<{ text: string }>;
+    /** 录音开始时询问能不能边录边分清谁在说话（装了可选的发言人模型才行）。 */
+    startSpeakers(payload: { meetingId: string; track: "microphone" | "system" }): Promise<{ available: boolean }>;
+    /** 送一小段刚录到的声音；atMs 是它在会议时间轴上的起点，final 表示录音结束。 */
+    pushSpeakers(payload: { meetingId: string; samples: Float32Array; atMs: number; final?: boolean }): Promise<{ active: boolean }>;
+    /** 会上给一个人写了名字，之后的转写直接用它。 */
+    nameSpeaker(payload: { meetingId: string; speakerId: string; name: string; remember: boolean }): Promise<void>;
+    /** 谁在说话的最新判断。 */
+    onSpeakerActivity(callback: (activity: SpeakerActivity) => void): () => void;
     processChunk(payload: {
       profileId: string;
       data: ArrayBuffer;
@@ -1047,6 +1309,22 @@ export interface MeetingAPI {
    * 纪要生成：final=false 为录音中滚动增量，true 为会后最终总结；由用户手动触发的最终总结不跟随录音停止自动执行。
    * degraded=true 表示结果来自本地规则引擎回退（未配置或在线失败），degradedReason 为给用户的说明。
    */
+  /** 收录的画面：投屏、截图和白板照片。图片只存在本机。 */
+  pages: {
+    list(meetingId: string): Promise<MeetingPage[]>;
+    /** 可以收录的窗口。没有录屏权限时只返回 denied，不会弹出系统授权。 */
+    sources(): Promise<CaptureSources>;
+    /** 开始或停止收录：主进程据此预热认字、并让后台的采样不被系统降速。 */
+    capture(meetingId: string, active: boolean): Promise<void>;
+    add(input: AddPageInput): Promise<AddPageResult>;
+    delete(pageId: string): Promise<void>;
+    /** 把这一页的图片发给模型，读出文字后存下。发送前必须已记录对这个服务的同意。 */
+    readImage(pageId: string, profileId: string): Promise<MeetingPage>;
+    cancelReading(pageId: string): Promise<void>;
+    /** 用内置样图测试模型能不能看图，通过后记在档案里。 */
+    testImageInput(profileId: string): Promise<ModelProfile>;
+    search(query: string): Promise<PageSearchHit[]>;
+  };
   summary: {
     generate(payload: {
       meetingId: string;
@@ -1060,8 +1338,6 @@ export interface MeetingAPI {
         notes: string[];
         transcript: TranscriptSegment[];
         previousSummary: MeetingSummary;
-        /** 纪要模板：只影响提示词的归纳视角，不改变返回结构。 */
-        template?: SummaryTemplateId;
       };
     }, onOutput?: () => void): Promise<MeetingSummary & {
       degraded?: boolean;
@@ -1083,12 +1359,12 @@ export interface MeetingAPI {
         notes: string[];
         transcript: TranscriptSegment[];
         previousSummary: MeetingSummary;
-        template?: SummaryTemplateId;
       };
     }): Promise<{
       keyPoints: string[];
       keyPointTimes: (number | null)[];
       keyPointHeadlines: (string | null)[];
+      pageEvidence?: { text: string; pageId: string }[];
       generationMode: "online";
       updatedAt: string;
     }>;
@@ -1101,6 +1377,12 @@ export interface MeetingAPI {
       summary: MeetingSummary;
     }): Promise<VisualSummary>;
     /** 局部重生成单个讨论议题章节，不影响其他已核对章节与锁定条目。 */
+    /** 按一句话修改纪要：返回逐条修改，由用户接受后才写入。 */
+    edit(payload: { meetingId: string; instruction: string; summary: MeetingSummary; profileId?: string }): Promise<SummaryEditResult>;
+    /** 给要发出去的话换个说法；added 是原文没有的数字、人名和被改过的原话，dropped 是漏掉的数字。 */
+    rephrase(payload: { message: string; instruction: string; people?: string[]; profileId?: string }): Promise<{ text: string; added: string[]; dropped: string[] }>;
+    /** 这场会议留下的纪要版本，新的在前。 */
+    revisions(meetingId: string): Promise<SummaryRevision[]>;
     regenerateSection(payload: {
       meetingId: string;
       sectionIndex: number;
@@ -1112,7 +1394,7 @@ export interface MeetingAPI {
     /** 取消一场会议进行中的总结请求（中止主进程侧的 AbortController）。 */
     cancel(meetingId: string): Promise<{ ok: true }>;
   };
-  /** AI 问答：围绕当前会议的纪要与转写向启用的在线大模型提问（右栏对话框）。 */
+  /** AI 问答：围绕当前会议（右栏）或某个主题 / 全部会议（跨会议）向启用的在线大模型提问。 */
   chat: {
     send(
       question: string,
@@ -1123,11 +1405,16 @@ export interface MeetingAPI {
         goals: string[];
         notes: string[];
         summary: MeetingSummary;
-        /** 「[mm:ss] 发言人：文本」行，由渲染层截断到最近片段。 */
-        transcriptText: string;
+        meetingId?: string;
+        /** 提问时界面上的画面；内容由主进程从本机读取。 */
+        pageIds?: string[];
+        /** 「刚才说到哪了」：只讲录音时间轴上截止 toMs 的最近几分钟。 */
+        recent?: { minutes: number; toMs: number };
+        /** 整场转写：带多少由主进程按模型窗口决定。 */
+        transcript: TranscriptSegment[];
       },
       /** 流式增量回调：content/reasoning 为可直接渲染的追加片段（思考过程先于正文）。 */
-      onDelta?: (delta: { content?: string; reasoning?: string }) => void,
+      onDelta?: (delta: ChatDelta) => void,
       /** 本条消息使用的 LLM 档案 id（任务时勾选）；缺省走默认档。 */
       profileId?: string,
       /** 调用方生成的流 id：传了才能用 cancel(streamId) 中途停止本次回答。 */
@@ -1137,6 +1424,25 @@ export interface MeetingAPI {
       answer: string;
       /** 模型返回的思维链/思考过程（reasoning_content / thinking 块 / thought 片段 / 内联 <think>），无则省略。 */
       reasoning?: string;
+      reading?: ChatReading;
+      profileName?: string;
+    }>;
+    /** 围绕一个主题或整个会议库提问；内容会发给所选服务，需先取得同意。 */
+    askLibrary(
+      input: {
+        question: string;
+        history: Array<{ role: "user" | "assistant"; text: string }>;
+        scope: LibraryChatScope;
+        profileId?: string;
+        streamId: string;
+      },
+      onDelta: (delta: ChatDelta) => void
+    ): Promise<{
+      answer: string;
+      sources: ChatSourceIndex;
+      meetings: LibraryChatMeeting[];
+      /** 找到的内容超出模型窗口，只读了一部分。 */
+      partial: boolean;
       profileName?: string;
     }>;
     /** 停止进行中的回答：主进程中止该 stream 的请求，已生成的部分保留。 */
@@ -1247,6 +1553,13 @@ export interface MeetingAPI {
     onOpenSettings(callback: () => void): () => void;
   };
   /** 系统能力：平台标识、权限查询/申请路由到系统设置、系统睡眠/唤醒事件订阅。 */
+  /** 让 Claude、Codex 这类外部助手只读会议。 */
+  assistant: {
+    status(): Promise<AssistantStatus>;
+    save(access: AssistantAccess): Promise<AssistantStatus>;
+    /** 生成安装包并交给 Claude 桌面版。 */
+    installClaude(): Promise<void>;
+  };
   system: {
     platform: "darwin" | "win32" | "linux" | "web";
     /** 本机芯片与内存（本地模型推荐用）；浏览器预览返回演示设备信息。 */
@@ -1256,6 +1569,10 @@ export interface MeetingAPI {
     openSettings(kind?: "microphone" | "screen"): Promise<void>;
     /** macOS：在访达中定位当前 .app，供列表下方的“+”文件选择器添加。 */
     revealApplication(): Promise<void>;
+    /** 用默认邮件应用打开草稿，收件人留空；copied 表示正文太长，已放进剪贴板。 */
+    composeMail(payload: { subject: string; body: string }): Promise<{ copied: boolean }>;
+    /** macOS 系统分享面板。 */
+    shareText(text: string): Promise<void>;
     /** macOS：持久化权限引导恢复标记后安全重启应用。 */
     relaunchForPermissionSetup(): Promise<{ relaunching: true }>;
     /** 关闭系统设置上方的权限引导浮层。 */

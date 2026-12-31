@@ -1,3 +1,4 @@
+import { isUnsureSpeaker } from "../../shared/speakers.mjs";
 import { simplifyChinese } from "./chinese.mjs";
 
 const normalizedText = (value) => String(value || "").toLocaleLowerCase()
@@ -72,6 +73,8 @@ export function groupTranscriptSegments(segments = []) {
     const previousSentenceCount = previous.text.match(TERMINAL_PUNCTUATION)?.length ?? 0;
     const startsNewTopic = COMPLETE_SENTENCE.test(previous.text) && TOPIC_OPENER.test(current.text.trim());
     const canMerge = previous.speakerId === current.speakerId
+      // 前后两个「不确定」不一定是同一个人；用户选过的那一段单独留着。
+      && !isUnsureSpeaker(current) && Boolean(previous.speakerPicked) === Boolean(current.speakerPicked)
       && previous.track === current.track
       && gapMs >= -500 && gapMs < MAX_SILENCE_MS
       && current.endMs - previous.startMs <= MAX_PARAGRAPH_DURATION_MS

@@ -11,6 +11,7 @@ import {
   CaretRight,
   CheckSquare,
   Cube,
+  Presentation,
   Square,
   TextAlignLeft,
   Trash,
@@ -51,6 +52,7 @@ const errorText = (reason: unknown, fallback: string) => (reason instanceof Erro
 
 const CATEGORY_ICONS: Record<StorageCategoryKey, typeof Waveform> = {
   recordings: Waveform,
+  screens: Presentation,
   models: Cube,
   deleted: Trash,
   text: TextAlignLeft,
@@ -361,11 +363,11 @@ function DeletedView({ report, pending, run, movedToTrash, onRestored, onError }
   const purge = (ids: string[] | null) => {
     const targets = ids ? meetings.filter((meeting) => ids.includes(meeting.id)) : meetings;
     const single = targets.length === 1 ? targets[0] : null;
-    const audio = targets.reduce((sum, meeting) => sum + meeting.audioBytes, 0);
+    const files = targets.reduce((sum, meeting) => sum + meeting.audioBytes + (meeting.pageBytes ?? 0), 0);
     void run(
       {
         title: single ? `永久删除「${single.title}」？` : `永久删除 ${targets.length} 场会议？`,
-        body: `逐字稿、纪要和笔记将被永久删除，无法恢复${audio ? `；${bytes(audio)} 录音文件移到${trashName}` : ""}。声纹簿里记住的说话人不受影响。`,
+        body: `逐字稿、纪要和笔记将被永久删除，无法恢复${files ? `；${bytes(files)} 录音与画面移到${trashName}` : ""}。声纹簿里记住的说话人不受影响。`,
         confirmLabel: "永久删除",
         destructive: true
       },

@@ -160,15 +160,16 @@ function simplifyStructuredFields(summary) {
     })).filter((metric) => metric.raw && (metric.entity || metric.metric));
     extras.metrics = metrics.length ? metrics : undefined;
   }
-  if (Array.isArray(summary.decisionEvidence)) {
-    const pairs = summary.decisionEvidence.filter((pair) => typeof pair?.text === "string" && typeof pair?.segmentId === "string")
+  for (const field of ["decisionEvidence", "questionEvidence"]) {
+    if (!Array.isArray(summary[field])) continue;
+    const pairs = summary[field].filter((pair) => typeof pair?.text === "string" && typeof pair?.segmentId === "string")
       .map((pair) => ({ text: simplifyChinese(pair.text), segmentId: pair.segmentId }));
-    extras.decisionEvidence = pairs.length ? pairs : undefined;
+    extras[field] = pairs.length ? pairs : undefined;
   }
-  if (Array.isArray(summary.questionEvidence)) {
-    const pairs = summary.questionEvidence.filter((pair) => typeof pair?.text === "string" && typeof pair?.segmentId === "string")
-      .map((pair) => ({ text: simplifyChinese(pair.text), segmentId: pair.segmentId }));
-    extras.questionEvidence = pairs.length ? pairs : undefined;
+  if (Array.isArray(summary.pageEvidence)) {
+    const pairs = summary.pageEvidence.filter((pair) => typeof pair?.text === "string" && typeof pair?.pageId === "string")
+      .map((pair) => ({ text: simplifyChinese(pair.text), pageId: pair.pageId }));
+    extras.pageEvidence = pairs.length ? pairs : undefined;
   }
   return extras;
 }

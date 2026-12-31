@@ -10,6 +10,7 @@ import {
   finalizeAudioPath,
   listMeetingAudioAssets,
   listMeetingAudioPaths,
+  listSpeechTimings,
   listModelProfiles,
   listVoiceprintSamples,
   loadAudioAsset,
@@ -20,8 +21,12 @@ import {
 import { resolveProfile } from "../services/import-profiles.mjs";
 import { requireLicense } from "../services/licensing.mjs";
 import { enqueueRecordingBackfill } from "../services/import-queue.mjs";
-import { applyTrackDiarization, diarizeWithSherpa, labelTrackTurns } from "../services/diarization.mjs";
+import { adoptKnownSpeakers, applyTrackDiarization, diarizeWithSherpa, labelTrackTurns } from "../services/diarization.mjs";
+import { transcriptSpans } from "../services/speech-timing.mjs";
 import { startLiveDiarization, stopLiveDiarization } from "../services/live-diarization-runtime.mjs";
+import { stopLivePreview } from "../services/live-preview.mjs";
+import { stopLiveSpeakers, takeNamedSpeakers } from "../services/live-speakers.mjs";
+import { enrollSpeaker } from "./voiceprints.mjs";
 import {
   createRecordingMixdown,
   createTimelineMix,
@@ -30,6 +35,7 @@ import {
   probeDecodedDurationMs
 } from "../services/recording-mixdown.mjs";
 import {
+  hasSpeechBeforeAudio,
   isTimelineMixAsset,
   meetingTimelineEndMs,
   planTimelineMix,
@@ -114,20 +120,21 @@ async function runPostRecordingDiarization(meetingId, { track, fallbackOffsetMs 
     // 区间换算到音轨文件自身的时间轴（系统音轨可能晚于会议起点才接入）。
     const ownSegments = meeting.transcript
       .filter((segment) => segment?.endMs > segment?.startMs && (!scopedTrack || segment.track === scopedTrack));
-    if (!ownSegments.length) return;
-    const transcriptSpans = ownSegments
-      .map((segment) => ({ startMs: Math.max(0, segment.startMs - offsetMs), endMs: segment.endMs - offsetMs }))
+    if (!ownSegments.length || hasSpeechBeforeAudio(plan, ownSegments)) return;
+    // 有逐字时间时按停顿断开：两个人一问一答不会混进同一个声纹窗口。
+    const timings = listSpeechTimings(meetingId, track);
+    const spans = transcriptSpans(ownSegments, timings)
+      .map((span) => ({ startMs: Math.max(0, span.startMs - offsetMs), endMs: span.endMs - offsetMs }))
       .filter((span) => span.endMs > span.startMs);
     const maxSpanEndMs = ownSegments.reduce((max, segment) => Math.max(max, segment.endMs), 0);
     const turns = await diarizeWithSherpa(profile, audioPath, {
       expectedSpeakers: -1,
       voiceprints: listVoiceprintSamples(),
-      transcriptSpans,
+      transcriptSpans: spans,
       signal: controller.signal
     });
     if (controller.signal.aborted) return;
     if (!turns.length) return;
-    const labels = labelTrackTurns(turns, track);
     // 分离可能跑几分钟。必须重新读取会议，用最新快照承载说话人标签，
     // 否则整场 UPSERT 会把这段时间内用户改过的标题、笔记和逐字稿全部回滚。
     const latest = loadMeeting(meetingId);
@@ -136,18 +143,27 @@ async function runPostRecordingDiarization(meetingId, { track, fallbackOffsetMs 
     const hasNewerRecording = latest.transcript.some((segment) => segment.startMs > maxSpanEndMs + 1_000)
       || trackAssetCount() !== assetCountAtStart;
     if (hasNewerRecording) return;
+    // 会上已经分出来、改过名的人沿用原来的编号和名字，结束后不用再认一遍。
+    const labels = adoptKnownSpeakers(labelTrackTurns(turns, track), scopedTrack
+      ? latest.transcript.filter((segment) => segment.track === scopedTrack) : latest.transcript, { offsetMs });
     const updated = saveMeeting({
       ...latest,
       transcript: groupTranscriptSegments(applyTrackDiarization(latest.transcript, labels, {
         track: scopedTrack,
         offsetMs,
-        preserveManualLabels: true
+        preserveManualLabels: true,
+        timings
       }))
     });
     if (runtime.mainWindow && !runtime.mainWindow.isDestroyed()) {
       runtime.mainWindow.webContents.send("imports:meeting-updated", updated);
     }
     const speakerCount = new Set(labels.map((turn) => turn.speakerId)).size;
+    // 会上写过名字的人，现在有完整录音了，把声音记下来。
+    for (const { speakerId, name } of takeNamedSpeakers(meetingId)) {
+      if (!updated.transcript.some((segment) => segment.speakerId === speakerId && segment.speakerName === name)) continue;
+      await enrollSpeaker(updated, speakerId, name).catch((error) => console.warn(`[voiceprints] 没有记住这个声音：${error?.message ?? error}`));
+    }
     console.log(`[diarization] 会议 ${meetingId} ${track} 轨录音后分离完成：${speakerCount} 位说话人。`);
   } catch (error) {
     if (controller.signal.aborted) return;
@@ -449,6 +465,8 @@ export function registerRecordingsIpc() {
   trustedHandle("recordings:stop", async (_event, payload) => {
     assertUuid(payload.sessionId, "录音会话 ID");
     assertUuid(payload.meetingId, "会议 ID");
+    stopLivePreview();
+    stopLiveSpeakers(payload.meetingId);
     const output = {};
     const errors = [];
     // 本次录音在会议时间轴上的起止：起点是开始时算好的，终点由渲染层报告（缺省按会议时长）。
@@ -564,6 +582,8 @@ export function registerRecordingsIpc() {
   trustedHandle("recordings:abort", async (_event, payload) => {
     assertUuid(payload.sessionId, "录音会话 ID");
     assertUuid(payload.meetingId, "会议 ID");
+    stopLivePreview();
+    stopLiveSpeakers(payload.meetingId);
     stopLiveDiarization(payload.meetingId, payload.sessionId);
     for (const track of ["microphone", "system"]) {
       const key = `${payload.sessionId}:${track}`;

@@ -19,7 +19,6 @@ import {
   extractJson,
   isVisualSummaryProfileVerified,
   resolveProviderEndpoint,
-  buildChatSystemPrompt,
   chatWithMeetingContext,
   createChatStreamAccumulator,
   extractChatResponse,
@@ -63,7 +62,7 @@ import {
   updateManifestUrls,
   validateUpdateManifest
 } from "../electron/services/updates.mjs";
-import { displayParticipants, groupTranscriptSegments, mergeSpeakerLabels, mergeTranscriptSegments, splitTimedTranscriptText } from "../src/lib/transcript";
+import { displayParticipants, groupTranscriptSegments, mergeTranscriptSegments, splitTimedTranscriptText } from "../src/lib/transcript";
 import { groupLibraryMeetings, splitHighlight } from "../src/lib/library";
 import { simplifyChinese, simplifySummary } from "../src/lib/chinese";
 import {
@@ -853,12 +852,6 @@ describe("transcript window merge", () => {
     expect(fragments.every((item, index) => index === 0 || item.startMs === fragments[index - 1].endMs)).toBe(true);
   });
 
-  it("merges speaker labels without changing other turns", () => {
-    const other = { ...segment("s2", 5_000, 7_000, "好的"), speakerId: "speaker-2", speakerName: "周哲" };
-    const merged = mergeSpeakerLabels(meeting.transcript.concat(other), "speaker-2", "speaker-1", "刘婷");
-    expect(merged[1]).toMatchObject({ speakerId: "speaker-1", speakerName: "刘婷" });
-  });
-
   it("shows identified speakers while participants are still a placeholder", () => {
     const transcript = [
       { ...segment("p1", 0, 1_000, "你好"), speakerName: "发言人1" },
@@ -883,22 +876,26 @@ describe("transcript window merge", () => {
     expect(result.map((item) => item.speakerName)).toEqual(["发言人1", "发言人2"]);
   });
 
-  it("assigns gap segments to the temporally nearest turn instead of keeping a colliding legacy label", () => {
+  it("没有任何人的声音对得上的段落标「不确定」，不归给时间上最近的人", () => {
     const turns = [
       { startMs: 0, endMs: 4_000, speakerId: "speaker-1" },
       { startMs: 8_000, endMs: 12_000, speakerId: "speaker-2" }
     ];
-    // 4000–8000 是轮次间隙：靠前段归 speaker-1、靠后段归 speaker-2，
-    // 不能沿用旧的 speaker-1（会与分离出的 speaker-1 撞 id 出现双名）。
+    // 4000–8000 谁都没听出来：不能沿用旧的 speaker-1（会与分离出的 speaker-1 撞 id），也不能猜。
     const result = applyDiarization([
       segment("gap-late", 4_200, 6_000, "间隙偏后"),
       segment("gap-early", 6_100, 7_900, "间隙偏前"),
       segment("second", 9_000, 10_000, "第二位发言")
     ], turns);
-    expect(result[0].speakerId).toBe("speaker-1");
-    expect(result[1].speakerId).toBe("speaker-2");
-    expect(result[2].speakerId).toBe("speaker-2");
-    expect(new Set(result.map((item) => item.speakerId)).size).toBe(2);
+    expect(result.map((item) => item.speakerName)).toEqual(["不确定", "不确定", "发言人2"]);
+    expect(result[0].speakerId).toBe("unsure");
+  });
+
+  it("整场只有一个人在说时，没听清的几句也是他的；录音中的一小块不能这样推断", () => {
+    const turns = [{ startMs: 0, endMs: 4_000, speakerId: "speaker-1" }];
+    const gap = [segment("gap", 5_000, 6_000, "没听清的一句")];
+    expect(applyDiarization(gap, turns)[0].speakerId).toBe("speaker-1");
+    expect(applyDiarization(gap, turns, { partial: true })[0].speakerId).toBe("unsure");
   });
 
   it("applies a confidently identified voiceprint name without changing the speaker id", () => {
@@ -1831,7 +1828,10 @@ describe("model provider compatibility", () => {
 
   it("offers the grouped Whisper catalog with sha256 digests", async () => {
     const catalog = await listDownloadableModels("/nonexistent/minuteflow-model-catalog");
-    expect(catalog.map((model) => model.id)).toEqual([
+    // 可选模型只在跑得了的设备上列出（Nemotron 目前只有 Apple 芯片的 Mac）。
+    expect(catalog.filter((model) => model.optional).map((model) => model.id))
+      .toEqual(process.platform === "darwin" && process.arch === "arm64" ? ["diarization-nemotron-3"] : []);
+    expect(catalog.filter((model) => !model.optional).map((model) => model.id)).toEqual([
       "ggml-tiny",
       "ggml-base",
       "ggml-small",
@@ -2661,34 +2661,6 @@ describe("database transcript diff persistence", () => {
   });
 });
 
-describe("chat system prompt", () => {
-  it("packs meeting context and groundedness rules into the prompt", () => {
-    const prompt = buildChatSystemPrompt({
-      title: "季度复盘",
-      participants: ["小林", "小周"],
-      goals: ["对齐下季度目标"],
-      notes: [],
-      summary: { topics: [], keyPoints: ["Q3 增长 12%"], decisions: [], actionItems: [], openQuestions: [], risks: [], nextSteps: [], stale: false },
-      transcriptText: "[00:10] 小林：Q3 增长 12%。"
-    });
-    expect(prompt).toContain("季度复盘");
-    expect(prompt).toContain("小林、小周");
-    expect(prompt).toContain("对齐下季度目标");
-    expect(prompt).toContain("Q3 增长 12%");
-    expect(prompt).toContain("[00:10] 小林：Q3 增长 12%。");
-    // 不编造 + 纯文本回答是问答路径的核心约束，必须写进系统提示。
-    expect(prompt).toContain("不要编造");
-    expect(prompt).not.toContain("只输出");
-  });
-
-  it("tolerates missing context fields without crashing", () => {
-    const prompt = buildChatSystemPrompt({});
-    expect(prompt).toContain("会议标题：");
-    expect(prompt).toContain("转写记录：");
-    expect(prompt).not.toContain("undefined");
-  });
-});
-
 describe("findPlayingSegment", () => {
   const seg = (id: string, startMs: number, endMs: number) => ({ id, startMs, endMs, speakerId: "s", speakerName: "S", text: id, status: "final" as const });
 
@@ -3123,10 +3095,19 @@ describe("导入任务的进度与可操作性文案", () => {
         importJob: job, sttProfiles: [], onCancelImport: idle, minutesJump: null, onJumpToMinutesSource: idle,
         onChange: idle, onStartRecording: async () => {}, onConfigureTranscription: idle, onOpenPermissions: idle,
         onGenerateSummary: idle, onRefineKeyPoints: idle, onCancelSummary: idle, onRetryVisualSummary: idle,
-        summaryTemplate: "general" as const, onSummaryTemplateChange: idle, summaryBusy: false, summaryProgress: null,
+        summaryBusy: false, summaryProgress: null,
         liveDocument: null, onCloseLiveDocument: idle
       };
       const single = renderToStaticMarkup(createElement(DocumentWorkspace, { ...props, splitWorkspace: false }));
+      const brief = renderToStaticMarkup(createElement(DocumentWorkspace, {
+        ...props, splitWorkspace: false, processingStatus: undefined, importJob: undefined,
+        meeting: { ...meeting, summary: {
+          overview: "明天闭馆。", topics: [], keyPoints: [], decisions: [], openQuestions: [], actionItems: [], risks: [], nextSteps: []
+        } }
+      }));
+      expect(brief).toContain("明天闭馆。");
+      expect(brief).toContain("添加关键结论");
+      expect(brief).not.toMatch(/选择纪要模板|还没有关键结论|>关键结论<|>行动项</);
       const left = renderToStaticMarkup(createElement(DocumentWorkspace, { ...props, splitWorkspace: true }));
       const right = renderToStaticMarkup(createElement(LiveSummary, {
         meeting, importJob: job, recording: false, busy: false, progress: null, summaryProfiles: [],

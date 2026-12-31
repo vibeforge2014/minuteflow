@@ -17,8 +17,10 @@ npm run eval:asr -- --engine paraformer                  # 跑评测
 
 - `--engine`：可重复。`paraformer`、`sense-voice`（可加 `=<模型目录>`）、`whisper=<ggml 模型文件>`、`remote`（读 `MF_EVAL_STT_BASE_URL` / `MF_EVAL_STT_API_KEY` / `MF_EVAL_STT_MODEL`）。
 - `--stages base,enhanced,full,corrected`：逐层打开音频增强、术语表、AI 校对。术语表对所有引擎生效：Whisper 系把最靠前的几个术语写进提示词，所有引擎在结果出口做热词归位（AI 校对读 `MF_EVAL_LLM_BASE_URL` / `MF_EVAL_LLM_API_KEY` / `MF_EVAL_LLM_MODEL`）。
+- `--stages enhanced,screens`：画面专名评测，默认不跑。`screens` 在 `enhanced` 上加会上画面里的专名（`eval/screens/pages.json`，每场一页，由本机认字得到），只在结果出口归位，不进提示词。2026-12-23 在 smoke 上：Whisper turbo 混合错误率 11.9% → 11.4%、专名 F1 62% → 67%，Paraformer 21.0% → 20.9%、50% → 51%，删除错误都不变；followup 上两个引擎各降约 0.2 个百分点。
 - `--variants clean,noisy,quiet,phone,real`、`--cases weekly,budget`、`--set smoke|private|all`：缩小范围。
 - `--set followup`：词汇记忆评测。每个主题有第二场会议（`cases.json` 的 `followups`，同一批术语、不同的话）；先用同一个引擎转写第一场，模拟用户把认错的术语逐处改对（走应用里同一套学习规则，`scripts/asr-eval/simulate-corrections.mjs`），再比较第二场的三档：`plain` 术语表是空的，`learned` 只有学到的词，`full` 手填了完整术语表。输出里会列出每个主题学到了哪些词。
+- `npm run eval:preview -- --variant clean|noisy|quiet|phone`：模拟边说边出字，给出等待时间、出来后又变的字和处理器开销，只需要 Paraformer 模型。
 - `--save-baseline eval/asr/baseline.json` 保存基线；`--baseline eval/asr/baseline.json --fail-on-regression 0.5` 与基线对比，混合错误率上升超过 0.5 个百分点时退出码为 1。
 
 ## 指标

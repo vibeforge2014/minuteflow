@@ -191,6 +191,7 @@ describe("useMeetingStore 搜索稳定性（不置 loading、不卸载当前会�
           delete: vi.fn(),
           restore: vi.fn()
         },
+        pages: { list: vi.fn().mockResolvedValue([]), search: vi.fn().mockResolvedValue([]) },
         models: { list: vi.fn().mockResolvedValue([]) },
         preferences: { get: vi.fn().mockResolvedValue({}), save: vi.fn() }
       }

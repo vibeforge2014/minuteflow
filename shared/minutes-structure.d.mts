@@ -77,10 +77,16 @@ export function isLowerBetterMetric(metric: Partial<SummaryMetric> | undefined):
 export function inferMetricKind(context: unknown): SummaryMetricKind;
 export function normalizeSummaryMetrics(value: unknown): SummaryMetric[];
 export function extractComparableNumbers(text: unknown): number[];
-export function groundSummaryMetrics(metrics: unknown, transcript: unknown): SummaryMetric[];
+export function missingNumbers(value: string, reference: string): string[];
+export function groundSummaryMetrics(metrics: unknown, transcript: unknown, pages?: ReadonlyArray<{ id: string; text: string }>): SummaryMetric[];
 export function normalizeDecisionEvidence(decisions: unknown): DecisionEvidence[];
-export function mergeDecisionEvidence(current: { decisionEvidence?: DecisionEvidence[] } | undefined, incoming: { decisionEvidence?: DecisionEvidence[] } | undefined, decisions: string[]): DecisionEvidence[] | undefined;
-export function decisionEvidenceFor(summary: { decisionEvidence?: DecisionEvidence[] } | undefined, decision: string): string | undefined;
+export interface ItemEvidence {
+  decisionEvidence?: DecisionEvidence[];
+  questionEvidence?: DecisionEvidence[];
+}
+export function mergeItemEvidence(current: ItemEvidence | undefined, incoming: ItemEvidence | undefined, merged: { decisions: string[]; openQuestions: string[] }): ItemEvidence;
+export function decisionEvidenceFor(summary: ItemEvidence | undefined, decision: string): string | undefined;
+export function questionEvidenceFor(summary: ItemEvidence | undefined, question: string): string | undefined;
 export function deriveMetricViews(metrics: unknown): MetricViews;
 export function deriveMindMap(summary: unknown, title?: string): MindMap | null;
 export function deriveTopicTimeline(summary: unknown, transcript: unknown): TopicTimeline | null;
@@ -88,6 +94,3 @@ export function deriveSpeakerShare(transcript: unknown): SpeakerShare | null;
 export function groupActionsByOwner<T extends { title: string; owner?: string }>(actionItems: T[] | undefined): { owner: string; pending: boolean; items: T[] }[];
 export function formatClock(ms: number): string;
 export function formatMetricNumber(value: number | undefined): string;
-
-export function questionEvidenceFor(summary: { questionEvidence?: DecisionEvidence[] } | undefined, question: string): string | undefined;
-export function mergeItemEvidence(current: object, incoming: object, merged: object): {decisionEvidence?: DecisionEvidence[];questionEvidence?: DecisionEvidence[]};

@@ -1,0 +1,423 @@
+{
+ "description": "单场问答（虚构）：转写取自 eval/summary/long.json，evidence 写成 [用例, 第几句]。early 是答案在长会开头，changed 是中途改过口，detail 是普通细节，absent 是会上从没提到。full-day 把三场拼成一场长会，开头的答案离结尾很远。",
+ "meetings": [
+  {
+   "id": "badge-launch",
+   "join": [
+    "badge-launch"
+   ],
+   "questions": [
+    {
+     "id": "badge-date",
+     "type": "changed",
+     "question": "工牌什么时候发布？",
+     "gold": {
+      "all": [
+       [
+        "3月24"
+       ]
+      ]
+     },
+     "evidence": [
+      [
+       "badge-launch",
+       23
+      ],
+      [
+       "badge-launch",
+       24
+      ],
+      [
+       "badge-launch",
+       25
+      ],
+      [
+       "badge-launch",
+       33
+      ]
+     ]
+    },
+    {
+     "id": "badge-price",
+     "type": "changed",
+     "question": "定价最后定了多少？",
+     "gold": {
+      "all": [
+       [
+        "429"
+       ]
+      ]
+     },
+     "evidence": [
+      [
+       "badge-launch",
+       36
+      ],
+      [
+       "badge-launch",
+       37
+      ],
+      [
+       "badge-launch",
+       39
+      ]
+     ]
+    },
+    {
+     "id": "badge-budget",
+     "type": "changed",
+     "question": "推广预算批了多少？",
+     "gold": {
+      "all": [
+       [
+        "60万"
+       ]
+      ]
+     },
+     "evidence": [
+      [
+       "badge-launch",
+       42
+      ],
+      [
+       "badge-launch",
+       43
+      ]
+     ]
+    },
+    {
+     "id": "badge-warranty",
+     "type": "absent",
+     "question": "工牌的保修期是几年？"
+    },
+    {
+     "id": "badge-water",
+     "type": "absent",
+     "question": "防水等级定的是多少？"
+    }
+   ]
+  },
+  {
+   "id": "quarter-review",
+   "join": [
+    "quarter-review"
+   ],
+   "questions": [
+    {
+     "id": "q4-dongguan",
+     "type": "changed",
+     "question": "东莞四季度完成了多少？",
+     "gold": {
+      "all": [
+       [
+        "680万"
+       ]
+      ]
+     },
+     "evidence": [
+      [
+       "quarter-review",
+       16
+      ],
+      [
+       "quarter-review",
+       17
+      ],
+      [
+       "quarter-review",
+       18
+      ]
+     ]
+    },
+    {
+     "id": "q4-guangzhou",
+     "type": "detail",
+     "question": "广州四季度为什么没完成目标？",
+     "gold": {
+      "all": [
+       [
+        "政府项目"
+       ],
+       [
+        "验收"
+       ]
+      ]
+     },
+     "evidence": [
+      [
+       "quarter-review",
+       4
+      ]
+     ]
+    },
+    {
+     "id": "q4-merge",
+     "type": "detail",
+     "question": "佛山和东莞要合并成一个团队吗？",
+     "gold": {
+      "all": [
+       [
+        "不定",
+        "没定",
+        "未定",
+        "没有定",
+        "未决定",
+        "没有决定",
+        "再议",
+        "下个月",
+        "待定"
+       ]
+      ]
+     },
+     "evidence": [
+      [
+       "quarter-review",
+       33
+      ],
+      [
+       "quarter-review",
+       34
+      ]
+     ]
+    },
+    {
+     "id": "q4-chengdu",
+     "type": "absent",
+     "question": "成都分公司四季度完成了多少？"
+    }
+   ]
+  },
+  {
+   "id": "db-migration",
+   "join": [
+    "db-migration"
+   ],
+   "questions": [
+    {
+     "id": "db-choice",
+     "type": "changed",
+     "question": "最后选了哪个数据库方案？",
+     "gold": {
+      "all": [
+       [
+        "分布式"
+       ],
+       [
+        "托管"
+       ]
+      ]
+     },
+     "evidence": [
+      [
+       "db-migration",
+       18
+      ],
+      [
+       "db-migration",
+       19
+      ],
+      [
+       "db-migration",
+       20
+      ],
+      [
+       "db-migration",
+       21
+      ]
+     ]
+    },
+    {
+     "id": "db-date",
+     "type": "changed",
+     "question": "什么时候切换到新库？",
+     "gold": {
+      "all": [
+       [
+        "2月26"
+       ]
+      ]
+     },
+     "evidence": [
+      [
+       "db-migration",
+       27
+      ],
+      [
+       "db-migration",
+       28
+      ]
+     ]
+    },
+    {
+     "id": "db-rollback",
+     "type": "detail",
+     "question": "什么情况下要回滚？",
+     "gold": {
+      "all": [
+       [
+        "100毫秒",
+        "100ms"
+       ],
+       [
+        "万分之一",
+        "0.01%"
+       ]
+      ]
+     },
+     "evidence": [
+      [
+       "db-migration",
+       30
+      ],
+      [
+       "db-migration",
+       31
+      ]
+     ]
+    },
+    {
+     "id": "db-machines",
+     "type": "absent",
+     "question": "新库要用几台机器？"
+    }
+   ]
+  },
+  {
+   "id": "full-day",
+   "title": "全天评审",
+   "join": [
+    "badge-launch",
+    "quarter-review",
+    "db-migration"
+   ],
+   "questions": [
+    {
+     "id": "day-competitor",
+     "type": "early",
+     "question": "工牌的竞品卖多少钱？",
+     "gold": {
+      "all": [
+       [
+        "459"
+       ]
+      ]
+     },
+     "evidence": [
+      [
+       "badge-launch",
+       7
+      ]
+     ]
+    },
+    {
+     "id": "day-overseas",
+     "type": "early",
+     "question": "工牌的海外版今年做吗？",
+     "gold": {
+      "all": [
+       [
+        "不做",
+        "不一定",
+        "先放",
+        "暂缓",
+        "暂不",
+        "搁置",
+        "不急",
+        "调研"
+       ]
+      ]
+     },
+     "evidence": [
+      [
+       "badge-launch",
+       15
+      ],
+      [
+       "badge-launch",
+       16
+      ],
+      [
+       "badge-launch",
+       17
+      ]
+     ]
+    },
+    {
+     "id": "day-battery",
+     "type": "early",
+     "question": "工牌的电池容量到底是多少？",
+     "gold": {
+      "all": [
+       [
+        "420"
+       ]
+      ]
+     },
+     "evidence": [
+      [
+       "badge-launch",
+       29
+      ]
+     ]
+    },
+    {
+     "id": "day-doc",
+     "type": "early",
+     "question": "工牌上线前还缺哪份文档？",
+     "gold": {
+      "all": [
+       [
+        "退换货"
+       ]
+      ]
+     },
+     "evidence": [
+      [
+       "badge-launch",
+       44
+      ],
+      [
+       "badge-launch",
+       45
+      ]
+     ]
+    },
+    {
+     "id": "day-date",
+     "type": "changed",
+     "question": "工牌什么时候发布？",
+     "gold": {
+      "all": [
+       [
+        "3月24"
+       ]
+      ]
+     },
+     "evidence": [
+      [
+       "badge-launch",
+       23
+      ],
+      [
+       "badge-launch",
+       24
+      ],
+      [
+       "badge-launch",
+       25
+      ],
+      [
+       "badge-launch",
+       33
+      ]
+     ]
+    },
+    {
+     "id": "day-party",
+     "type": "absent",
+     "question": "年会定在哪天？"
+    }
+   ]
+  }
+ ]
+}

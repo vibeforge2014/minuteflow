@@ -13,6 +13,9 @@ import { api } from "../lib/api";
 import { MeetingRecorder } from "../services/recording";
 import type { LiveTranscriptionFailure } from "../services/recording";
 import { useMeetingStore } from "../store/meetingStore";
+import { livePreviewStore } from "../store/livePreview";
+import { liveSpeakersStore } from "../store/liveSpeakers";
+import { followLiveNames } from "../../shared/speakers.mjs";
 import { useRefineStore } from "../store/refineStore";
 import type { ImportJob, Meeting } from "../types";
 import { readyForLiveSummary, supersededRollingSummary } from "../lib/live-summary";
@@ -170,12 +173,23 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
       || profiles.find((profile) => profile.kind === "llm" && profile.transport !== "local-summary" && profile.enabled),
     [profiles, importJob?.llmProfileId]
   );
+  // 会上每分钟都要更新一次，可以单独选一个更快的模型；导入任务仍按任务指定的来。
+  const liveLlmProfile = useMemo(
+    () => (preferences.liveProfileId
+      ? profiles.find((profile) => profile.id === preferences.liveProfileId && profile.kind === "llm" && profile.transport !== "local-summary")
+      : undefined) ?? llmProfile,
+    [llmProfile, preferences.liveProfileId, profiles]
+  );
 
   // 录音中改选转写档案（例如在线 Whisper 不可用后切到本地 Whisper）立即生效：
   // 录音器每个转写块读取最新档案，无需停止/重开录音。
   useEffect(() => {
     recorderRef.current?.updateSttProfile(sttProfile);
   }, [sttProfile]);
+
+  useEffect(() => {
+    recorderRef.current?.setLivePreview(preferences.livePreview !== false);
+  }, [preferences.livePreview]);
 
   const dismissTranscriptionFailure = useCallback(() => {
     transcriptionFailureDismissedRef.current = true;
@@ -213,7 +227,7 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
     const finalTranscript = current.transcript.filter((segment) => segment.status === "final" && segment.text.trim());
     const sourceThroughMs = finalTranscript.reduce((maximum, segment) => Math.max(maximum, segment.endMs), 0);
     if (recording) {
-      if (recording.status !== "recording" || !llmProfile || llmProfile.enabled === false
+      if (recording.status !== "recording" || !liveLlmProfile || liveLlmProfile.enabled === false
         || !readyForLiveSummary(finalTranscript, current.summary.sourceThroughMs)) return;
     } else if (rollingImport) {
       const previousThroughMs = current.summary.sourceThroughMs ?? 0;
@@ -221,20 +235,20 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
       // 定时器只在真正积累出可归纳内容时调用模型，避免静音或零碎片段产生空请求。
       if (sourceThroughMs - previousThroughMs < 30_000 && newSegments < 4) return;
     }
+    const summaryProfile = isFinal || rollingImport ? llmProfile : liveLlmProfile;
     const baseNotes = JSON.stringify(current.notes);
-    const template = preferences.summaryTemplate ?? "general";
     summaryBusyRef.current = true;
     setSummaryProgress({
       meetingId: current.id,
       startedAt: Date.now(),
       receiving: false,
-      modelName: llmProfile?.model || llmProfile?.name
+      modelName: summaryProfile?.model || summaryProfile?.name
     });
     try {
       const { degraded, degradedReason, visualDegraded, visualDegradedReason, ...summary } = await api.summary.generate({
         meetingId: current.id,
         importJobId: rollingImport?.id,
-        profileId: llmProfile?.id,
+        profileId: summaryProfile?.id,
         final: isFinal,
         input: {
           title: current.title,
@@ -242,8 +256,7 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
           goals: current.goals,
           notes: current.notes,
           transcript: finalTranscript,
-          previousSummary: current.summary,
-          template
+          previousSummary: current.summary
         }
       }, () => setSummaryProgress((progress) => progress && { ...progress, receiving: true }));
       const latest = useMeetingStore.getState().meetings.find((item) => item.id === current.id);
@@ -263,8 +276,6 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
         .filter((segment) => segment.status === "final")
         .reduce((maximum, segment) => Math.max(maximum, segment.endMs), 0);
       const merged = mergeSummaryRevision(latest.summary, summary);
-      // 记录本次归纳视角：本机兜底纪要也沿用用户选择的模板说明，界面据此显示模板标签。
-      merged.template = template;
       merged.stale = latestThroughMs > (summary.sourceThroughMs ?? sourceThroughMs)
         || latest.title !== current.title
         || JSON.stringify(latest.goals) !== JSON.stringify(current.goals)
@@ -287,7 +298,7 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
         void generateSummaryRef.current(true, false, pendingFinal);
       }
     }
-  }, [llmProfile?.id, preferences.summaryTemplate, resolveRecordingMeeting, updateSummary]);
+  }, [liveLlmProfile, llmProfile, resolveRecordingMeeting, updateSummary]);
 
   /**
    * AI 深度提炼关键结论：只覆盖 keyPoints 及其平行的标题/时间字段，其余纪要字段
@@ -314,8 +325,7 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
           goals: current.goals,
           notes: current.notes,
           transcript: finalTranscript,
-          previousSummary: current.summary,
-          template: preferences.summaryTemplate ?? "general"
+          previousSummary: current.summary
         }
       });
       const latest = useMeetingStore.getState().meetings.find((item) => item.id === current.id);
@@ -327,7 +337,10 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
         keyPoints: refined.keyPoints,
         keyPointTimes: refined.keyPointTimes,
         keyPointHeadlines: refined.keyPointHeadlines,
-        generationMode: refined.generationMode
+        pageEvidence: [...(refined.pageEvidence ?? []), ...(latest.summary.pageEvidence ?? [])],
+        generationMode: refined.generationMode,
+        changedBy: "key-points",
+        updatedAt: refined.updatedAt
       });
       await updateSummary(current.id, merged);
     } catch (error) {
@@ -338,7 +351,7 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
       summaryBusyRef.current = false;
       setSummaryProgress(null);
     }
-  }, [llmProfile?.id, preferences.summaryTemplate, updateSummary]);
+  }, [llmProfile?.id, updateSummary]);
 
   /** 只根据已经保存的普通纪要重试视觉版，不重复发送完整转录。 */
   const generateVisualSummary = useCallback(async () => {
@@ -434,7 +447,7 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
 
   // 第一版不必等满整个刷新周期。依赖布尔门槛，持续到达的新发言不会重置计时。
   const firstLiveReady = Boolean(phase === "recording" && recordingMeeting?.status === "recording"
-    && llmProfile && llmProfile.enabled !== false && !hasSummaryContent(recordingMeeting.summary)
+    && liveLlmProfile && liveLlmProfile.enabled !== false && !hasSummaryContent(recordingMeeting.summary)
     && readyForLiveSummary(recordingMeeting.transcript));
   useEffect(() => {
     if (!firstLiveReady) return;
@@ -554,7 +567,17 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
           setTranscriptionFailure(null);
         },
         onTranscript: (segment) => appendTranscript(target.id, segment),
-      }, { transcriptionLanguage: preferences.transcriptionLanguage });
+        onPreview: (entries) => livePreviewStore.publish(target.id, entries),
+        onSpeakersStart: (track, now) => liveSpeakersStore.begin(target.id, track, now),
+        onSpeakers: (activity) => {
+          if (!activity) return liveSpeakersStore.end(target.id);
+          liveSpeakersStore.apply(activity);
+          const { transcript } = useMeetingStore.getState().meetings.find((item) => item.id === target.id) ?? {};
+          if (transcript && followLiveNames(transcript, activity.people ?? []) !== transcript) {
+            void updateMeeting(target.id, (current) => ({ ...current, transcript: followLiveNames(current.transcript, activity.people ?? []) }));
+          }
+        }
+      }, { transcriptionLanguage: preferences.transcriptionLanguage, livePreview: preferences.livePreview !== false });
       recorderRef.current = recorder;
       await recorder.start();
       // 用户在授权/取流期间按了停止，而取消信号晚于录音器最后一次检查：直接中止会话，
@@ -741,9 +764,13 @@ export function useMeetingRecorder(meeting: Meeting | undefined, importTranscrib
     };
   }, [resolveRecordingMeeting, restartSummaryTimer, updateMeeting]);
 
+  /** 录音时间轴上的当前位置（毫秒），与转写时间戳同一条轴。 */
+  const timelineMs = useCallback(() => recorderRef.current?.timelineMs ?? elapsedRef.current * 1_000, []);
+
   return {
     phase,
     elapsed,
+    timelineMs,
     levels: levelSource,
     queue,
     /** 正在录音的会议（录音中切换选中项后仍指向它），供全局录音入口与错误绑定使用。 */

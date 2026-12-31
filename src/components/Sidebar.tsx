@@ -10,10 +10,12 @@
  * - 悬停露出 ⋯ / 删除 / 收藏；右键 / ⋯ / Shift+F10 打开上下文菜单（含「移到主题」钻入子菜单），⌘/Ctrl+⌫ 移到最近删除。
  * 列表数据来自 Zustand store 的 meetings/topics；拖拽使用自定义 MIME 避免触发文件拖放导入遮罩。
  */
-import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent } from "react";
 import {
   CaretDown,
   CaretRight,
+  ChatTeardropText,
+  CheckSquare,
   DotsThree,
   FileArrowUp,
   FolderSimple,
@@ -23,15 +25,18 @@ import {
   Microphone,
   Star,
   Trash,
-  X
+  X,
+  Presentation
 } from "@phosphor-icons/react";
-import type { Meeting, MeetingTopic, TopicColor } from "../types";
+import type { Meeting, MeetingTopic, PageSearchHit, TopicColor } from "../types";
 import { useMeetingStore } from "../store/meetingStore";
+import { useLibraryTrail } from "../lib/chat-sessions";
 import { formatDuration } from "../lib/format";
 import { shortcutLabel } from "../lib/platform";
 import { groupLibraryMeetings, splitHighlight, type LibraryGroup } from "../lib/library";
 import { COLLAPSED_GROUPS_KEY, parseCollapsedGroups } from "../lib/list-motion";
 import { prefersReducedMotion, springToken } from "../lib/motion";
+import { formatPageTime } from "../../shared/meeting-pages.mjs";
 import { findMeetingSearchSnippet } from "../../shared/meeting-search.mjs";
 import { BrandMark } from "./BrandMark";
 import { hideHoverPlate, useHoverPlate, useListFlip, useRowSwipe, useSelectionMorph, useStickyHeads } from "../hooks/useLibraryMotion";
@@ -57,13 +62,21 @@ interface SidebarProps {
   onNotify(message: string): void;
   /** 一键开会：免填写，直接创建会议并开始录音。 */
   onQuickStart(): void;
+  /** 跨会议提问；topicId 为 null 表示全部会议。 */
+  onAskLibrary(topicId: string | null, question?: string): void;
+  /** 打开着的跨会议问答：正在读和被引用的会议在列表里亮起。 */
+  trailSessionId?: string | null;
   /** 打开完整新建表单（模板/模式/参与者）。 */
   onNew(): void;
   onImport(): void;
   /** 行内星标：收藏/取消收藏某个会议。 */
+  /** 命中的是画面里的字：打开会议后定位到那一页。 */
+  onLocatePage(hit: PageSearchHit): void;
   onToggleFavorite(id: string): void;
   /** 行内删除：软删除移入最近删除（可恢复）。 */
   onDeleteMeeting(id: string): void;
+  /** 所有会议里没做完的事。 */
+  onTodos(): void;
   onTrash(): void;
   onSettings(): void;
   /** 后台更新已下载就绪，等待重启安装时在设置入口展示微标。 */
@@ -91,12 +104,16 @@ export function Sidebar({
   onUpdateTopic,
   onDeleteTopic,
   onAssignMeetingTopic,
+  onAskLibrary,
+  trailSessionId = null,
   onNotify,
   onQuickStart,
   onNew,
   onImport,
+  onLocatePage,
   onToggleFavorite,
   onDeleteMeeting,
+  onTodos,
   onTrash,
   onSettings,
   updateReady = false,
@@ -105,6 +122,7 @@ export function Sidebar({
   const search = useMeetingStore((state) => state.search);
   const appliedSearch = useMeetingStore((state) => state.appliedSearch);
   const searchResultIds = useMeetingStore((state) => state.searchResultIds);
+  const pageHits = useMeetingStore((state) => state.searchPageHits);
   const setSearch = useMeetingStore((state) => state.setSearch);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const composingRef = useRef(false);
@@ -117,6 +135,7 @@ export function Sidebar({
   const listRef = useRef<HTMLDivElement>(null);
   const hoverPlateRef = useRef<HTMLSpanElement>(null);
 
+  const trail = useLibraryTrail(trailSessionId);
   const topicById = useMemo(() => new Map(topics.map((topic) => [topic.id, topic])), [topics]);
   // 收藏置顶 + 时间分组（搜索时退回纯时间分组），meetings/搜索状态变化时才重算。
   const groups = useMemo(() => groupLibraryMeetings(meetings, searching), [meetings, searching]);
@@ -290,13 +309,17 @@ export function Sidebar({
   const menuMeeting = menu ? allMeetings.find((meeting) => meeting.id === menu.meetingId) ?? null : null;
 
   function renderMeeting(meeting: Meeting, showDate = false) {
-    const snippet = searching ? findMeetingSearchSnippet(meeting, appliedSearch) : null;
+    const textSnippet = searching ? findMeetingSearchSnippet(meeting, appliedSearch) : null;
+    // 只有画面里有这个词时，说明在哪一页；点开直接定位到那一页。
+    const pageHit = searching && !textSnippet && !meeting.title.includes(appliedSearch) ? pageHits[meeting.id] : undefined;
+    const snippet = textSnippet ?? pageHit?.text ?? null;
     const topic = meeting.topicId ? topicById.get(meeting.topicId) : undefined;
     const showTopic = selectedTopicId === null && topic;
     const isDragging = draggingMeetingId === meeting.id;
     const isSelected = selectedId === meeting.id;
     const recording = meeting.status === "recording";
     const date = new Date(meeting.scheduledAt);
+    const mark = trail.get(meeting.id);
     const overview = !searching && isSelected
       ? meeting.summary.overview?.trim() || meeting.summary.keyPoints.find((point) => point.trim())
       : undefined;
@@ -318,10 +341,12 @@ export function Sidebar({
           "lib-item",
           isSelected ? "is-selected" : "",
           isDragging ? "is-dragging" : "",
-          meeting.favorite ? "is-favorite" : ""
+          meeting.favorite ? "is-favorite" : "",
+          mark ? `is-${mark.state}` : ""
         ].filter(Boolean).join(" ")}
         data-flip-key={meeting.id}
         data-color={topic?.color}
+        style={mark ? { "--trail-order": mark.order } as CSSProperties : undefined}
       >
         <div className="lib-item__swipe" aria-hidden="true">
           <span className="lib-item__swipe-fav"><Star size={17} weight="fill" /></span>
@@ -334,7 +359,10 @@ export function Sidebar({
             data-meeting-id={meeting.id}
             aria-current={isSelected ? "page" : undefined}
             title={meeting.title}
-            onClick={() => onSelect(meeting.id)}
+            onClick={() => {
+              onSelect(meeting.id);
+              if (pageHit) onLocatePage(pageHit);
+            }}
             onKeyDown={(event) => {
               if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
                 event.preventDefault();
@@ -370,11 +398,13 @@ export function Sidebar({
               </span>
               {snippet && (
                 <span className="lib-row__snippet">
+                  {pageHit && <b><Presentation size={12} aria-hidden="true" />画面 {formatPageTime(pageHit.startMs)}</b>}
                   {splitHighlight(snippet, appliedSearch).map((part, index) =>
                     part.match ? <mark key={`sn-${index}`}>{part.text}</mark> : <span key={`sn-${index}`}>{part.text}</span>)}
                 </span>
               )}
               {!timelinePreview && excerpt}
+              {mark && <span className="sr-only">{mark.state === "reading" ? "正在读这场会议" : "回答引用了这场会议"}</span>}
               <span className="lib-row__meta">
                 {timelinePreview ? (
                   <TimelineMeetingMeta meeting={meeting} showDate={showDate || searching} />
@@ -530,6 +560,7 @@ export function Sidebar({
         onUpdate={onUpdateTopic}
         onDelete={onDeleteTopic}
         onAssign={onAssignMeetingTopic}
+        onAsk={(topicId) => onAskLibrary(topicId)}
         onNotify={onNotify}
       />
 
@@ -599,6 +630,18 @@ export function Sidebar({
         </div>
       )}
 
+      {searching && (
+        <button
+          type="button"
+          className="library-ask"
+          onClick={() => onAskLibrary(selectedTopicId, appliedSearch)}
+        >
+          <ChatTeardropText size={16} weight="fill" aria-hidden="true" />
+          <span>问 AI：{appliedSearch}</span>
+          <small>{activeTopic?.name ?? "全部会议"}</small>
+        </button>
+      )}
+
       {menu && menuMeeting && (
         <LibraryMenu
           label={`会议「${menuMeeting.title}」`}
@@ -614,6 +657,7 @@ export function Sidebar({
           <FileArrowUp size={18} />
           导入录音
         </button>
+        <button onClick={onTodos}><CheckSquare size={18} />待办</button>
         <button onClick={onTrash}><Trash size={18} />最近删除</button>
         <button
           onClick={onSettings}

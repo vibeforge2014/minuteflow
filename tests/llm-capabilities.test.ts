@@ -31,6 +31,8 @@ describe("模型能力判断", () => {
   it("中档思考在只有低、高两档的模型上按高档发送", () => {
     expect(modelCapabilities(openai("glm-5.3")).effort?.("medium")).toBe("high");
     expect(modelCapabilities(openai("kimi-k3.1-pro")).effort?.("low")).toBe("low");
+    expect(modelCapabilities(openai("qwen4-max")).effort?.("medium")).toBe("high");
+    expect(modelCapabilities(openai("qwen3.8-plus")).effort).toBeNull();
     expect(modelCapabilities(openai("gpt-6.1-terra")).effort?.("medium")).toBe("medium");
     expect(modelCapabilities(gemini("gemini-2.5-flash")).effort).toBeNull();
   });

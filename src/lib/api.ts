@@ -7,13 +7,17 @@
  * 所属层：渲染层桥接（环境探测 + 浏览器兜底实现）。
  * 主要导出：api（当前生效的 MeetingAPI 实例）、isElectronRuntime（是否 Electron 环境）。
  */
-import { DIARIZATION_SETUP_MODELS } from "./diarization-setup";
+import { DIARIZATION_SETUP_MODELS, DIARIZATION_TURN_MODEL } from "./diarization-setup";
 import { LOCAL_ASR_SETUP_MODELS } from "./local-asr-setup";
 import { demoMeetings } from "../data/demo";
-import type { CreateMeetingInput, DownloadableModel, ImportCandidate, ImportJob, Meeting, MeetingAPI, MeetingPreferences, MeetingSummary, MeetingTopic, ModelProfile, StorageReport, VocabularyEntry } from "../types";
+import type { CreateMeetingInput, DownloadableModel, ImportCandidate, ImportJob, Meeting, MeetingAPI, MeetingPreferences, MeetingSummary, MeetingTopic, ModelProfile, SpeakerActivity, StorageReport, SummaryRevision, VocabularyEntry } from "../types";
+import { browserPages, pagesOfMeeting } from "./browser-pages";
 import { simplifyChinese, simplifySummary } from "./chinese";
+import { openItemsOf } from "../../shared/carried-over.mjs";
 import { markdown } from "../../shared/export-formatters.mjs";
+import { buildChatLines, buildChatSources, questionTerms, recentLines, scoreTexts } from "../../shared/meeting-chat.mjs";
 import { filterAndRankMeetings } from "../../shared/meeting-search.mjs";
+import { SUMMARY_REVISION_LIMIT, revisionToKeep } from "../../shared/summary-revisions.mjs";
 
 // —— 浏览器兜底实现的 localStorage 键位与内存事件总线 ——
 const storageKey = "meeting-assistant-demo-state-v5";
@@ -22,10 +26,33 @@ const preferencesKey = "meeting-assistant-demo-preferences-v1";
 const importJobsKey = "meeting-assistant-demo-import-jobs-v1";
 const voiceprintsKey = "meeting-assistant-demo-voiceprints-v1";
 const vocabularyKey = "minuteflow:vocabulary:v1";
+const assistantKey = "minuteflow:assistant-access:v1";
+const revisionsKey = "minuteflow:summary-revisions:v1";
+const loadBrowserRevisions = (): Record<string, SummaryRevision[]> => JSON.parse(localStorage.getItem(revisionsKey) || "{}");
 type StoredVocabularyEntry = VocabularyEntry & { active: boolean };
 const loadBrowserVocabulary = (): StoredVocabularyEntry[] => JSON.parse(localStorage.getItem(vocabularyKey) || "[]");
 // 浏览器端没有主进程推送，用内存监听器集合模拟 imports.onJobUpdated 事件流。
 const importListeners = new Set<(job: ImportJob) => void>();
+const PREVIEW_LINE = "浏览器预览未连接转录模型，Electron 运行时会处理真实音频。";
+/** 浏览器预览里谁从几点说到几点，每 20 秒重复一轮：含一次抢话和一声短应答。 */
+const PREVIEW_ROUND_MS = 20_000;
+const PREVIEW_TURNS: [string, number, number][] = [
+  ["voice-1", 300, 5_200], ["voice-2", 6_000, 10_400], ["voice-1", 9_600, 10_800],
+  ["voice-3", 11_600, 16_000], ["voice-2", 16_600, 17_100], ["voice-1", 17_600, 19_600]
+];
+const previewSpeakers = { throughMs: 0, names: {} as Record<string, string> };
+
+function previewTurns(fromMs: number, toMs: number) {
+  const turns = [];
+  for (let round = Math.floor(fromMs / PREVIEW_ROUND_MS); round * PREVIEW_ROUND_MS < toMs; round += 1) {
+    for (const [id, start, end] of PREVIEW_TURNS) {
+      const startMs = Math.max(fromMs, round * PREVIEW_ROUND_MS + start);
+      const endMs = Math.min(toMs, round * PREVIEW_ROUND_MS + end);
+      if (endMs - startMs >= 80) turns.push({ id, startMs, endMs });
+    }
+  }
+  return turns;
+}
 const defaultPreferences: MeetingPreferences = {
   summaryIntervalSeconds: 60,
   appearance: "system",
@@ -35,8 +62,11 @@ const defaultPreferences: MeetingPreferences = {
   hotwordDomains: [],
   audioEnhancement: true,
   silenceSkip: true,
+  livePreview: true,
   postMeetingRefine: true,
   vocabularyLearning: true,
+  libraryChatConsent: [],
+  imageReadingConsent: [],
   retentionDays: null,
   onboardingCompleted: false,
   systemPermissionsCompleted: false,
@@ -47,6 +77,7 @@ const defaultPreferences: MeetingPreferences = {
   processingQuality: "standard",
   correctionProfileId: "",
   reviewProfileId: "",
+  liveProfileId: "",
   autoDownloadUpdates: true,
   lastLaunchedVersion: ""
 };
@@ -90,7 +121,8 @@ const browserModelCatalog: DownloadableModel[] = [
   // ASR bundle 目录与 Electron 共享同一份 JSON（shared/local-asr-models.json），
   // 预览只展示：下载/扫描/启用等本机动作由 Electron 主进程执行。
   ...LOCAL_ASR_SETUP_MODELS,
-  ...DIARIZATION_SETUP_MODELS
+  ...DIARIZATION_SETUP_MODELS,
+  DIARIZATION_TURN_MODEL
 ];
 
 // 深拷贝：把演示数据克隆后再返回，避免调用方修改直接污染模块内的 demoMeetings 常量。
@@ -188,11 +220,12 @@ function demoStorageReport(): StorageReport {
     scheduledAt: meeting.scheduledAt,
     status: meeting.status,
     audioBytes: Math.round((meeting.durationSeconds || 1800) * 24_000 * (index % 3 === 0 ? 2 : 1)),
+    pageBytes: index === 1 ? 420_000 : 0,
     textBytes: 40_000 + index * 9_000,
     busy: false
   }));
-  meetings.push({ id: "demo-deleted-1", title: "旧版周会草稿", scheduledAt: "2026-10-08T02:00:00.000Z", status: "complete", deletedAt: "2026-12-01T08:00:00.000Z", audioBytes: 86 * mb, textBytes: 32_000, busy: false } as typeof meetings[number]);
-  meetings.push({ id: "demo-deleted-2", title: "供应商电话（重复）", scheduledAt: "2026-11-20T06:30:00.000Z", status: "complete", deletedAt: "2026-12-12T08:00:00.000Z", audioBytes: 41 * mb, textBytes: 18_000, busy: false } as typeof meetings[number]);
+  meetings.push({ id: "demo-deleted-1", title: "旧版周会草稿", scheduledAt: "2026-10-08T02:00:00.000Z", status: "complete", deletedAt: "2026-12-01T08:00:00.000Z", audioBytes: 86 * mb, pageBytes: 0, textBytes: 32_000, busy: false } as typeof meetings[number]);
+  meetings.push({ id: "demo-deleted-2", title: "供应商电话（重复）", scheduledAt: "2026-11-20T06:30:00.000Z", status: "complete", deletedAt: "2026-12-12T08:00:00.000Z", audioBytes: 41 * mb, pageBytes: 0, textBytes: 18_000, busy: false } as typeof meetings[number]);
   demoStorage = {
     generatedAt: new Date().toISOString(),
     totalBytes: 0,
@@ -226,7 +259,7 @@ function demoStorageReport(): StorageReport {
 function demoStorageSnapshot(): StorageReport {
   const report = demoStorageReport();
   report.totalBytes = report.databaseBytes
-    + report.meetings.reduce((sum, item) => sum + item.audioBytes, 0)
+    + report.meetings.reduce((sum, item) => sum + item.audioBytes + (item.pageBytes ?? 0), 0)
     + report.models.reduce((sum, item) => sum + item.sizeBytes, 0)
     + report.cache.parts.reduce((sum, item) => sum + item.sizeBytes, 0);
   return structuredClone(report);
@@ -271,10 +304,13 @@ const demoStorageApi: MeetingAPI["storage"] = {
 };
 
 const browserApi: MeetingAPI = {
+  pages: browserPages,
   meetings: {
     async list(query = "", includeDeleted = false) {
       const visible = loadBrowserMeetings().filter((meeting) => includeDeleted || !meeting.deletedAt);
-      return filterAndRankMeetings(visible, query);
+      if (!query.trim()) return filterAndRankMeetings(visible, query);
+      const found = filterAndRankMeetings(visible.map((meeting) => ({ ...meeting, pages: pagesOfMeeting(meeting.id) })), query);
+      return found.map((hit) => visible.find((meeting) => meeting.id === hit.id)!);
     },
     async get(id) {
       return loadBrowserMeetings().find((meeting) => meeting.id === id) ?? null;
@@ -307,6 +343,13 @@ const browserApi: MeetingAPI = {
     },
     async save(meeting) {
       const meetings = loadBrowserMeetings();
+      const kept = revisionToKeep(meetings.find((item) => item.id === meeting.id), meeting);
+      if (kept) {
+        const all = loadBrowserRevisions();
+        all[meeting.id] = [{ id: crypto.randomUUID(), createdAt: new Date().toISOString(), ...kept }, ...(all[meeting.id] ?? [])]
+          .slice(0, SUMMARY_REVISION_LIMIT);
+        localStorage.setItem(revisionsKey, JSON.stringify(all));
+      }
       const next = meetings.some((item) => item.id === meeting.id)
         ? meetings.map((item) => item.id === meeting.id ? meeting : item)
         : [meeting, ...meetings];
@@ -334,6 +377,15 @@ const browserApi: MeetingAPI = {
       const updated: Meeting = { ...meeting, topicId: topicId ?? undefined, updatedAt: new Date().toISOString() };
       saveBrowserMeetings(meetings.map((item) => item.id === id ? updated : item));
       return updated;
+    },
+    async openItems(id) {
+      const meetings = loadBrowserMeetings();
+      const current = meetings.find((item) => item.id === id);
+      const previous = current?.topicId && meetings
+        .filter((item) => item.topicId === current.topicId && item.id !== id && !item.deletedAt && item.scheduledAt < current.scheduledAt && item.summary.keyPoints.length > 0)
+        .sort((left, right) => right.scheduledAt.localeCompare(left.scheduledAt))[0];
+      const items = previous ? openItemsOf(previous) : [];
+      return previous && items.length ? { from: { id: previous.id, title: previous.title, scheduledAt: previous.scheduledAt }, items } : null;
     }
   },
   topics: {
@@ -485,9 +537,60 @@ const browserApi: MeetingAPI = {
     onAssetsUpdated() { return () => {}; }
   },
   transcription: {
+    async startPreview() {
+      return { available: true };
+    },
+    // 模拟边说边出字：每秒约 4 个字，最后两个字先认错，再听一秒改对。
+    async preview({ samples }) {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      const text = PREVIEW_LINE.slice(0, Math.floor((samples.length / 16_000) * 4));
+      return { text: text.length > 4 && text.length < PREVIEW_LINE.length ? `${text.slice(0, -2)}的是` : text };
+    },
+    async startSpeakers() {
+      previewSpeakers.throughMs = 0;
+      return { available: true };
+    },
+    // 模拟分清谁在说话：按固定的轮流，每攒满约 2 秒声音给一次判断。
+    async pushSpeakers({ meetingId, samples, atMs }) {
+      const endMs = atMs + samples.length / 16;
+      if (endMs - previewSpeakers.throughMs < 2_000) return { active: true };
+      const throughMs = Math.floor(endMs / 80) * 80;
+      const turns = previewTurns(previewSpeakers.throughMs, throughMs);
+      previewSpeakers.throughMs = throughMs;
+      const people = [...new Set(PREVIEW_TURNS.filter(([, from]) => from < throughMs).map(([id]) => id))].sort()
+        .map((id, _, all) => ({ id, name: previewSpeakers.names[id] ?? (all.length === 1 ? "我" : `发言人${id.slice(-1)}`) }));
+      setTimeout(() => window.dispatchEvent(new CustomEvent("preview-speakers", { detail: { meetingId, track: "microphone", throughMs, people, turns } })), 200);
+      return { active: true };
+    },
+    async nameSpeaker({ speakerId, name }) {
+      previewSpeakers.names[speakerId] = name;
+    },
+    onSpeakerActivity(callback) {
+      const listener = (event: Event) => callback((event as CustomEvent<SpeakerActivity>).detail);
+      window.addEventListener("preview-speakers", listener);
+      return () => window.removeEventListener("preview-speakers", listener);
+    },
     // 模拟 700ms 转写延迟后返回原子片段：本地麦克风轨记为“我”，其余记为远端发言人。
     async processChunk(payload) {
       await new Promise((resolve) => setTimeout(resolve, 700));
+      const spoken = payload.track === "microphone" ? previewTurns(payload.startMs, payload.endMs) : [];
+      if (spoken.length) {
+        return {
+          segments: spoken.map((turn) => {
+            const short = turn.endMs - turn.startMs < 700;
+            return {
+              id: `preview-${payload.startMs}-${turn.startMs}`,
+              startMs: turn.startMs,
+              endMs: turn.endMs,
+              speakerId: short ? "unsure" : turn.id,
+              speakerName: short ? "不确定" : previewSpeakers.names[turn.id] ?? `发言人${turn.id.slice(-1)}`,
+              text: short ? "好，我来。" : PREVIEW_LINE,
+              status: "final" as const,
+              track: payload.track
+            };
+          })
+        };
+      }
       return {
         segments: [{
           id: `preview-${payload.track}-${payload.startMs}`,
@@ -495,7 +598,7 @@ const browserApi: MeetingAPI = {
           endMs: payload.endMs,
           speakerId: payload.track === "microphone" ? "me" : "remote",
           speakerName: payload.track === "microphone" ? "我" : "远端发言人",
-          text: "浏览器预览未连接转录模型，Electron 运行时会处理真实音频。",
+          text: PREVIEW_LINE,
           status: "final",
           track: payload.track
         }]
@@ -522,6 +625,15 @@ const browserApi: MeetingAPI = {
     async regenerateSection() {
       throw new Error("请在桌面版配置 AI 总结模型后重新生成章节。");
     },
+    async edit() {
+      throw new Error("请在桌面版配置 AI 总结模型后修改纪要。");
+    },
+    async rephrase() {
+      throw new Error("请在桌面版配置 AI 总结模型后换说法。");
+    },
+    async revisions(meetingId) {
+      return loadBrowserRevisions()[meetingId] ?? [];
+    },
     async cancel() {
       return { ok: true };
     }
@@ -530,14 +642,17 @@ const browserApi: MeetingAPI = {
     // 浏览器预览没有真实模型：从传入的纪要上下文拼一个占位回答（含示例思考过程），
     // 并按小块模拟流式输出（先思考、后正文），让对话框可演示真实节奏。
     async send(question, _history, context, onDelta, profileId) {
-      const points = context.summary.keyPoints.slice(0, 3);
+      const spoken = buildChatLines(context.transcript);
+      const points = context.recent ? [] : context.summary.keyPoints.slice(0, 3);
       const lines = ["**（浏览器预览模式，未调用真实模型）**", "", `关于「${question}」：`];
       if (points.length) {
         lines.push(...points.map((point) => `- ${point}`));
-      } else {
+      } else if (!context.recent) {
         lines.push("- 这场会议还没有生成纪要，先在中央文档生成后再提问效果更好。");
       }
-      lines.push(`- 会议共有 ${context.participants.length} 位参与者，转写 ${context.transcriptText ? "已就绪" : "暂无"}。`);
+      const quoted = context.recent ? recentLines(spoken, context.recent).slice(-4) : spoken.slice(0, 2);
+      lines.push(...quoted.map((line) => `- ${line.speaker}：${line.raw.slice(0, 40)} [${line.label}]`));
+      if (!context.recent) lines.push(`- 会议共有 ${context.participants.length} 位参与者，转写${quoted.length ? "已就绪" : "暂无"}。`);
       const answer = lines.join("\n");
       const reasoning = `（示例思考过程）用户问的是“${question}”。先查会议纪要的结论与行动项，再核对转写里有没有对应发言，最后用简短的列表组织答案，会议中没有提到的信息要说明。`;
       const stream = async (text: string, field: "content" | "reasoning", size: number, gapMs: number) => {
@@ -553,7 +668,41 @@ const browserApi: MeetingAPI = {
       const profileName = profileId
         ? (JSON.parse(localStorage.getItem(profileKey) || "[]") as ModelProfile[]).find((item) => item.id === profileId)?.name
         : undefined;
-      return { answer, reasoning, profileName: profileName ?? "浏览器预览" };
+      const total = spoken.length;
+      return { answer, reasoning, reading: { included: total, total, partial: false }, profileName: profileName ?? "浏览器预览" };
+    },
+    // 预览版的跨会议问答：在示例会议里按关键词挑几场，照真实节奏给出查找、阅读和引用。
+    async askLibrary({ question, scope }, onDelta) {
+      const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+      const inScope = (JSON.parse(localStorage.getItem(storageKey) || "null") as Meeting[] | null ?? demoMeetings)
+        .filter((meeting) => !meeting.deletedAt && (scope.kind === "all" || meeting.topicId === scope.topicId));
+      if (!inScope.length) throw new Error(scope.kind === "all" ? "会议库里还没有会议。" : "这个主题下还没有会议。");
+      const terms = questionTerms(question);
+      const scores = scoreTexts(inScope.map((meeting) => [meeting.title, ...meeting.transcript.map((segment) => segment.text)].join(" ")), terms);
+      const ranked = inScope.map((meeting, index) => ({ meeting, score: scores[index] })).sort((left, right) => right.score - left.score).slice(0, 4);
+      onDelta({ activity: `正在查找「${question.slice(0, 24)}」` });
+      await wait(700);
+      const read: Array<{ id: string; title: string; scheduledAt: string }> = [];
+      const answer = ["**（浏览器预览模式，未调用真实模型）**", ""];
+      const sources: ReturnType<typeof buildChatSources> = {};
+      for (const [index, { meeting }] of ranked.entries()) {
+        read.push({ id: meeting.id, title: meeting.title, scheduledAt: meeting.scheduledAt });
+        onDelta({ activity: `正在读《${meeting.title}》`, meetings: [...read] });
+        await wait(650);
+        const lines = buildChatLines(meeting.transcript, `M${index + 1}-`);
+        const lineScores = scoreTexts(lines.map((line) => line.raw), terms);
+        const best = lines[lineScores.indexOf(Math.max(...lineScores))];
+        if (index > 1 || !best) continue;
+        Object.assign(sources, { [best.label]: buildChatSources([best], { meetingId: meeting.id, meetingTitle: meeting.title, meetingDate: meeting.scheduledAt })[best.label] });
+        answer.push(`- ${meeting.title}：${best.raw.slice(0, 40)} [${best.label}]`);
+      }
+      onDelta({ sources });
+      const text = answer.join("\n");
+      for (let index = 0; index < text.length; index += 3) {
+        onDelta({ content: text.slice(index, index + 3) });
+        await wait(40);
+      }
+      return { answer: text, sources, meetings: read, partial: false, profileName: "浏览器预览" };
     },
     // 浏览器预览没有真实流可中止：返回 false，界面按「已停止」收尾即可。
     async cancel() { return { cancelled: false }; }
@@ -994,6 +1143,22 @@ const browserApi: MeetingAPI = {
     onReady() { return () => {}; },
     onOpenSettings() { return () => {}; }
   },
+  assistant: {
+    // 浏览器预览没有本机服务：开关和主题照常可点，命令是示例。
+    async status() {
+      const access = JSON.parse(localStorage.getItem(assistantKey) || "null") ?? { enabled: false, topicIds: [] };
+      const command = "/Applications/MinuteFlow.app/Contents/MacOS/MinuteFlow --mcp";
+      return {
+        supported: true, access, reads: [],
+        commands: { claudeCode: `claude mcp add --scope user minuteflow -- ${command}`, codex: `codex mcp add minuteflow -- ${command}` }
+      };
+    },
+    async save(access) {
+      localStorage.setItem(assistantKey, JSON.stringify(access));
+      return this.status();
+    },
+    async installClaude() { throw new Error("请在桌面版安装。"); }
+  },
   system: {
     // 浏览器端伪装权限已授予、无睡眠事件，保证 UI 流程可预览。
     platform: "web",
@@ -1003,6 +1168,11 @@ const browserApi: MeetingAPI = {
     async requestMicrophone() { return "granted"; },
     async openSettings() {},
     async revealApplication() {},
+    async composeMail({ subject, body }) {
+      window.open(`mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`, "_self");
+      return { copied: false };
+    },
+    async shareText() { throw new Error("请在桌面版使用系统分享。"); },
     async relaunchForPermissionSetup() { return { relaunching: true as const }; },
     closePermissionHelper() {},
     onSuspend() { return () => {}; },

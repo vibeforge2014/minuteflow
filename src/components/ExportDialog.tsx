@@ -24,7 +24,9 @@ import {
 import type { ComponentType } from "react";
 import type { ExportOptions, Meeting } from "../types";
 import { api } from "../lib/api";
-import { markdown, subtitle } from "../../shared/export-formatters.mjs";
+import { citedPages, markdown, subtitle } from "../../shared/export-formatters.mjs";
+import { exportPages } from "../../shared/meeting-pages.mjs";
+import { useMeetingPages } from "../store/pagesStore";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import { useExitPresence } from "../hooks/useExitPresence";
 
@@ -105,7 +107,7 @@ const PREVIEW_LIMIT = 2_600;
 
 export function ExportDialog({
   open,
-  meeting,
+  meeting: source,
   hasAudio,
   onClose,
   onDone,
@@ -128,7 +130,12 @@ export function ExportDialog({
   const [selectedKey, setSelectedKey] = useState("summary-docx");
   const [includeTimestamps, setIncludeTimestamps] = useState(true);
   const [includeSpeakers, setIncludeSpeakers] = useState(true);
+  const [includePages, setIncludePages] = useState(true);
   const [busy, setBusy] = useState(false);
+  const pages = useMeetingPages(open ? source.id : undefined);
+  /** 与主进程写盘时同一份画面清单，预览才对得上。 */
+  const meeting = useMemo(() => (pages.length ? { ...source, pages: exportPages(pages) } : source), [pages, source]);
+  const citedCount = useMemo(() => citedPages(meeting).length, [meeting]);
 
   const visualReady = Boolean(meeting.summary.visualSummary && !meeting.summary.visualSummary.stale);
   const groups = useMemo(
@@ -148,7 +155,7 @@ export function ExportDialog({
     if (!selected) return null;
     if (selected.format === "audio") return null;
     if (selected.format === "zip") {
-      return `完整备份包内包含：\n- ${meeting.title}.md（纪要 + 完整转写）\n- ${meeting.title}.json（结构化数据）\n- ${meeting.title}.srt（字幕）\n${hasAudio ? "- audio/（原始录音文件）" : "- 无录音文件"}`;
+      return `完整备份包内包含：\n- ${meeting.title}.md（纪要 + 完整转写）\n- ${meeting.title}.json（结构化数据）\n- ${meeting.title}.srt（字幕）\n${hasAudio ? "- audio/（原始录音文件）" : "- 无录音文件"}${pages.length ? `\n- 画面/（${pages.length} 页）` : ""}`;
     }
     if (selected.format === "json") {
       return JSON.stringify(meeting, null, 2).slice(0, PREVIEW_LIMIT);
@@ -160,11 +167,13 @@ export function ExportDialog({
     return markdown(meeting, {
       scope: selected.scope ?? "all",
       includeTimestamps,
-      includeSpeakers
+      includeSpeakers,
+      includePages
     });
-  }, [meeting, selected, includeSpeakers, includeTimestamps, hasAudio]);
+  }, [meeting, selected, includeSpeakers, includeTimestamps, includePages, hasAudio, pages.length]);
 
   const transcriptOptions = selected?.scope === "transcript";
+  const pagesOption = selected?.scope === "summary" && citedCount > 0;
   const speakerOption = transcriptOptions || selected?.format === "srt" || selected?.format === "vtt";
 
   if (!mounted || !selected) return null;
@@ -172,10 +181,11 @@ export function ExportDialog({
   const runExport = async () => {
     setBusy(true);
     try {
-      const result = await api.exports.save(meeting, selected.format, {
+      const result = await api.exports.save(source, selected.format, {
         scope: selected.scope,
         includeTimestamps,
-        includeSpeakers
+        includeSpeakers,
+        includePages: includePages && pagesOption
       });
       if (!result.canceled) {
         // 多轨录音一次导出会写出多个文件：提示里说清条数，避免用户以为只导出了第一条。
@@ -263,6 +273,14 @@ export function ExportDialog({
               </p>
             ) : (
               <pre className="export-dialog__preview-text">{preview.slice(0, PREVIEW_LIMIT)}</pre>
+            )}
+            {pagesOption && (
+              <div className="export-dialog__options">
+                <label>
+                  <input type="checkbox" checked={includePages} onChange={(event) => setIncludePages(event.target.checked)} />
+                  附上引用的画面（{citedCount} 页）
+                </label>
+              </div>
             )}
             {(transcriptOptions || speakerOption) && (
               <div className="export-dialog__options">

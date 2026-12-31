@@ -15,6 +15,8 @@
  * deriveSpeakerShare、groupActionsByOwner、formatClock、METRIC_KIND_LABELS。
  */
 
+import { isUnsureSpeaker } from "./speakers.mjs";
+
 export const METRIC_KINDS = ["actual", "target", "forecast", "baseline"];
 export const METRIC_KIND_LABELS = { actual: "实际", target: "目标", forecast: "预计", baseline: "基线" };
 
@@ -265,10 +267,12 @@ function numbersGrounded(metric, sourceValues) {
  * - 证据处找不到、但全文能找到：数字保留，证据改指向唯一出现处（多处出现则去掉证据，错链比没链更误导）。
  * - 全文都找不到：标记 unverified，只进表格并提示待核实，绝不画成图表。
  * 没有可用转写（如只有手写笔记）时原样返回。
+ * @param {Array<{ id: string, text: string }>} [pages] 会上展示的画面文字，与转写同样算出处；每页只看自己，不看前后
  */
-export function groundSummaryMetrics(metrics, transcript) {
+export function groundSummaryMetrics(metrics, transcript, pages = []) {
   const list = normalizeSummaryMetrics(metrics);
-  const segments = finalSegments(transcript);
+  const spoken = finalSegments(transcript);
+  const segments = [...spoken, ...pages];
   if (!list.length || !segments.length) return list;
   const numbersBySegment = segments.map((segment) => extractComparableNumbers(segment.text));
   const indexById = new Map(segments.map((segment, index) => [segment.id, index]));
@@ -277,7 +281,9 @@ export function groundSummaryMetrics(metrics, transcript) {
     if (!metricNumbers(base).length) return base;
     const evidenceIndex = indexById.get(base.evidenceSegmentId);
     if (evidenceIndex !== undefined) {
-      const window = numbersBySegment.slice(Math.max(0, evidenceIndex - 3), evidenceIndex + 4).flat();
+      const window = evidenceIndex < spoken.length
+        ? numbersBySegment.slice(Math.max(0, evidenceIndex - 3), Math.min(spoken.length, evidenceIndex + 4)).flat()
+        : numbersBySegment[evidenceIndex];
       if (numbersGrounded(base, window)) return base;
     }
     const hits = numbersBySegment.flatMap((values, index) => (numbersGrounded(base, values) ? [index] : []));
@@ -345,13 +351,8 @@ function evidenceFor(pairs, item) {
   return typeof found?.segmentId === "string" && found.segmentId ? found.segmentId : undefined;
 }
 
-
 export const decisionEvidenceFor = (summary, decision) => evidenceFor(summary?.decisionEvidence, decision);
 export const questionEvidenceFor = (summary, question) => evidenceFor(summary?.questionEvidence, question);
-
-export function mergeDecisionEvidence(current, incoming, decisions) {
-  return mergeEvidencePairs(current?.decisionEvidence, incoming?.decisionEvidence, decisions);
-}
 
 // 越低越好的指标：达成度按「目标 ÷ 实际」计算，否则 1.8 秒对 1.2 秒的目标会被画成 150% 完成。
 const LOWER_IS_BETTER = /耗时|延迟|时延|时长|响应时间|加载时间|成本|费用|开支|支出|失败率|错误率|报错|故障|缺陷|bug|投诉|流失|退货率|退款率|跳出率|卡顿|崩溃|工单量|逾期|库存周转天数|latency|cost|error/i;
@@ -546,7 +547,7 @@ export function deriveSpeakerShare(transcript) {
   const totals = new Map();
   for (const segment of finalSegments(transcript)) {
     const duration = Math.max(0, (Number(segment.endMs) || segment.startMs) - segment.startMs);
-    if (!duration) continue;
+    if (!duration || isUnsureSpeaker(segment)) continue;
     const name = typeof segment.speakerName === "string" && segment.speakerName.trim() ? segment.speakerName.trim() : "发言人";
     totals.set(name, (totals.get(name) ?? 0) + duration);
   }

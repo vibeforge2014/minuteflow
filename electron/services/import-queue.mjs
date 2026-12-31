@@ -20,14 +20,18 @@ import {
   deleteJob,
   listJobs,
   listMeetingAudioAssets,
+  listMeetingPages,
   listModelProfiles,
   listVoiceprintSamples,
   loadAudioAsset,
   loadJob,
   loadMeeting,
+  loadPreviousTopicMeeting,
+  listSpeechTimings,
   saveAudioAsset,
   saveJob,
-  saveMeeting
+  saveMeeting,
+  saveSpeechTiming
 } from "../database.mjs";
 import { readSecret } from "./secrets.mjs";
 import {
@@ -40,8 +44,13 @@ import {
   transcribeWithQwen3Asr
 } from "./providers.mjs";
 import { extractMeetingVocabulary } from "./hotwords.mjs";
+import { mergePageEvidence, screenTerms } from "../../shared/meeting-pages.mjs";
 import { correctTranscriptWithLLM } from "./transcript-correction.mjs";
 import { runSummaryPipeline } from "./summary-pipeline.mjs";
+import { mergeCarriedOver } from "../../shared/carried-over.mjs";
+import { mergeAgenda } from "../../shared/agenda.mjs";
+import { dropAnswered, placeLocked, placeLockedActions } from "../../shared/locked-items.mjs";
+import { syncOwners } from "../../shared/speakers.mjs";
 import { mergeItemEvidence } from "../../shared/minutes-structure.mjs";
 import { decodeWithSherpaAsr, mapSenseVoiceLanguage } from "./asr-runtime.mjs";
 import { applyDiarization, diarizeWithSherpa, isManualSpeakerName } from "./diarization.mjs";
@@ -52,6 +61,7 @@ import { filterTranscriptionResult } from "./transcription-filter.mjs";
 import { snapTranscriptionResult } from "./hotword-snap.mjs";
 import { groupTranscriptSegments } from "./transcript-grouping.mjs";
 import { normalizeImportChunkSegments } from "./import-chunk-segments.mjs";
+import { timingFromResult } from "./speech-timing.mjs";
 import { planSherpaChunkStart, trimSherpaLeadingOverlap } from "./sherpa-overlap.mjs";
 import { parseSilenceMidpoints, planTranscriptionChunkBoundaries } from "./chunk-planning.mjs";
 import { normalizeGlossary, transcriptionLanguageForEngine } from "./transcription-prompt.mjs";
@@ -162,8 +172,9 @@ async function prepareArchivedChunk({ route, bundledFfmpeg, chunkPath, controlle
   return { silent, audio, leadingMs: effectiveLeadingMs };
 }
 
+/** options.startMs 是这一块正文在整场里的起点；返回的 timing 已换算到整场时间。 */
 async function recognizeArchivedChunk(options, prepared) {
-  const { profile, route, chunkPath, chunkIndex, language, controller, glossary, aliases = [], previousText, leadingMs = 0 } = options;
+  const { profile, route, chunkPath, chunkIndex, language, controller, glossary, aliases = [], snapTerms = [], previousText, leadingMs = 0 } = options;
   const { silent, audio, leadingMs: preparedLeadingMs } = prepared ?? await prepareArchivedChunk(options);
   if (!audio) return { silent, result: { text: "", segments: [] } };
   let raw;
@@ -174,7 +185,12 @@ async function recognizeArchivedChunk(options, prepared) {
     raw = { text: "", segments: [] };
   }
   // 热词归位在所有引擎的结果出口统一执行（sherpa 系没有提示词通道，只有这一环）。
-  return { silent, result: withSegmentConfidence(snapTranscriptionResult(filterTranscriptionResult(raw), glossary, aliases)) };
+  const simplified = filterTranscriptionResult(raw);
+  return {
+    silent,
+    timing: timingFromResult(simplified, options.startMs - (preparedLeadingMs ?? leadingMs)),
+    result: withSegmentConfidence(snapTranscriptionResult(simplified, [...glossary, ...snapTerms], aliases))
+  };
 }
 
 export { normalizeImportChunkSegments };
@@ -235,13 +251,21 @@ function mergeSummaryPreservingLocks(current = {}, incoming = {}) {
   merged.topics = locks.has("topics") ? (current.topics ?? []) : (incoming.topics ?? []);
   for (const key of summaryListKeys) {
     const next = [...(incoming[key] ?? [])];
-    (current[key] ?? []).forEach((value, index) => {
-      if (!locks.has(`${key}:${index}`)) return;
-      if (index < next.length) next[index] = value;
-      else next.push(value);
-    });
-    merged[key] = next;
+    const isLocked = (index) => locks.has(`${key}:${index}`);
+    if (key === "keyPoints") {
+      (current[key] ?? []).forEach((value, index) => {
+        if (!isLocked(index)) return;
+        if (index < next.length) next[index] = value;
+        else next.push(value);
+      });
+      merged[key] = next;
+      continue;
+    }
+    const placed = placeLocked(current[key] ?? [], key === "openQuestions" ? dropAnswered(next, current.dismissed) : next, isLocked);
+    merged[key] = placed.items;
+    merged.manualLocks = [...merged.manualLocks.filter((lock) => !lock.startsWith(`${key}:`)), ...placed.locked.map((index) => `${key}:${index}`)];
   }
+  if (current.dismissed?.length) merged.dismissed = current.dismissed;
   // keyPointTimes / keyPointHeadlines 与 keyPoints 平行重建：锁定的行沿用 current
   // 的附属值，其余取 incoming（与渲染层 lib/summary 的 mirrorKeyPointField 同步）。
   const mirrorField = (source, fallback) => {
@@ -258,15 +282,14 @@ function mergeSummaryPreservingLocks(current = {}, incoming = {}) {
   if (mirroredTimes) merged.keyPointTimes = mirroredTimes;
   const mirroredHeadlines = mirrorField(current.keyPointHeadlines, incoming.keyPointHeadlines);
   if (mirroredHeadlines) merged.keyPointHeadlines = mirroredHeadlines;
-  const lockedActions = (current.actionItems ?? []).filter((item) => locks.has(`action:${item.id}`));
-  const lockedById = new Map(lockedActions.map((item) => [item.id, item]));
-  merged.actionItems = [
-    ...(incoming.actionItems ?? []).map((item) => lockedById.get(item.id) ?? item),
-    ...lockedActions.filter((item) => !(incoming.actionItems ?? []).some((other) => other.id === item.id))
-  ];
-  delete merged.questionEvidence;
+  merged.actionItems = placeLockedActions(current.actionItems ?? [], incoming.actionItems ?? [], (item) => locks.has(`action:${item.id}`));
   delete merged.decisionEvidence;
-  Object.assign(merged, mergeItemEvidence(current, incoming, merged));
+  delete merged.questionEvidence;
+  Object.assign(merged, mergeItemEvidence(current, incoming, merged), mergeAgenda(current, incoming));
+  const pageEvidence = mergePageEvidence(current, incoming, merged);
+  if (pageEvidence) merged.pageEvidence = pageEvidence;
+  else delete merged.pageEvidence;
+  Object.assign(merged, mergeCarriedOver(current, incoming));
   merged.visualSummary = incoming.visualSummary
     ?? (current.visualSummary ? { ...current.visualSummary, stale: true } : undefined);
   return merged;
@@ -731,14 +754,16 @@ function startImportDiarization(job, profiles, controller) {
       const patch = {};
       if (phase !== current.diarizationPhase) patch.diarizationPhase = phase;
       if (audioDurationMs && audioDurationMs !== current.diarizationAudioDurationMs) patch.diarizationAudioDurationMs = audioDurationMs;
-      if (window && window.throughSample > (checkpoint?.throughSample ?? 0)) {
-        patch.diarizationProcessedMs = window.processedMs;
+      const resumable = window?.resumable !== false;
+      const fresh = window && (!resumable || window.throughSample > (checkpoint?.throughSample ?? 0));
+      if (fresh) patch.diarizationProcessedMs = window.processedMs;
+      if (fresh && resumable) {
         patch.diarizationCheckpoint = {
           profileId: profile.id, throughSample: window.throughSample, turns: [...(checkpoint?.turns ?? []), ...window.turns]
         };
       }
       if (Object.keys(patch).length) patchJob(job.id, patch);
-      if (patch.diarizationCheckpoint && window.turns.length) {
+      if (fresh && window.turns.length) {
         const firstNewTurn = analysis.provisionalTurns.length;
         appendProvisionalTurns(window.turns);
         const meeting = loadMeeting(job.meetingId);
@@ -945,6 +970,8 @@ async function processJob(initial) {
         learnedGlossary: await getLearnedGlossary(meeting).catch(() => []),
         selectedDomains: importPrefs?.hotwordDomains ?? []
       });
+      // 补转与重新转录时，会上收录的画面已经在了：上面的专名只用于结果归位。
+      const snapTerms = meeting ? screenTerms(listMeetingPages(meeting.id)) : [];
       const configuredLanguage = transcriptionLanguageForEngine(job.language);
       const retryingGaps = job.retryingTranscriptionGaps === true;
       let gaps = job.transcriptionGaps ?? [];
@@ -992,10 +1019,10 @@ async function processJob(initial) {
           nextPreparedChunk = prepareChunk(boundsFor(nextChunkIndex));
           void nextPreparedChunk.catch(() => {});
         }
-        const { result, silent } = await recognizeArchivedChunk({
+        const { result, silent, timing } = await recognizeArchivedChunk({
           profile: sttProfile, route: transcriptionRoute, bundledFfmpeg, chunkPath,
-          chunkIndex, language: configuredLanguage, controller, glossary, aliases, previousText,
-          leadingMs: nominalStartMs - extractionStartMs
+          chunkIndex, language: configuredLanguage, controller, glossary, aliases, snapTerms, previousText,
+          leadingMs: nominalStartMs - extractionStartMs, startMs: nominalStartMs
         }, prepared);
         if (isJobCancelled(job.id, controller)) return;
         // 用户可能在转录期间编辑标题/笔记/已出现的文本；每块落盘前重读最新会议，
@@ -1012,6 +1039,7 @@ async function processJob(initial) {
           const existing = previousChunkSegments.get(segment.id);
           return existing ? { ...segment, text: existing.text } : segment;
         });
+        saveSpeechTiming(job.meetingId, "mixed", nominalStartMs, chunkEndMs, timing);
         if (chunkSegments.length || !retryingGaps) {
           const provisionalTurns = speakerAnalysis?.provisionalTurns ?? [];
           const labeledChunks = applyDiarization(chunkSegments, provisionalTurns, { requireOverlap: true });
@@ -1086,7 +1114,9 @@ async function processJob(initial) {
       if (turns?.length && !job.diarizationSkipped) {
         meeting = loadMeeting(job.meetingId) || meeting;
         meeting = publishMeeting(saveMeeting({
-          ...meeting, transcript: groupTranscriptSegments(applyDiarization(meeting.transcript, turns, { preserveManualLabels: true }))
+          ...meeting, transcript: groupTranscriptSegments(applyDiarization(meeting.transcript, turns, {
+            preserveManualLabels: true, timings: listSpeechTimings(job.meetingId, "mixed")
+          }))
         }));
       }
       const diarizationOutcome = job.diarizationSkipped ? "skipped"
@@ -1186,8 +1216,8 @@ async function processJob(initial) {
         goals: meeting.goals,
         notes: meeting.notes,
         transcript: meeting.transcript,
-        previousSummary: meeting.summary,
-        template: prefs?.summaryTemplate
+        pages: listMeetingPages(job.meetingId),
+        previousSummary: meeting.summary
       };
       const reviewProfile = prefs?.reviewProfileId
         ? allLlmProfiles.find((item) => item.id === prefs.reviewProfileId && item.kind === "llm")
@@ -1198,6 +1228,7 @@ async function processJob(initial) {
         input,
         {
           final: true,
+          previousMeeting: loadPreviousTopicMeeting(job.meetingId),
           qualityMode,
           reviewProfile,
           reviewApiKey: reviewProfile ? (reviewProfile.transport === "ollama" ? "" : readSecret(reviewProfile.secretId)) : undefined,
@@ -1224,7 +1255,8 @@ async function processJob(initial) {
       meeting = publishMeeting(saveMeeting({
         ...meeting,
         summary: {
-          ...mergeSummaryPreservingLocks(meeting.summary, ordinarySummary),
+          // 生成期间可能有人改了名字：负责人以现在的名字为准。
+          ...syncOwners(mergeSummaryPreservingLocks(meeting.summary, ordinarySummary), meeting.transcript),
           stale: meeting.title !== input.title
         }
       }));
@@ -1323,6 +1355,7 @@ async function processRecordingBackfill(job, profile, controller, directory) {
     learnedGlossary: await getLearnedGlossary(loadMeeting(job.meetingId)).catch(() => []),
     autoDetectDomains: false
   });
+  const snapTerms = screenTerms(listMeetingPages(job.meetingId));
   const language = transcriptionLanguageForEngine(job.language);
   const route = importTranscriptionRoute(profile.transport);
   const ranges = job.recordingRanges;
@@ -1342,8 +1375,9 @@ async function processRecordingBackfill(job, profile, controller, directory) {
     const previousText = (loadMeeting(job.meetingId)?.transcript ?? [])
       .filter((segment) => segment.track === range.track && segment.endMs <= range.startMs)
       .slice(-3).map((segment) => segment.text).join("");
-    const { result, silent } = await recognizeArchivedChunk({
-      profile, route, bundledFfmpeg, chunkPath, chunkIndex: index, language, controller, glossary, aliases, previousText
+    const { result, silent, timing } = await recognizeArchivedChunk({
+      profile, route, bundledFfmpeg, chunkPath, chunkIndex: index, language, controller, glossary, aliases, snapTerms, previousText,
+      startMs: range.startMs
     });
     if (isJobCancelled(job.id, controller)) return;
     const meeting = loadMeeting(job.meetingId);
@@ -1353,6 +1387,7 @@ async function processRecordingBackfill(job, profile, controller, directory) {
     const sameTrack = meeting.transcript.filter((segment) => segment.track === range.track);
     const overlapping = sameTrack.filter((segment) => segment.startMs < range.endMs && segment.endMs > range.startMs);
     const source = alreadySaved ? [] : normalizeImportChunkSegments(result, range.startMs, range.startMs, range.endMs, prefix, overlapping);
+    if (!alreadySaved) saveSpeechTiming(job.meetingId, range.track, range.startMs, range.endMs, timing);
     if (source.length) {
       const systemTrack = range.track === "system";
       const segments = groupTranscriptSegments(source.map((segment) => ({

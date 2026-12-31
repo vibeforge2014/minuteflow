@@ -55,11 +55,23 @@ export const FINAL_SUMMARY_SCHEMA = object({
   ...conclusions
 });
 
-export const ROLLING_SUMMARY_SCHEMA = object({
+const rolling = {
   topics: list(text),
+  discussionSections: list(SECTION_SCHEMA),
   decisions: list(evidenced),
   actionItems: list(actionItem),
   ...conclusions
+};
+export const ROLLING_SUMMARY_SCHEMA = object(rolling);
+
+/** 有议程时多一项：先写证据再下判断。 */
+export const ROLLING_AGENDA_SCHEMA = object({
+  ...rolling,
+  agenda: list(object({
+    index: { type: "integer" },
+    evidenceSegmentId: text,
+    status: { type: "string", enum: ["pending", "discussed", "settled"] }
+  }))
 });
 
 export const KEY_POINTS_SCHEMA = object({ keyPoints: list(keyPoint) });
@@ -77,6 +89,16 @@ export const CHAPTER_SCHEMA = object({
 });
 
 const index = { type: "integer" };
+
+/** 「上次遗留」：先写证据再下判断。 */
+export const CARRIED_OVER_SCHEMA = object({
+  items: list(object({
+    index,
+    evidenceSegmentId: text,
+    status: { type: "string", enum: ["done", "in_progress", "not_mentioned"] }
+  }))
+});
+
 export const VERIFICATION_SCHEMA = object({
   unverifiedNotes: list(text),
   patch: object({
@@ -96,3 +118,29 @@ export const VERIFICATION_SCHEMA = object({
     addRisks: list(text)
   })
 });
+
+/** 读一页画面：先判断是什么，再逐条写事实。 */
+export const PAGE_READING_SCHEMA = object({
+  kind: { type: "string", enum: ["chart", "diagram", "whiteboard", "table", "slide", "photo"] },
+  title: text,
+  facts: list(text),
+  table: object({ columns: list(text), rows: list(list(text)) })
+});
+
+/** 按一句话修改纪要：只列要改的条目。 */
+export const SUMMARY_EDIT_SCHEMA = object({
+  edits: list(object({
+    action: { type: "string", enum: ["rewrite", "delete", "merge", "add"] },
+    target: text,
+    mergeWith: list(text),
+    headline: text,
+    text,
+    owner: text,
+    dueDate: text,
+    evidence: text
+  })),
+  note: text
+});
+
+/** 换个说法：只有改写后的全文。 */
+export const REPHRASE_SCHEMA = object({ text });

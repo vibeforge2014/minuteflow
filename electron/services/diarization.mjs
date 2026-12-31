@@ -25,7 +25,11 @@ import {
   mergeDiarizationClusters,
   windowsToTurns
 } from "./diarization-core.mjs";
+import { nemotronSupported } from "./nemotron-runtime.mjs";
+import { placeCharacters, splitBySpeaker } from "./speech-timing.mjs";
 import { splitTimedTranscriptClauses } from "./transcript-grouping.mjs";
+import { LIVE_VOICE_ID } from "./live-speakers-core.mjs";
+import { isNamedSpeaker, isUnsureSpeaker, UNSURE_SPEAKER } from "../../shared/speakers.mjs";
 
 export {
   cosineSimilarity,
@@ -309,10 +313,10 @@ function runDiarizationWorker(request, { signal, onProgress } = {}) {
   });
 }
 
-function calibrateGpuTurns(turns, centroids, signal) {
+function calibrateGpuTurns(turns, centroids, signal, shortSpans = {}) {
   // Node 调试脚本没有 Electron utilityProcess；桌面主进程始终在子进程中校准。
   if (!process.versions.electron) return mergeDiarizationClusters(turns, new Map(Object.entries(centroids)));
-  return runDiarizationWorker({ calibration: { turns, centroids } }, { signal });
+  return runDiarizationWorker({ calibration: { turns, centroids, ...shortSpans } }, { signal });
 }
 
 /** 对最终合并后的说话人轮次按声纹簿自动命名（与 diarization-worker.mjs 口径完全一致）。 */
@@ -408,7 +412,9 @@ async function diarizeWithGpu(request, plan, { signal, onProgress } = {}) {
         }))
       }, { pythonPath: plan.pythonPath, signal });
       embeddingDim = centroidResult.dim || embeddingDim;
-      turns = await calibrateGpuTurns(clustered, centroidResult.embeddings ?? {}, signal);
+      turns = await calibrateGpuTurns(clustered, centroidResult.embeddings ?? {}, signal, {
+        shortSpans: request.transcriptSpans, audioFilePath: waveAsset.filePath, embeddingModel: request.embeddingModel
+      });
     } else {
       const gpuResult = await runDiarizationGpuProcess({
         command: "diarize",
@@ -467,6 +473,16 @@ export async function diarizeWithSherpa(profile, audioFilePath, options = {}) {
     voiceprintThreshold: profile.options?.voiceprintThreshold,
     voiceprintMargin: profile.options?.voiceprintMargin
   };
+
+  const turnModel = profile.options?.turnModelPath;
+  if (turnModel && nemotronSupported()) {
+    try {
+      return await runDiarizationWorker({ ...request, turnModel }, { signal: options.signal, onProgress: options.onProgress });
+    } catch (error) {
+      if (options.signal?.aborted) throw error;
+      console.warn(`[diarization] Nemotron 分离失败，改用原来的分法：${error instanceof Error ? error.message : error}`);
+    }
+  }
 
   const gpuRuntime = profile.options?.computeMode === "cpu"
     ? { pythonPath: "", device: undefined, gpuReady: false }
@@ -532,6 +548,7 @@ function indexTurnRanges(turns) {
 }
 
 function labelFromTurn(turn) {
+  if (!turn) return UNSURE_SPEAKER;
   const speakerNumber = turn.speakerId.replace(/\D/g, "") || "1";
   return {
     speakerId: turn.speakerId,
@@ -555,22 +572,19 @@ function hasMultipleSignificantSpeakers(startMs, endMs, turns) {
   return sorted[1] >= minSecondaryOverlap;
 }
 
-const PLACEHOLDER_SPEAKER_NAME = /^(?:我|远端发言人\d*|未分离|发言人\d*(?:\s*·\s*待校准)?)$/;
-
-/** 判断一条段落的发言人名是否是用户手工改名（非系统默认/占位标签）。 */
-export function isManualSpeakerName(name) {
-  const trimmed = String(name || "").trim();
-  return Boolean(trimmed) && !PLACEHOLDER_SPEAKER_NAME.test(trimmed);
-}
+/** 用户改过的名字，不是系统给的代称。 */
+export const isManualSpeakerName = isNamedSpeaker;
 
 /**
  * 把分离轮次套回转录段：
- * - 单说话人段：按真实时间重叠量选择说话人；轮次间隙归给时间上最近的轮次。
+ * - 单说话人段：按真实时间重叠量选择说话人。
  * - 跨说话人段（例如直播合并后的插话、或 STT 返回的长段跨两人）：按句子/子句拆开
  *   逐片匹配说话人，相邻同人片段自动合回，确保突然插话能被独立拆出。
  * - preserveManualLabels=true（录音后后台分离回填）：跳过用户已手工改名的段落，
  *   避免后台跑完后把用户刚才改好的「张三」回滚成「发言人2」。
  * @param {Array} transcript 转录段落
+ * - timings（见 speech-timing.mjs）：有逐字时间的段落在真正换人的那个字上切开。
+ * - 没有任何人的声音对得上的几个字标「不确定」，不归给时间上最近的人。
  * @param {Array<{startMs,endMs,speakerId}>} turns diarizeWithSherpa 的轮次
  * @returns {Array} 更新说话人标签后的转录段
  */
@@ -601,29 +615,113 @@ export function labelTrackTurns(turns, track) {
 }
 
 /**
+ * 整场重新分过之后，让每个人沿用会上已有的编号和名字：按说话时间的重叠认出是同一个人。
+ * 录音时就分清的人（live-speakers.mjs）连编号一起沿用；逐块比声纹得到的编号不稳，只沿用改过的名字。
+ * 会上没分出来的人用新的编号，不和已有的撞。
+ * @param {Array<{startMs,endMs,speakerId,speakerName?}>} turns labelTrackTurns 的结果，音轨自己的时间轴
+ * @param {Array} segments 会上的转写段落，会议时间轴
+ */
+export function adoptKnownSpeakers(turns, segments, { offsetMs = 0 } = {}) {
+  const known = new Map();
+  for (const segment of segments) {
+    if (isUnsureSpeaker(segment)) continue;
+    const manual = isManualSpeakerName(segment.speakerName);
+    if (manual || LIVE_VOICE_ID.test(segment.speakerId)) known.set(segment.speakerId, { name: segment.speakerName, manual });
+  }
+  if (!known.size) return turns;
+  const shared = new Map();
+  for (const segment of segments) {
+    if (!known.has(segment.speakerId)) continue;
+    for (const turn of turns) {
+      const overlap = Math.min(segment.endMs, turn.endMs + offsetMs) - Math.max(segment.startMs, turn.startMs + offsetMs);
+      if (overlap <= 0) continue;
+      const row = shared.get(turn.speakerId) ?? new Map();
+      row.set(segment.speakerId, (row.get(segment.speakerId) ?? 0) + overlap);
+      shared.set(turn.speakerId, row);
+    }
+  }
+  const pairs = [...shared].flatMap(([id, row]) => {
+    const total = [...row.values()].reduce((sum, value) => sum + value, 0);
+    return [...row].filter(([, value]) => value >= total / 2).map(([knownId, value]) => ({ id, knownId, value }));
+  }).sort((left, right) => right.value - left.value);
+  const adopted = new Map();
+  const taken = new Set();
+  for (const { id, knownId } of pairs) {
+    if (adopted.has(id) || taken.has(knownId)) continue;
+    adopted.set(id, knownId);
+    taken.add(knownId);
+  }
+  const people = new Map(turns.map((turn) => [turn.speakerId, turn]));
+  const alone = people.size === 1;
+  const used = new Set([...taken].map((id) => Number(id.replace(/\D/g, "")) || 0));
+  const live = [...known.keys()].some((id) => LIVE_VOICE_ID.test(id));
+  const labels = new Map();
+  for (const [id, turn] of people) {
+    const match = known.get(adopted.get(id));
+    if (match) {
+      // 改过的名字优先，其次是声纹簿认出的名字；整场只有一个人时沿用「我」。
+      labels.set(id, { speakerId: adopted.get(id), speakerName: match.manual ? match.name : (turn.speakerName && isManualSpeakerName(turn.speakerName)) || alone ? turn.speakerName : match.name });
+    } else if (live && !alone && !isManualSpeakerName(turn.speakerName)) {
+      let number = 1;
+      while (used.has(number)) number += 1;
+      used.add(number);
+      const remote = id.startsWith("remote-");
+      labels.set(id, { speakerId: `${remote ? "remote-" : ""}voice-${number}`, speakerName: `${remote ? "远端发言人" : "发言人"}${number}` });
+    }
+  }
+  return turns.map((turn) => ({ ...turn, ...labels.get(turn.speakerId) }));
+}
+
+/**
  * 把单条录音音轨的分离结果贴回会议转写。
  * 轮次来自该音轨文件自身的时间轴，按 offsetMs（音轨相对会议起点）平移到会议时间轴；
  * 指定 track 时只重贴该轨段落，其他轨（如线上会议里的「我」）原样保留。
  */
-export function applyTrackDiarization(transcript, turns, { track, offsetMs = 0, preserveManualLabels = false } = {}) {
+export function applyTrackDiarization(transcript, turns, { track, offsetMs = 0, preserveManualLabels = false, timings = [] } = {}) {
   if (!turns.length) return transcript;
   const shifted = offsetMs
     ? turns.map((turn) => ({ ...turn, startMs: turn.startMs + offsetMs, endMs: turn.endMs + offsetMs }))
     : turns;
-  if (!track) return applyDiarization(transcript, shifted, { preserveManualLabels });
+  if (!track) return applyDiarization(transcript, shifted, { preserveManualLabels, timings });
   const own = transcript.filter((segment) => segment.track === track);
   if (!own.length) return transcript;
   const others = transcript.filter((segment) => segment.track !== track);
-  return [...others, ...applyDiarization(own, shifted, { preserveManualLabels })]
+  return [...others, ...applyDiarization(own, shifted, { preserveManualLabels, timings })]
     .sort((left, right) => left.startMs - right.startMs);
 }
 
-export function applyDiarization(transcript, turns, { requireOverlap = false, preserveManualLabels = false } = {}) {
+function toSegments(segment, pieces) {
+  return pieces.map((piece, index) => ({
+    ...segment,
+    id: index === 0 ? segment.id : `${segment.id}:turn:${index}`,
+    startMs: piece.startMs,
+    endMs: piece.endMs,
+    text: piece.text,
+    speakerId: piece.speakerId,
+    speakerName: piece.speakerName
+  }));
+}
+
+/** 切开后的几句各自贴上说话人；只有一句时沿用原段落的编号。 */
+function relabelPieces(segment, pieces) {
+  return toSegments(segment, pieces.map(({ turn, ...piece }) => ({ ...piece, ...labelFromTurn(turn) })));
+}
+
+/** partial：turns 只是整场里的一小块（录音中逐块标注），没听出来的不能当成这一块里唯一的那个人。 */
+export function applyDiarization(transcript, turns, { requireOverlap = false, preserveManualLabels = false, timings = [], partial = false } = {}) {
   if (!turns.length) return transcript;
+  // 整场只有一个人在说：没听清的几句也是他的，不用标「不确定」。
+  const solo = !partial && turns.every((turn) => turn.speakerId === turns[0].speakerId) ? turns[0] : null;
   const turnsNear = indexTurnRanges(turns);
+  const ordered = timings.length ? [...turns].sort((left, right) => left.startMs - right.startMs) : turns;
   return transcript.flatMap((segment) => {
-    if (preserveManualLabels && isManualSpeakerName(segment.speakerName)) {
+    if (segment.speakerPicked || (preserveManualLabels && isManualSpeakerName(segment.speakerName))) {
       return [segment];
+    }
+    // 有逐字时间：在真正换人的那个字上切开，「我来」不会再跟着上一个人走。
+    const placed = !requireOverlap && segment.status === "final" && timings.length ? placeCharacters(segment, timings) : null;
+    if (placed) {
+      return relabelPieces(segment, solo ? [{ startMs: segment.startMs, endMs: segment.endMs, text: segment.text, turn: solo }] : splitBySpeaker(segment, placed, ordered));
     }
     const nearby = turnsNear(segment.startMs, segment.endMs);
     // 临时窗口只回填标签。等整场校准完成后才拆跨人段落，避免把误分保留到终稿。
@@ -645,22 +743,13 @@ export function applyDiarization(transcript, turns, { requireOverlap = false, pr
             merged.push({ ...item });
           }
         }
-        if (merged.length > 1) {
-          return merged.map((piece, index) => ({
-            ...segment,
-            id: index === 0 ? segment.id : `${segment.id}:turn:${index}`,
-            startMs: piece.startMs,
-            endMs: piece.endMs,
-            text: piece.text,
-            speakerId: piece.speakerId,
-            speakerName: piece.speakerName
-          }));
-        }
+        if (merged.length > 1) return toSegments(segment, merged);
       }
     }
     const { turn, bestOverlap } = pickTurnForRange(segment.startMs, segment.endMs, nearby);
     if (requireOverlap && !bestOverlap) return [segment];
-    const label = labelFromTurn(turn);
+    // 没有人的声音对得上：太短，比不出是谁。以前归给时间上最近的人，常常就是问话的那个，宁可说不确定。
+    const label = labelFromTurn(bestOverlap ? turn : solo);
     if (label.speakerId === segment.speakerId && label.speakerName === segment.speakerName) return [segment];
     return [{
       ...segment,

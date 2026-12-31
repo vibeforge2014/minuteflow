@@ -109,6 +109,8 @@ export async function retranscribeSingleSegment({
   ffmpegPath,
   hotwords = [],
   aliases = [],
+  /** 只用于结果归位、不进提示词的术语（画面上出现过的专名）。 */
+  snapTerms = [],
   language = "",
   transcribeWav,
   signal
@@ -159,7 +161,7 @@ export async function retranscribeSingleSegment({
       glossary: hotwords,
       previousText
     });
-    const normalized = withSegmentConfidence(snapTranscriptionResult(filterTranscriptionResult(rawResult), hotwords, aliases));
+    const normalized = withSegmentConfidence(snapTranscriptionResult(filterTranscriptionResult(rawResult), [...hotwords, ...snapTerms], aliases));
     const { text, confidence } = selectCoreClipText(normalized, actualPadBeforeMs, segmentDurationMs);
     if (!text) {
       throw new Error("局部重识别未返回有效文字，已保留原段落内容。");

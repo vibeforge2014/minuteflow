@@ -8,7 +8,7 @@
  * - 重命名 / 换色、移入会议、删除主题收在选中胶囊的 ⋯ 和右键菜单里；新建主题是轨道尾部的 +。
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
-import { ArrowSquareIn, CaretDown, DotsThree, MagnifyingGlass, PencilSimple, Plus, SquaresFour, Trash } from "@phosphor-icons/react";
+import { ArrowSquareIn, CaretDown, ChatTeardropText, DotsThree, MagnifyingGlass, PencilSimple, Plus, SquaresFour, Trash } from "@phosphor-icons/react";
 import type { Meeting, MeetingTopic, TopicColor } from "../types";
 import { useListFlip } from "../hooks/useLibraryMotion";
 import { prefersReducedMotion, springToken } from "../lib/motion";
@@ -42,11 +42,12 @@ interface LibraryTopicShelfProps {
   onUpdate: (id: string, draft: TopicDraft) => Promise<void>;
   onDelete: (id: string) => Promise<boolean>;
   onAssign: (meetingId: string, topicId: string | null) => Promise<void>;
+  onAsk: (topicId: string) => void;
   onNotify: (message: string) => void;
 }
 
 export function LibraryTopicShelf({
-  topics, meetings, selectedTopic, draggingMeetingId, onSelect, onCreate, onUpdate, onDelete, onAssign, onNotify
+  topics, meetings, selectedTopic, draggingMeetingId, onSelect, onCreate, onUpdate, onDelete, onAssign, onAsk, onNotify
 }: LibraryTopicShelfProps) {
   const [expanded, setExpanded] = useState(false);
   const [overflowing, setOverflowing] = useState(false);
@@ -211,6 +212,10 @@ export function LibraryTopicShelf({
       if (selectedTopic?.id !== topic.id) onSelect(topic.id);
     };
     return [
+      ...(folderCount.get(topic.id) ? [
+        { kind: "item", id: "ask", label: "问这个主题", icon: <ChatTeardropText size={15} />, onSelect: () => { focusTopic(); onAsk(topic.id); } } as MenuEntry,
+        { kind: "separator", id: "sep-ask" } as MenuEntry
+      ] : []),
       { kind: "item", id: "edit", label: "重命名与颜色", icon: <PencilSimple size={15} />, onSelect: () => { focusTopic(); setPanel("edit"); } },
       { kind: "item", id: "move", label: "移入会议…", icon: <ArrowSquareIn size={15} />, onSelect: () => { focusTopic(); setPanel("move"); } },
       { kind: "separator", id: "sep" },

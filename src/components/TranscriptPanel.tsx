@@ -28,11 +28,12 @@ import {
   Waveform,
   X
 } from "@phosphor-icons/react";
-import type { ImportJob, Meeting, ModelProfile, TranscriptSegment, VocabularyEntry, VocabularyLearnPayload, VoiceprintPerson } from "../types";
+import type { ImportJob, Meeting, MeetingPage, ModelProfile, TranscriptSegment, VocabularyEntry, VocabularyLearnPayload, VoiceprintPerson } from "../types";
 import { api } from "../lib/api";
 import { ConfirmDialog, useConfirmDialog } from "./ConfirmDialog";
+import { formatTranscriptTime } from "../lib/format";
 import { findPlayingSegment } from "../lib/workspace";
-import { countOccurrences, mergeSpeakerLabels, replaceOccurrences } from "../lib/transcript";
+import { countOccurrences, replaceOccurrences } from "../lib/transcript";
 import { classifyTextChange } from "../lib/content-motion";
 import type { LiveTranscriptionFailure } from "../services/recording";
 import { useEnteringItemIds } from "../hooks/useContentMotion";
@@ -49,7 +50,11 @@ import { useStreamingTranscript, useTranscriptRevealLength, type TranscriptRevea
 import { shortcutLabel } from "../lib/platform";
 import { useMeetingStore } from "../store/meetingStore";
 import { isLowConfidence, countLowConfidence } from "../lib/transcript-confidence";
-import { speakerColor } from "../lib/speaker-color";
+import { speakerColor, speakerInitial } from "../lib/speaker-color";
+import { isUnsureSpeaker, mergeSpeakersInMeeting, pickSpeaker, renameSpeakerInMeeting, speakersNear, type SpeakerLabel } from "../../shared/speakers.mjs";
+import { liveSpeakersStore } from "../store/liveSpeakers";
+import { SpeakerNameText } from "./SpeakerNameText";
+import { SpeakerPicker } from "./SpeakerPicker";
 import {
   MAX_SUGGESTION_TEXT_CHARS,
   applyGlossarySuggestion,
@@ -58,7 +63,13 @@ import {
 import type { GlossarySuggestion } from "../lib/glossary-suggestions";
 import type { WorkspaceStage } from "../lib/workspace";
 import { mergeTranscriptResult } from "../lib/meeting-merge";
-import { createBottomFollower } from "../lib/motion";
+import { createBottomFollower, prefersReducedMotion } from "../lib/motion";
+import { placePages } from "../lib/page-placement";
+import { useMeetingPages, usePagesStore } from "../store/pagesStore";
+import { useHasLivePreviewText, useLivePreviewActive } from "../store/livePreview";
+import { LivePreviewInline, LivePreviewParagraphs } from "./LivePreviewText";
+import { PageCard, PlayingPage } from "./PageCard";
+import { pageAtTime, pageEvidenceId, pageFullText, pageIdFromEvidence } from "../../shared/meeting-pages.mjs";
 import { useMeetingRefine, useRefineStore } from "../store/refineStore";
 import { isAppleOnDeviceUnsupported } from "../../shared/transcription-options.mjs";
 
@@ -66,6 +77,10 @@ export interface TranscriptJump {
   ms: number;
   nonce: number;
   segmentId?: string;
+  /** 定位到一页画面，而不是一段话。 */
+  pageId?: string;
+  /** 由转场承接位移：一次定位到位，不再平滑滚动。 */
+  instant?: boolean;
 }
 
 interface TranscriptViewProps {
@@ -109,8 +124,13 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
   const appleOnDeviceUnsupported = isAppleOnDeviceUnsupported(transcriptionFailure?.message);
   /** 段落批量改写（查找替换 / 撤销）走 store：在最新转写上执行，不会被渲染快照覆盖。 */
   const patchTranscript = useMeetingStore((state) => state.patchTranscript);
-  /** 正在重命名的说话人 id（显示浮层输入框）。 */
-  const [speakerEditor, setSpeakerEditor] = useState<string | null>(null);
+  /** 正在重命名的说话人（显示浮层输入框），以及从哪一段点进来的。 */
+  const [speakerEditor, setSpeakerEditor] = useState<{ id: string; segmentId: string } | null>(null);
+  /** 正在选「这句是谁说的」。 */
+  const [pickingSpeaker, setPickingSpeaker] = useState<{ segment: TranscriptSegment; anchor: HTMLElement } | null>(null);
+  const closePicker = useCallback(() => setPickingSpeaker(null), []);
+  /** 最近一次改名从哪一段点进来：新名字从那里向前后各段依次落下。 */
+  const renamedFrom = useRef("");
   /** 改名时是否把这个人注册进本机声纹簿（默认勾选，可显式关闭）。 */
   const [rememberVoice, setRememberVoice] = useState(true);
   const [managerOpen, setManagerOpen] = useState(false);
@@ -214,13 +234,16 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
   const speakersUnassigned = hasUnassignedImportSpeakers(importJob);
   const speakers = useMemo(() => Array.from(new Map(
     meeting.transcript
-      .filter((segment) => segment.status === "final" && !isPendingSpeaker(segment)
+      .filter((segment) => segment.status === "final" && !isPendingSpeaker(segment) && !isUnsureSpeaker(segment)
         && !(speakersUnassigned && isUnassignedSpeaker(segment)))
       .map((segment) => [segment.speakerId, segment.speakerName])
   )), [meeting.transcript, speakersUnassigned]);
   const hasPendingSpeakers = useMemo(() => meeting.transcript.some(isPendingSpeaker), [meeting.transcript]);
   const importActive = Boolean(importJob) && !["complete", "failed", "cancelled"].includes(importJob?.status ?? "");
-  const reveal = useStreamingTranscript(meeting, importActive || stage === "live");
+  // 边说边出字时，说话本身就是节奏：定稿直接落到预览的位置上，不再逐字打出来。
+  const previewing = useLivePreviewActive(meeting.id) && stage === "live";
+  const hasPreviewText = useHasLivePreviewText(meeting.id);
+  const reveal = useStreamingTranscript(meeting, importActive || (stage === "live" && !previewing));
   const refine = useMeetingRefine(meeting.id);
   // 精修完成后 1.2 秒内：新段落以「同一段文字变清晰」的方式浮现，而不是整屏闪换。
   const refinedAt = useRefineStore((state) => state.justRefined[meeting.id]);
@@ -241,7 +264,8 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
     [meeting.transcript, speakerFilter, onlyLowConfidence, editingSegmentId]
   );
   /** 命中段落 id（按时间顺序），上下跳转在 filteredTranscript 的窗口里定位。 */
-  const searchMatches = useMemo(
+  /** 命中的段落：替换只作用于这些。 */
+  const segmentMatches = useMemo(
     () => normalizedQuery
       ? filteredTranscript.filter((segment) => segment.text.toLowerCase().includes(normalizedQuery)).map((segment) => segment.id)
       : [],
@@ -253,6 +277,36 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
     () => filteredTranscript.slice(-visibleCount),
     [filteredTranscript, visibleCount]
   );
+  const nameDelay = (index: number) => {
+    const from = visibleSegments.findIndex((segment) => segment.id === renamedFrom.current);
+    return Math.min(420, Math.abs(index - (from < 0 ? visibleSegments.length - 1 : from)) * 45);
+  };
+  const pages = useMeetingPages(meeting.id);
+  /** 查找依次经过的位置：段落与画面按时间混排，画面写成 page:<id>。 */
+  const searchMatches = useMemo(() => {
+    if (!normalizedQuery || speakerFilter || onlyLowConfidence) return segmentMatches;
+    const hits = pages.filter((page) => pageFullText(page).toLowerCase().includes(normalizedQuery));
+    if (!hits.length) return segmentMatches;
+    const times = new Map(meeting.transcript.map((segment) => [segment.id, segment.startMs]));
+    return [
+      ...segmentMatches.map((id) => ({ id, ms: times.get(id) ?? 0 })),
+      ...hits.map((page) => ({ id: pageEvidenceId(page.id), ms: page.startMs }))
+    ].sort((left, right) => left.ms - right.ms).map((item) => item.id);
+  }, [meeting.transcript, normalizedQuery, onlyLowConfidence, pages, segmentMatches, speakerFilter]);
+  const openPage = usePagesStore((state) => state.openViewer);
+  const viewPage = useCallback((page: MeetingPage, from: Element) => openPage(page, { from }), [openPage]);
+  // 按发言人或「可能不准」筛选时只看话，不夹画面。
+  const pageSlots = useMemo(
+    () => placePages(speakerFilter || onlyLowConfidence ? [] : pages, visibleSegments, filteredTranscript.length > visibleSegments.length),
+    [filteredTranscript.length, onlyLowConfidence, pages, speakerFilter, visibleSegments]
+  );
+  const playingPage = playbackMs > 0 && stage !== "live" ? pageAtTime(pages, playbackMs) : null;
+  const pageCards = (key: string) => (pageSlots.get(key) ?? []).map((page) => (
+    <PageCard key={`page:${page.id}`} page={page} current={playingPage?.id === page.id} onOpen={viewPage} onSeek={onSeek} />
+  ));
+  // 查找和筛选只看定稿，这时不显示预览。
+  const showPreview = previewing && !normalizedQuery && !speakerFilter && !onlyLowConfidence;
+  const lastSegment = visibleSegments.at(-1);
   const visibleSegmentIds = useMemo(() => visibleSegments.map((segment) => segment.id), [visibleSegments]);
   const enteringSegmentIds = useEnteringItemIds(meeting.id, visibleSegmentIds);
   // 同一批新入场的段落按 0/40/80ms 级联出现；用 Map 查询，避免批量入场时
@@ -355,6 +409,8 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
   const replaceCurrentMatch = () => {
     if (!replaceNeedle || !searchMatches.length) return;
     const targetId = searchMatches[Math.min(activeMatch, searchMatches.length - 1)];
+    // 画面里的字改不了，跳到下一处。
+    if (pageIdFromEvidence(targetId)) return jumpToMatch(activeMatch + 1);
     const applied = applyReplacement(new Set([targetId]), "first");
     if (!applied) return;
     // 该段已无命中时把光标顺到下一段，连续校对不用再点「下一个」。
@@ -486,10 +542,64 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
     });
   }, [playingSegment?.id, autoScroll, visibleCount, meeting.transcript]);
 
+  // 转场承接的定位（instant）：目标段落必须在同一次提交里就位，浏览器才能拍到它的新位置。
+  // 目标在窗口之外时先扩窗，扩窗触发的重渲染会再次进入这里完成定位。
+  const pendingInstantJump = useRef<string | null>(null);
+  const instantJumpNonce = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!jumpTarget?.instant) return;
+    if (instantJumpNonce.current !== jumpTarget.nonce) {
+      instantJumpNonce.current = jumpTarget.nonce;
+      pendingInstantJump.current = (jumpTarget.segmentId
+        ? meeting.transcript.find((segment) => segment.id === jumpTarget.segmentId)
+        : findPlayingSegment(meeting.transcript, jumpTarget.ms))?.id ?? null;
+    }
+    const targetId = pendingInstantJump.current;
+    const list = listRef.current;
+    if (!targetId || !list) return;
+    const el = list.querySelector<HTMLElement>(`[data-segment-id="${CSS.escape(targetId)}"]`);
+    if (!el) {
+      setQuery("");
+      setSpeakerFilter("");
+      setOnlyLowConfidence(false);
+      const index = meeting.transcript.findIndex((segment) => segment.id === targetId);
+      if (index >= 0) setVisibleCount((count) => Math.max(count, meeting.transcript.length - index + 20));
+      return;
+    }
+    pendingInstantJump.current = null;
+    followGuardUntil.current = performance.now() + 450;
+    const top = el.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    list.scrollTop = Math.max(0, list.scrollTop + top - list.clientHeight / 3);
+  }, [jumpTarget?.nonce, visibleCount, query, speakerFilter, onlyLowConfidence]);
+
+  const jumpPage = jumpTarget?.pageId ? pages.find((page) => page.id === jumpTarget.pageId) : undefined;
+  /** 滚到一页画面并短暂高亮；它前面的段落还没显示时先扩窗。 */
+  const revealPage = (page: MeetingPage) => {
+    setSpeakerFilter("");
+    setOnlyLowConfidence(false);
+    const index = meeting.transcript.findIndex((segment) => segment.endMs >= page.startMs);
+    if (index >= 0) setVisibleCount((count) => Math.max(count, meeting.transcript.length - index + 20));
+    setAutoScroll(false);
+    followGuardUntil.current = performance.now() + 700;
+    let timer = 0;
+    const frame = requestAnimationFrame(() => requestAnimationFrame(() => {
+      const card = listRef.current?.querySelector<HTMLElement>(`[data-page-id="${CSS.escape(page.id)}"]`);
+      card?.scrollIntoView({ block: "center", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+      card?.classList.add("is-jump-highlight");
+      timer = window.setTimeout(() => card?.classList.remove("is-jump-highlight"), 2000);
+    }));
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  };
+
   // 关键结论回链定位：扩窗到目标段、把该段滚到列表约 1/3 处并短暂高亮 2 秒。
   // 一次性动作只由 nonce 驱动；双 rAF 等待扩窗重渲染完成后再定位。
   useEffect(() => {
     if (!jumpTarget) return;
+    // 刚切过来的会议，画面可能还没读到：读到后这里会再走一次。
+    if (jumpTarget.pageId) return jumpPage ? revealPage(jumpPage) : undefined;
     const target = jumpTarget.segmentId
       ? meeting.transcript.find((segment) => segment.id === jumpTarget.segmentId)
       : findPlayingSegment(meeting.transcript, jumpTarget.ms);
@@ -507,7 +617,7 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
     followGuardUntil.current = performance.now() + 450;
     setAutoScroll(false);
     const list = listRef.current;
-    const frame = requestAnimationFrame(() => requestAnimationFrame(() => {
+    const frame = jumpTarget.instant ? 0 : requestAnimationFrame(() => requestAnimationFrame(() => {
       const el = list?.querySelector<HTMLElement>(`[data-segment-id="${CSS.escape(target.id)}"]`);
       if (!el || !list) return;
       const top = el.getBoundingClientRect().top - list.getBoundingClientRect().top;
@@ -522,7 +632,7 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
     };
-  }, [jumpTarget?.nonce]);
+  }, [jumpTarget?.nonce, Boolean(jumpPage)]);
 
   /** 用户向上阅读时暂停跟随；回到底部或点击恢复后重新跟随最新内容。
       回放中改用“正在播放的段落是否仍在可视区”判定，跟随滚动自身触发的事件被忽略。 */
@@ -548,6 +658,11 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
     const next = ((index % searchMatches.length) + searchMatches.length) % searchMatches.length;
     setActiveMatch(next);
     const targetId = searchMatches[next];
+    const page = pages.find((item) => item.id === pageIdFromEvidence(targetId));
+    if (page) {
+      revealPage(page);
+      return;
+    }
     reveal.showFullText(targetId);
     const targetIndex = filteredTranscript.findIndex((segment) => segment.id === targetId);
     if (targetIndex >= 0) setVisibleCount((count) => Math.max(count, filteredTranscript.length - targetIndex + 20));
@@ -564,7 +679,7 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
         behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"
       });
     }));
-  }, [searchMatches, filteredTranscript, reveal]);
+  }, [searchMatches, filteredTranscript, pages, reveal]);
   const jumpRef = useRef(jumpToMatch);
   jumpRef.current = jumpToMatch;
 
@@ -611,16 +726,17 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
    * 重命名说话人：批量替换其全部段落的显示名，并把纪要标记为过期（stale）。
    * 默认同时从本机音频注册声纹；用户可以在浮层里显式关闭“记住声音”。
    */
-  const renameSpeaker = (speakerId: string, name: string, remember = true) => {
-    onChange({
-      ...meeting,
-      transcript: meeting.transcript.map((segment) =>
-        segment.speakerId === speakerId ? { ...segment, speakerName: name } : segment),
-      summary: { ...meeting.summary, stale: true }
-    });
+  const renameSpeaker = (speakerId: string, name: string, remember = true, fromSegmentId = "") => {
+    renamedFrom.current = fromSegmentId;
+    onPatch(meeting.id, (current) => renameSpeakerInMeeting(current, speakerId, name));
     setSpeakerEditor(null);
     // 发言人的名字也是这个主题里会反复出现的专名。
     void learnVocabulary({ meetingId: meeting.id, source: "speaker", right: name });
+    // 录音还没结束：之后的话也用这个名字，声音等录完再记。
+    if (stage === "live") {
+      liveSpeakersStore.rename(meeting.id, speakerId, name, remember);
+      return;
+    }
     if (!remember) {
       setVoiceprintMessage(`姓名已应用到全部片段；没有记住声纹，下次分离不会自动使用「${name}」。`);
       return;
@@ -637,9 +753,17 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
   };
 
   /** 打开改名浮层时默认勾选“记住声音”，用户每次都可以改。 */
-  const openSpeakerEditor = (speakerId: string) => {
+  const openSpeakerEditor = (id: string, segmentId: string) => {
     setRememberVoice(true);
-    setSpeakerEditor(speakerId);
+    setSpeakerEditor({ id, segmentId });
+  };
+
+  /** 只改一段是谁说的，不动这个人的其他话，也不记声音。 */
+  const pickSegmentSpeaker = (segmentId: string, person: SpeakerLabel) => {
+    renamedFrom.current = segmentId;
+    onPatch(meeting.id, (current) => pickSpeaker(current, segmentId, person));
+    setSpeakerEditor(null);
+    setPickingSpeaker(null);
   };
 
   /** 删除本地声纹不会改动历史逐字稿，只影响后续自动识别。 */
@@ -658,15 +782,11 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
     }
   };
 
-  /** 合并两个说话人标签（同一人被识别成两个 id 的场景），实际重映射在 lib/transcript.ts。 */
+  /** 合并两个说话人标签（同一人被识别成两个 id 的场景），实际重映射在 shared/speakers.mjs。 */
   const mergeSpeakers = () => {
     if (!mergeSource || !mergeTarget || mergeSource === mergeTarget) return;
     const targetName = speakers.find(([id]) => id === mergeTarget)?.[1] ?? "发言人";
-    onChange({
-      ...meeting,
-      transcript: mergeSpeakerLabels(meeting.transcript, mergeSource, mergeTarget, targetName),
-      summary: { ...meeting.summary, stale: true }
-    });
+    onPatch(meeting.id, (current) => mergeSpeakersInMeeting(current, mergeSource, { speakerId: mergeTarget, speakerName: targetName }));
     setMergeSource("");
     setMergeTarget("");
   };
@@ -919,7 +1039,7 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
             <button
               type="button"
               className="text-button transcript-replace__action"
-              disabled={!searchMatches.length}
+              disabled={!segmentMatches.length}
               title="替换当前定位到的一处"
               onClick={replaceCurrentMatch}
             >替换</button>
@@ -1131,6 +1251,7 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
           )}
         </section>
       )}
+      {playingPage && <PlayingPage page={playingPage} onOpen={viewPage} />}
       <div
         className={`transcript-list${stage === "live" ? " transcript-list--live" : ""}${stage === "live" && autoScroll ? " is-following" : ""}${meeting.status === "paused" ? " is-paused" : ""}${refine ? " is-refining" : ""}${settlingRefine ? " is-refined" : ""}`}
         aria-busy={refine ? true : undefined}
@@ -1151,16 +1272,16 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
             加载更早的 {Math.min(200, filteredTranscript.length - visibleCount)} 条
           </button>
         )}
-        {visibleSegments.length ? visibleSegments.map((segment, index) => {
-          const enteringIndex = enteringSequence.get(segment.id) ?? -1;
+        {visibleSegments.length || pageSlots.size || (showPreview && hasPreviewText) ? visibleSegments.flatMap((segment, index) => {
+          const enteringIndex = previewing ? -1 : enteringSequence.get(segment.id) ?? -1;
           const previous = visibleSegments[index - 1];
           const pendingSpeaker = isPendingSpeaker(segment);
           const segmentSpeakerColor = speakerColor(pendingSpeaker ? "speaker-pending" : segment.speakerId);
           const speakerUnassigned = speakersUnassigned && isUnassignedSpeaker(segment);
           const continuation = !speakerUnassigned && !pendingSpeaker
-            && previous?.speakerId === segment.speakerId && segment.startMs - previous.endMs < 1500;
+            && !isUnsureSpeaker(segment) && previous?.speakerId === segment.speakerId && segment.startMs - previous.endMs < 1500;
           const editing = editingSegmentId === segment.id;
-          return (
+          return [...pageCards(segment.id), (
             <StreamingTranscriptRow key={`${meeting.id}:${segment.id}`} reveal={reveal} segment={segment} editing={editing}>
               {({ text, streaming: isStreamingSegment, hasTime }) => (
             <article
@@ -1180,9 +1301,17 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
                   <span className="transcript-speaker-pending__dots" aria-hidden="true"><i /><i /><i /></span>
                 </span>
               ) : speakerUnassigned ? null : (
-                <button className={`speaker-name speaker-name--${segmentSpeakerColor}`} onClick={() => openSpeakerEditor(segment.speakerId)}>
-                <span className="transcript-speaker-avatar" aria-hidden="true">{segment.speakerName.trim().charAt(0) || "人"}</span>
-                <span>{segment.speakerName}</span>
+                <button
+                  className={`speaker-name speaker-name--${segmentSpeakerColor}`}
+                  aria-haspopup={isUnsureSpeaker(segment) ? "dialog" : undefined}
+                  title={isUnsureSpeaker(segment) ? "选这句是谁说的" : undefined}
+                  onClick={(event) => {
+                    if (isUnsureSpeaker(segment)) setPickingSpeaker({ segment, anchor: event.currentTarget });
+                    else openSpeakerEditor(segment.speakerId, segment.id);
+                  }}
+                >
+                <span className="transcript-speaker-avatar" aria-hidden="true">{speakerInitial(segment.speakerName)}</span>
+                <SpeakerNameText name={segment.speakerName} delayMs={nameDelay(index)} />
                 {voiceprints.some((person) => person.name === segment.speakerName) && (
                   <FingerprintSimple size={11} weight="fill" aria-label="已保存在本地声纹簿" />
                 )}
@@ -1242,8 +1371,9 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
               ) : (
                 <AnimatedTranscriptCopy
                   text={text}
-                  animate={!isStreamingSegment && !enteringSegmentIds.has(segment.id)}
+                  animate={!isStreamingSegment && !previewing && !enteringSegmentIds.has(segment.id)}
                   streaming={isStreamingSegment}
+                  tail={showPreview && segment === lastSegment ? <LivePreviewInline meetingId={meeting.id} last={segment} /> : null}
                 />
               )}
               {expandedRawIds.has(segment.id) && segment.rawText && (
@@ -1313,8 +1443,10 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
             </article>
               )}
             </StreamingTranscriptRow>
-          );
-        }) : (
+          )];
+        }).concat(pageCards(""), showPreview ? [
+          <LivePreviewParagraphs key="live-preview" meetingId={meeting.id} last={lastSegment} online={meeting.mode === "online"} />
+        ] : []) : (
           <div className="panel-empty transcript-empty">
             <div className="transcript-empty__visual" aria-hidden="true">
               <Waveform size={28} weight="duotone" />
@@ -1385,19 +1517,31 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
           <input
             className="speaker-popover__input"
             autoFocus
-            defaultValue={speakers.find(([id]) => id === speakerEditor)?.[1] ?? ""}
+            defaultValue={speakers.find(([id]) => id === speakerEditor.id)?.[1] ?? ""}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
                 renameSpeaker(
-                  speakerEditor,
+                  speakerEditor.id,
                   event.currentTarget.value.trim() || "未命名发言人",
-                  rememberVoice
+                  rememberVoice,
+                  speakerEditor.segmentId
                 );
               }
               if (event.key === "Escape") setSpeakerEditor(null);
             }}
           />
           <small>回车应用到该发言人的全部片段</small>
+          {speakers.length > 1 && (
+            <div className="speaker-popover__only" role="group" aria-label="只有这一段是">
+              只有这一段是
+              {speakersNear(meeting.transcript, meeting.transcript.find((segment) => segment.id === speakerEditor.segmentId)?.startMs ?? 0)
+                .filter((person) => person.id !== speakerEditor.id)
+                .map((person) => (
+                  <button key={person.id} type="button" style={{ ["--person" as string]: `var(--speaker-${speakerColor(person.id)})` }}
+                    onClick={() => pickSegmentSpeaker(speakerEditor.segmentId, { speakerId: person.id, speakerName: person.name })}>{person.name}</button>
+                ))}
+            </div>
+          )}
           <label className="speaker-popover__remember">
             <input
               type="checkbox"
@@ -1410,6 +1554,14 @@ export function TranscriptView({ meeting, importJob, sttProfiles = [], stage, sp
             </span>
           </label>
         </div>
+      )}
+      {pickingSpeaker && (
+        <SpeakerPicker
+          anchor={pickingSpeaker.anchor}
+          people={speakersNear(meeting.transcript, pickingSpeaker.segment.startMs)}
+          onPick={(person) => pickSegmentSpeaker(pickingSpeaker.segment.id, person)}
+          onClose={closePicker}
+        />
       )}
       <ConfirmDialog open={confirmDialog.open} request={confirmDialog.request} onSettle={confirmDialog.settle} />
     </>
@@ -1489,7 +1641,7 @@ function TranscriptOverview({ summary, busy }: {
 }
 
 /** 同一自然段续写时只让新增尾文轻淡入；正在流式揭示的段落末尾附带柔和光标。 */
-function AnimatedTranscriptCopy({ text, animate, streaming = false }: { text: string; animate: boolean; streaming?: boolean }) {
+function AnimatedTranscriptCopy({ text, animate, streaming = false, tail }: { text: string; animate: boolean; streaming?: boolean; tail?: ReactNode }) {
   const previousRef = useRef(text);
   const change = animate
     ? classifyTextChange(previousRef.current, text)
@@ -1504,7 +1656,7 @@ function AnimatedTranscriptCopy({ text, animate, streaming = false }: { text: st
       </p>
     );
   }
-  return <p className={`transcript-copy ${change.kind === "updated" ? "content-motion-update" : ""} ${streaming ? "is-streaming" : ""}`}>{text}{caret}</p>;
+  return <p className={`transcript-copy ${change.kind === "updated" ? "content-motion-update" : ""} ${streaming ? "is-streaming" : ""}`}>{text}{tail}{caret}</p>;
 }
 
 /** 文内查找命中片段：用 <mark> 逐段包裹，不改变原文、不影响编辑入口。 */
@@ -1581,16 +1733,4 @@ function importTranscriptStatus(job: ImportJob) {
   if (job.status === "diarizing") return "转录完成，正在识别不同发言人…";
   if (job.status === "summarizing") return "转录完成，正在整理会议纪要…";
   return "录音中没有识别到可显示的语音。";
-}
-
-/** 转写时间戳 → HH:MM:SS / MM:SS（相对录音起点，与播放器时间轴对齐）。 */
-export function formatTranscriptTime(ms: number) {
-  // Relative to recording start (00:00:00), with seconds. startMs is measured
-  // from when recording began, so this aligns with the audio timeline.
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const seconds = total % 60;
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return hours > 0 ? `${pad(hours)}:${pad(minutes)}:${pad(seconds)}` : `${pad(minutes)}:${pad(seconds)}`;
 }

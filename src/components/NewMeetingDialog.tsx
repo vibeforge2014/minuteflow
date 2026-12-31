@@ -1,12 +1,13 @@
 /**
- * 新建会议对话框：模板选择、标题、线上/线下模式、参与者与会议目标。
+ * 新建会议对话框：模板选择、标题、线上/线下模式、参与者与议程。
  * 模式决定录音采集策略（线上=麦克风+系统音频，线下=仅麦克风）；
- * 目标会作为 AI 总结的提示输入。创建后由 App 立即选中并可直接开始录音。
+ * 议程会作为 AI 总结的提示输入，录音中逐条显示谈到哪一步。创建后由 App 立即选中并可直接开始录音。
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CalendarBlank, CaretDown, Microphone, Users, WarningCircle, X } from "@phosphor-icons/react";
 import type { CreateMeetingInput, MeetingMode } from "../types";
 import { quickMeetingTitle } from "../lib/format";
+import { splitAgenda } from "../../shared/agenda.mjs";
 import { useMeetingStore } from "../store/meetingStore";
 import { useDialogFocus } from "../hooks/useDialogFocus";
 import { useExitPresence } from "../hooks/useExitPresence";
@@ -89,7 +90,7 @@ export function NewMeetingDialog({
               title: title.trim() || quickMeetingTitle(),
               mode,
               participants: participants.split(/[、,]/).map((item) => item.trim()).filter(Boolean),
-              goals: goal.trim() ? [goal.trim()] : [],
+              goals: splitAgenda(goal),
               tags: []
             }, { startRecording });
             setTitle("");
@@ -149,7 +150,7 @@ export function NewMeetingDialog({
         >
           <span>
             <strong>补充会议信息</strong>
-            <small>{goal.trim() ? "已填写会议目标" : "参与者与目标"}</small>
+            <small>{goal.trim() ? "已填写议程" : "参与者与议程"}</small>
           </span>
           <CaretDown size={16} />
         </button>
@@ -160,8 +161,8 @@ export function NewMeetingDialog({
               <input value={participants} onChange={(event) => setParticipants(event.target.value)} placeholder="使用逗号分隔" />
             </label>
             <label className="field">
-              <span>会议目标</span>
-              <textarea value={goal} onChange={(event) => setGoal(event.target.value)} placeholder="这次会议希望达成什么结果？" rows={3} />
+              <span>议程</span>
+              <textarea value={goal} onChange={(event) => setGoal(event.target.value)} placeholder="一行一条" rows={3} />
             </label>
           </div>
         )}

@@ -6,6 +6,9 @@
  *
  * 主要导出：formatTime、markdown、subtitle、exportNameSuffix、structuredExport。
  */
+import { agendaLines } from "./agenda.mjs";
+import { carriedOverLines } from "./carried-over.mjs";
+import { citedPageIds, pageEvidenceFor, pageIdFromEvidence } from "./meeting-pages.mjs";
 import {
   METRIC_KIND_LABELS,
   decisionEvidenceFor,
@@ -51,7 +54,10 @@ export function structuredExport(meeting) {
   const segments = new Map(transcript
     .filter((segment) => segment?.id && segment.status !== "provisional" && Number.isFinite(segment.startMs))
     .map((segment) => [segment.id, segment]));
+  const pages = new Map((Array.isArray(meeting?.pages) ? meeting.pages : []).map((page) => [page.id, page]));
   const timeOf = (segmentId) => {
+    const page = pages.get(pageIdFromEvidence(segmentId) ?? "");
+    if (page) return `画面 ${formatClock(page.startMs)}`;
     const segment = segmentId ? segments.get(segmentId) : undefined;
     return segment ? formatClock(segment.startMs) : "";
   };
@@ -89,13 +95,13 @@ export function structuredExport(meeting) {
 
   const withSource = (text, time) => time ? `${text}（${time}）` : text;
   const citedItems = (items, lookup) => (Array.isArray(items) ? items : []).map((item) =>
-    withSource(item, timeOf(lookup(summary, item))));
+    withSource(item, timeOf(lookup(summary, item)) || timeOf(pageEvidenceFor(summary, item))));
   const decisions = citedItems(summary.decisions, decisionEvidenceFor);
   const openQuestions = citedItems(summary.openQuestions, questionEvidenceFor);
   const keyPoints = (Array.isArray(summary.keyPoints) ? summary.keyPoints : []).map((item, index) => {
     const title = summary.keyPointHeadlines?.[index];
     const ms = summary.keyPointTimes?.[index];
-    const time = (Number.isFinite(ms) ? formatClock(ms) : "");
+    const time = timeOf(pageEvidenceFor(summary, item)) || (Number.isFinite(ms) ? formatClock(ms) : "");
     return withSource(title ? `${title}：${item}` : item, time);
   });
   const actionItems = (Array.isArray(summary.actionItems) ? summary.actionItems : []).map((item) => {
@@ -104,7 +110,17 @@ export function structuredExport(meeting) {
     return withSource(`${item?.title ?? ""}｜负责人：${item?.owner || "待确认"}｜截止：${item?.dueDate || "待确认"}`, times.join("、"));
   });
 
-  return { outline, timelineRows, speakerShare, metricRows, metricColumns: ["对象", "指标", "数值", "类型", "原文时间"], progressNotes, decisions, openQuestions, keyPoints, actionItems };
+  const chapters = (Array.isArray(summary.discussionSections) ? summary.discussionSections : []).flatMap((section) => {
+    if (!section || typeof section !== "object") return [];
+    const points = (Array.isArray(section.points) ? section.points : []).flatMap((point) => {
+      if (!point?.text) return [];
+      return [withSource(point.heading ? `${point.heading}：${point.text}` : point.text, timeOf(point.evidenceSegmentId))];
+    });
+    const table = Array.isArray(section.table?.columns) && Array.isArray(section.table?.rows)
+      ? { columns: section.table.columns, rows: section.table.rows.filter(Array.isArray) } : undefined;
+    return points.length || table ? [{ title: String(section.title ?? ""), points, table }] : [];
+  });
+  return { chapters, outline, timelineRows, speakerShare, metricRows, metricColumns: ["对象", "指标", "数值", "类型", "原文时间"], progressNotes, decisions, openQuestions, keyPoints, actionItems };
 }
 
 /** 导出范围：all=纪要+转写，summary=只导出纪要，transcript=只导出逐字稿。 */
@@ -126,12 +142,19 @@ export function exportNameSuffix(scope) {
   return label ? `-${label}` : "";
 }
 
+/** 纪要引用过、可以附在文末的画面（meeting.pages 由 exportPages 整理）。 */
+export function citedPages(meeting) {
+  const cited = citedPageIds(meeting?.summary);
+  return (Array.isArray(meeting?.pages) ? meeting.pages : []).filter((page) => cited.has(page.id));
+}
+
 /**
  * 把会议渲染为 Markdown 文档。
  * options.scope 控制包含哪些部分；options.includeTimestamps / includeSpeakers
  * 只作用于逐字稿部分，纪要中的原文引用单独保留。
  * @param {object} meeting 完整会议对象
- * @param {{scope?: string, includeTimestamps?: boolean, includeSpeakers?: boolean}} [options]
+ * @param {{scope?: string, includeTimestamps?: boolean, includeSpeakers?: boolean, includePages?: boolean, pageHref?: (page: object) => string}} [options]
+ *   includePages：文末附上纪要引用过的画面；pageHref 决定图片地址，默认是同级「画面」文件夹
  * @returns {string} Markdown 文本
  */
 export function markdown(meeting, options = {}) {
@@ -178,24 +201,27 @@ export function markdown(meeting, options = {}) {
         ...(structured.progressNotes.length ? [list(structured.progressNotes)] : [])
       ].join("\n\n"));
     }
-    if (summary.discussionSections?.length) {
-      blocks.push("## 分议题纪要", ...summary.discussionSections.filter((item) => item && typeof item === "object").map(({ title, points: rawPoints, table }) => {
-        const chapter = [`### ${title}`];
-        const points = Array.isArray(rawPoints) ? rawPoints.filter((point) => point && typeof point === "object") : [];
-        if (Array.isArray(table?.columns) && Array.isArray(table?.rows)) chapter.push([tableRow(table.columns), tableRow(table.columns.map(() => "---")), ...table.rows.filter(Array.isArray).map(tableRow)].join("\n"));
-        // 模型可能只给表格不给文字要点：缺省 points 时跳过这一段而不是抛错。
-        if (points?.length) chapter.push(list(points.map(({ heading, text }) => heading ? `${heading}：${text}` : text)));
-        return chapter.join(chapter.length > 1 && !chapter[1].startsWith("- ") ? "\n\n" : "\n");
-      }));
+    for (const chapter of structured.chapters) {
+      const parts = [`## ${chapter.title}`];
+      if (chapter.table) parts.push(table(chapter.table.columns, chapter.table.rows));
+      if (chapter.points.length) parts.push(list(chapter.points));
+      blocks.push(parts.join("\n\n"));
     }
     blocks.push(
       ...(summary.actionItems?.length ? [`## 行动项\n${actions}`] : []),
       ...[
+        ["上次遗留", carriedOverLines(summary)],
         ["已确认决策", structured.decisions], ["未决问题", structured.openQuestions],
         ["风险", summary.risks], ["下一步", summary.nextSteps],
-        ["会议目标", meeting.goals], ["我的记录", meeting.notes]
+        ["议程", agendaLines(meeting.goals, summary.agenda)], ["我的记录", meeting.notes]
       ].flatMap(([title, items]) => items?.length ? [`## ${title}\n${list(items)}`] : [])
     );
+  }
+
+  const attached = options.includePages && scope !== "transcript" ? citedPages(meeting) : [];
+  if (attached.length) {
+    const href = options.pageHref ?? ((page) => `画面/${page.file}`);
+    blocks.push("## 引用的画面", ...attached.map((page) => `![${String(page.title).replace(/[[\]\n]/g, " ")}（${formatClock(page.startMs)}）](<${href(page)}>)`));
   }
 
   if (scope !== "summary") {
@@ -347,6 +373,11 @@ export function printDocumentHtml(meeting, options = {}) {
       html.push(`<table><thead><tr>${head.map((cell) => `<th>${inlineHtml(cell)}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${inlineHtml(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table>`);
       continue;
     }
+    const image = line.match(/^!\[(.*)\]\(<(.*)>\)$/);
+    if (image) {
+      html.push(`<figure class="page"><img src="${escapeHtml(image[2])}" alt=""><figcaption>${escapeHtml(image[1])}</figcaption></figure>`);
+      continue;
+    }
     if (line.startsWith("发言占比：") && share) {
       html.push(share);
       continue;
@@ -372,6 +403,9 @@ export function printDocumentHtml(meeting, options = {}) {
   tr { break-inside: avoid; }
   th, td { padding: 6px 9px; border-bottom: 1px solid #ebecef; text-align: left; vertical-align: top; }
   thead th { color: #5f646d; font-weight: 600; background: #f6f6f8; }
+  .page { margin: 12px 0 18px; break-inside: avoid; }
+  .page img { display: block; max-width: 100%; max-height: 105mm; border: 1px solid #e8e9ed; border-radius: 6px; }
+  .page figcaption { margin-top: 5px; color: #6b7079; font-size: 11px; }
   .chart, .share { margin: 10px 0 14px; break-inside: avoid; }
   .chart figcaption { font-weight: 600; margin-bottom: 6px; }
   .bar-row { display: grid; grid-template-columns: 9em 1fr 5.5em; gap: 4px 10px; align-items: center; margin: 4px 0; }

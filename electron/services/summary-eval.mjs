@@ -166,3 +166,29 @@ export function aggregateSummaryScores(scores) {
     ungroundedMetrics: sum("ungroundedMetrics")
   };
 }
+
+/**
+ * 「上次遗留」打分。误报「已完成」单独列出：它会让人以为不用再管，比漏报严重得多。
+ * @param {Array<{ id: string, text: string, status: string, evidenceSegmentId?: string }>} items
+ * @param {Record<string, { status: string[], evidence?: number[] }>} gold 条目 id → 可接受的状态和支持它的句子（从 1 数）
+ */
+export function scoreCarriedOver(items, gold) {
+  const byId = new Map((items ?? []).map((item) => [item.id, item]));
+  const checks = Object.entries(gold).map(([id, expected]) => {
+    const item = byId.get(id);
+    const correct = expected.status.includes(item?.status);
+    return {
+      correct,
+      falseDone: item?.status === "done" && !expected.status.includes("done") ? item.text : null,
+      // 状态判对了才看证据，避免一处错误扣两次。
+      evidence: correct && expected.evidence ? expected.evidence.some((line) => item.evidenceSegmentId === `seg-${line}`) : null
+    };
+  });
+  return {
+    items: checks.length,
+    correct: checks.filter((check) => check.correct).length,
+    falseDone: checks.flatMap((check) => check.falseDone ?? []),
+    evidenceChecked: checks.filter((check) => check.evidence != null).length,
+    evidenceCorrect: checks.filter((check) => check.evidence).length
+  };
+}

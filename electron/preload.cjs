@@ -19,7 +19,8 @@ contextBridge.exposeInMainWorld("meetingAPI", {
     save: (meeting) => invoke("meetings:save", meeting),
     delete: (id) => invoke("meetings:delete", id),
     restore: (id) => invoke("meetings:restore", id),
-    setTopic: (id, topicId) => invoke("meetings:set-topic", id, topicId)
+    setTopic: (id, topicId) => invoke("meetings:set-topic", id, topicId),
+    openItems: (id) => invoke("meetings:open-items", id)
   },
   topics: {
     list: () => invoke("topics:list"),
@@ -66,8 +67,29 @@ contextBridge.exposeInMainWorld("meetingAPI", {
   },
   transcription: {
     processChunk: (payload) => invoke("transcription:chunk", payload),
+    startPreview: (payload) => invoke("transcription:preview-start", payload),
+    preview: (payload) => invoke("transcription:preview", payload),
+    startSpeakers: (payload) => invoke("transcription:speakers-start", payload),
+    pushSpeakers: (payload) => invoke("transcription:speakers", payload),
+    nameSpeaker: (payload) => invoke("transcription:name-speaker", payload),
+    onSpeakerActivity: (callback) => {
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on("transcription:speaker-activity", listener);
+      return () => ipcRenderer.removeListener("transcription:speaker-activity", listener);
+    },
     correct: (payload) => invoke("transcription:correct", payload),
     retranscribeSegment: (payload) => invoke("transcription:retranscribe-segment", payload)
+  },
+  pages: {
+    list: (meetingId) => invoke("pages:list", meetingId),
+    sources: () => invoke("pages:sources"),
+    capture: (meetingId, active) => invoke("pages:capture", meetingId, active),
+    add: (input) => invoke("pages:add", input),
+    delete: (pageId) => invoke("pages:delete", pageId),
+    readImage: (pageId, profileId) => invoke("pages:read-image", pageId, profileId),
+    cancelReading: (pageId) => invoke("pages:cancel-reading", pageId),
+    testImageInput: (profileId) => invoke("pages:test-image-input", profileId),
+    search: (query) => invoke("pages:search", query)
   },
   summary: {
     generate: (payload, onOutput) => {
@@ -82,6 +104,9 @@ contextBridge.exposeInMainWorld("meetingAPI", {
     refineKeyPoints: (payload) => invoke("summary:refine-key-points", payload),
     generateVisual: (payload) => invoke("summary:generate-visual", payload),
     regenerateSection: (payload) => invoke("summary:regenerate-section", payload),
+    edit: (payload) => invoke("summary:edit", payload),
+    rephrase: (payload) => invoke("summary:rephrase", payload),
+    revisions: (meetingId) => invoke("summary:revisions", meetingId),
     cancel: (meetingId) => invoke("summary:cancel", meetingId)
   },
   chat: {
@@ -102,6 +127,17 @@ contextBridge.exposeInMainWorld("meetingAPI", {
       };
       ipcRenderer.on("chat:delta", listener);
       return invoke("chat:send", { streamId: id, question, history, context, profileId })
+        .finally(() => ipcRenderer.removeListener("chat:delta", listener));
+    },
+    // 跨会议问答：增量里除了文字，还有「正在做什么」、读过的会议和引用来源。
+    askLibrary: (input, onDelta) => {
+      const listener = (_event, payload) => {
+        if (payload?.id !== input.streamId) return;
+        const { id: _id, ...delta } = payload;
+        onDelta(delta);
+      };
+      ipcRenderer.on("chat:delta", listener);
+      return invoke("chat:ask-library", input)
         .finally(() => ipcRenderer.removeListener("chat:delta", listener));
     },
     cancel: (streamId) => invoke("chat:cancel", streamId)
@@ -202,6 +238,11 @@ contextBridge.exposeInMainWorld("meetingAPI", {
       return () => ipcRenderer.removeListener("updates:open-settings", listener);
     }
   },
+  assistant: {
+    status: () => invoke("assistant:status"),
+    save: (access) => invoke("assistant:save", access),
+    installClaude: () => invoke("assistant:install-claude")
+  },
   system: {
     platform: process.platform,
     hardware: () => invoke("system:hardware"),
@@ -209,6 +250,8 @@ contextBridge.exposeInMainWorld("meetingAPI", {
     requestMicrophone: () => invoke("system:request-microphone"),
     openSettings: (kind = "microphone") => invoke("system:open-settings", kind),
     revealApplication: () => invoke("system:reveal-application"),
+    composeMail: (payload) => invoke("system:compose-mail", payload),
+    shareText: (text) => invoke("system:share-text", text),
     relaunchForPermissionSetup: () => invoke("system:relaunch-for-permission-setup"),
     closePermissionHelper: () => ipcRenderer.send("system:close-permission-helper"),
     onSuspend: (callback) => {

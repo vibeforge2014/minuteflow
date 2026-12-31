@@ -1,0 +1,67 @@
+/* 设置 → 隐私与权限 → 外部助手 */
+.assistant-access .settings-card__action > span { min-width: 0; }
+.assistant-access .settings-card__action strong { display: block; color: var(--ink); font-size: 13px; font-weight: 600; }
+.assistant-access .settings-card__action small { display: block; margin-top: 3px; color: var(--settings-muted); font-size: 12px; line-height: 1.5; }
+
+.assistant-access__topics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 0;
+  padding: 14px 18px 16px;
+  border: 0;
+  border-top: 1px solid var(--line-soft);
+  animation: assistant-access-in var(--motion-content) var(--ease-out-ui);
+}
+.assistant-access__topics legend { float: left; width: 100%; margin-bottom: 9px; padding: 0; color: var(--settings-muted); font-size: 12px; }
+.assistant-access__topics label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background-color var(--motion-fast), border-color var(--motion-fast), color var(--motion-fast), transform 120ms var(--ease-out-ui);
+}
+.assistant-access__topics label:hover { border-color: var(--border-strong); color: var(--ink); }
+.assistant-access__topics label:active { transform: scale(.97); }
+.assistant-access__topics label.is-on { border-color: color-mix(in srgb, var(--accent) 40%, transparent); background: var(--accent-soft); color: var(--accent-text); }
+.assistant-access__topics label:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.assistant-access .assistant-access__topics input[type="checkbox"] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.assistant-access__topics label > i, .assistant-access__topics label > svg { width: 12px; flex-shrink: 0; }
+.assistant-access__topics label > .topic-dot { width: 7px; margin: 0 2.5px; }
+.assistant-access__topics label > .topic-dot:not([class*="topic-dot--"]) { background: var(--border-strong); }
+.assistant-access__topics small { color: inherit; font-size: 11px; font-variant-numeric: tabular-nums; opacity: .75; }
+
+.assistant-access__connect { border-top: 1px solid var(--line-soft); animation: assistant-access-in var(--motion-content) var(--ease-out-ui); }
+.assistant-access__connect code {
+  display: block;
+  margin-top: 4px;
+  overflow: hidden;
+  color: var(--settings-muted);
+  font: 11.5px/1.5 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.assistant-access__connect .button { flex-shrink: 0; }
+.assistant-access__notice { margin: 0; padding: 0 18px 14px; color: var(--settings-muted); font-size: 12px; }
+.assistant-access__notice.is-error { color: var(--danger, #b3402a); }
+
+.assistant-access__reads { margin-top: 10px; padding: 14px 18px 8px; }
+.assistant-access__reads h3 { margin: 0 0 4px; color: var(--settings-muted); font-size: 12px; font-weight: 500; }
+.assistant-access__reads ul { max-height: 208px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.assistant-access__reads li { display: flex; align-items: baseline; gap: 14px; padding: 8px 0; border-bottom: 1px solid var(--line-soft); font-size: 13px; }
+.assistant-access__reads li:last-child { border-bottom: 0; }
+.assistant-access__reads li > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.assistant-access__reads li small, .assistant-access__reads li time { flex-shrink: 0; color: var(--settings-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+@keyframes assistant-access-in { from { opacity: 0; translate: 0 -4px; } }
+@media (prefers-reduced-motion: reduce) {
+  .assistant-access__topics, .assistant-access__connect { animation: none; }
+}

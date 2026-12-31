@@ -1,6 +1,7 @@
 /* 设置 → 存储空间。颜色全部走 light-dark()，随系统深浅色切换。 */
 .settings-dialog .storage-space {
   --storage-recordings: var(--accent);
+  --storage-screens: light-dark(#4d7298, rgb(95 129 164));
   --storage-models: light-dark(#5b67d6, #8d97f2);
   --storage-deleted: light-dark(#c4902c, #dcae55);
   --storage-text: var(--green);
@@ -46,6 +47,7 @@
   transition: flex-basis var(--spring-snappy-duration) var(--spring-snappy);
 }
 .settings-dialog .is-recordings { --storage-color: var(--storage-recordings); }
+.settings-dialog .is-screens { --storage-color: var(--storage-screens); }
 .settings-dialog .is-models { --storage-color: var(--storage-models); }
 .settings-dialog .is-deleted { --storage-color: var(--storage-deleted); }
 .settings-dialog .is-text { --storage-color: var(--storage-text); }

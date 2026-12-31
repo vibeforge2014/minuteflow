@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { configureDiarizationModels, DIARIZATION_SETUP_MODELS, findDiarizationFiles, prepareDiarizationModels } from "../src/lib/diarization-setup";
+import { configureDiarizationModels, DIARIZATION_SETUP_MODELS, DIARIZATION_TURN_MODEL, findDiarizationFiles, prepareDiarizationModels } from "../src/lib/diarization-setup";
 import { isOnboardingDiarizationReady } from "../src/lib/onboarding";
 import type { MeetingAPI, ModelProfile } from "../src/types";
 
@@ -30,6 +30,8 @@ describe("diarization setup persistence", () => {
     const detected = findDiarizationFiles({ ...draft, options: { segmentationModelPath: "/existing/seg.onnx" } }, models, { segmentation: [files.segmentation], embedding: [files.embedding] });
     expect(detected.segmentation).toBeUndefined();
     expect(detected.embedding?.path).toMatch(/^\/managed\//);
+    // 增强模型不能被当成声纹模型。
+    expect(findDiarizationFiles(draft, [{ ...DIARIZATION_TURN_MODEL, installed: true, localPath: "/managed/nemotron.onnx" }], { segmentation: [], embedding: [] })).toEqual({});
     const both = findDiarizationFiles(draft, [], { segmentation: [files.segmentation], embedding: [files.embedding] });
     expect(both).toEqual(files);
   });
@@ -59,10 +61,11 @@ describe("browser setup capability feedback", () => {
   let api: MeetingAPI;
   beforeAll(async () => { vi.stubGlobal("window", {}); api = (await import("../src/lib/api")).api; });
   afterAll(() => vi.unstubAllGlobals());
-  it("includes both ONNX slots in the browser catalog", async () => {
+  it("includes both ONNX slots and the optional model in the browser catalog", async () => {
     const models = (await api.models.catalog()).filter((model) => model.group === "diarization");
-    expect(models).toHaveLength(2);
-    expect(models.map((model) => model.id)).toEqual(DIARIZATION_SETUP_MODELS.map((model) => model.id));
+    expect(models.filter((model) => !model.optional).map((model) => model.id)).toEqual(DIARIZATION_SETUP_MODELS.map((model) => model.id));
+    expect(DIARIZATION_SETUP_MODELS).toHaveLength(2);
+    expect(models.filter((model) => model.optional).map((model) => model.id)).toEqual([DIARIZATION_TURN_MODEL.id]);
     expect(models.every((model) => model.format === "ONNX" && model.digestAlgorithm === "sha256" && model.digest?.length === 64)).toBe(true);
   });
   it("renders both model slots and setup actions before the asynchronous catalog arrives", async () => {

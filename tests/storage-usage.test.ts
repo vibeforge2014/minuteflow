@@ -161,7 +161,7 @@ describe("存储空间页的展示计算（src/lib/storage-usage.ts）", () => {
 
   it("类别：录音只算未删除会议，最近删除单列", () => {
     const categories = Object.fromEntries(storageCategories(report).map((item) => [item.key, item.bytes]));
-    expect(categories).toEqual({ recordings: 14_000_000, models: 100_000_000, deleted: 1_000_000, text: 2_000_000, cache: 3_000 });
+    expect(categories).toEqual({ recordings: 14_000_000, screens: 0, models: 100_000_000, deleted: 1_000_000, text: 2_000_000, cache: 3_000 });
   });
 
   it("容量条：小类别也有最小可见宽度，总和为 100%", () => {

@@ -170,6 +170,17 @@
   color: color-mix(in srgb, var(--ink) 82%, var(--surface));
 }
 
+/* 边说边出字：连续两次认出来都一样的字是正文色，还会变的尾巴浅一档。
+   落定只变颜色，不移动、不重排。 */
+.live-preview__source { font-size: 13px; color: var(--ink-muted); }
+.live-preview__tentative { color: color-mix(in srgb, var(--ink) 60%, var(--surface)); }
+@media (prefers-reduced-motion: no-preference) {
+  .live-preview__settling { animation: live-preview-settle 420ms var(--ease-out-ui) both; }
+}
+@keyframes live-preview-settle {
+  from { color: color-mix(in srgb, var(--ink) 60%, var(--surface)); }
+}
+
 /* 文字从录音条下方滑入视野，而不是被录音条硬切：列表底部留一段渐隐。 */
 .app-shell--live .main-pane--live .transcript-list {
   mask-image: linear-gradient(to bottom, transparent, #000 12px, #000 calc(100% - 24px), transparent);

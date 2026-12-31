@@ -14,6 +14,11 @@ export function simplifyTranscriptSegment(segment: TranscriptSegment): Transcrip
   return { ...segment, text: simplifyChinese(segment.text) };
 }
 
+const simplifyEvidence = (pairs: MeetingSummary["decisionEvidence"]) => (Array.isArray(pairs)
+  ? pairs.filter((pair) => typeof pair?.text === "string" && typeof pair?.segmentId === "string")
+    .map((pair) => ({ text: simplifyChinese(pair.text), segmentId: pair.segmentId }))
+  : undefined);
+
 export function simplifySummary(summary: MeetingSummary): MeetingSummary {
   const list = (values: string[] = []) => values.map(simplifyChinese);
   // 读路径自愈：剥掉关键结论行首的类别标签前缀与 Markdown 列表符号（与主进程 twin 同步）。
@@ -85,15 +90,12 @@ export function simplifySummary(summary: MeetingSummary): MeetingSummary {
         raw: simplifyChinese(typeof metric.raw === "string" || typeof metric.raw === "number" ? String(metric.raw) : "")
       })).filter((metric) => metric.raw && (metric.entity || metric.metric))
       : undefined,
-    decisionEvidence: Array.isArray(summary.decisionEvidence)
-      ? summary.decisionEvidence
-        .filter((pair) => typeof pair?.text === "string" && typeof pair?.segmentId === "string")
-        .map((pair) => ({ text: simplifyChinese(pair.text), segmentId: pair.segmentId }))
-      : undefined,
-    questionEvidence: Array.isArray(summary.questionEvidence)
-      ? summary.questionEvidence
-        .filter((pair) => typeof pair?.text === "string" && typeof pair?.segmentId === "string")
-        .map((pair) => ({ text: simplifyChinese(pair.text), segmentId: pair.segmentId }))
+    decisionEvidence: simplifyEvidence(summary.decisionEvidence),
+    questionEvidence: simplifyEvidence(summary.questionEvidence),
+    pageEvidence: Array.isArray(summary.pageEvidence)
+      ? summary.pageEvidence
+        .filter((pair) => typeof pair?.text === "string" && typeof pair?.pageId === "string")
+        .map((pair) => ({ text: simplifyChinese(pair.text), pageId: pair.pageId }))
       : undefined,
     visualSummary
   };

@@ -10,7 +10,7 @@ import {
   extractComparableNumbers,
   groundSummaryMetrics,
   groupActionsByOwner,
-  mergeDecisionEvidence,
+  mergeItemEvidence,
   normalizeDecisionEvidence,
   normalizeSummaryMetrics,
   parseMetricValue
@@ -25,10 +25,12 @@ import type { ActionItem, MeetingSummary, TranscriptSegment } from "../src/types
 
 // MinutesSections 依赖的转写面板会在模块顶层读取 window（Electron 桥）；Node 环境下换成同形态的轻量实现。
 vi.mock("../src/components/MinutesSections", () => ({
-  MinutesSource: ({ ms }: { ms?: number | null }) => typeof ms === "number"
-    ? createElement("button", { className: "minutes-source" }, `${String(Math.floor(ms / 60_000)).padStart(2, "0")}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`)
+  MinutesSource: ({ source }: { source?: { ms: number } }) => source
+    ? createElement("button", { className: "minutes-source" }, `${String(Math.floor(source.ms / 60_000)).padStart(2, "0")}:${String(Math.floor(source.ms / 1000) % 60).padStart(2, "0")}`)
     : null
 }));
+
+vi.mock("../src/lib/api", () => ({ api: {} }));
 
 const transcript: TranscriptSegment[] = [
   { id: "seg-1", startMs: 0, endMs: 30_000, speakerName: "张伟", text: "华东区本季度完成 320 万元。", status: "final" },
@@ -235,7 +237,7 @@ describe("decision evidence", () => {
     const merged = mergeSummaryRevision(current, incoming);
     expect(merged.decisions).toEqual(["下周三前完成灰度发布"]);
     expect(merged.decisionEvidence).toEqual([{ text: "下周三前完成灰度发布", segmentId: "seg-5" }]);
-    expect(mergeDecisionEvidence({}, {}, ["x"])).toBeUndefined();
+    expect(mergeItemEvidence({}, {}, { decisions: ["x"], openQuestions: [] })).toEqual({});
   });
 
   it("drops evidence of decisions removed by fact verification", () => {
@@ -441,8 +443,8 @@ describe("export fallbacks", () => {
     expect(structuredExport(broken).metricRows).toEqual([]);
     const nullPoints = { ...meeting, summary: { ...baseSummary, discussionSections: [null, { title: "仅表格", table: { columns: ["a", "b"], rows: [["1", "2"], null] } }, { title: "坏要点", points: [null, { heading: "保留", text: "这条" }] }] } };
     const text = markdown(nullPoints as never, { scope: "summary" });
-    expect(text).toContain("### 仅表格\n\n| a | b |\n| --- | --- |\n| 1 | 2 |");
-    expect(text).toContain("### 坏要点\n- 保留：这条");
+    expect(text).toContain("## 仅表格\n\n| a | b |\n| --- | --- |\n| 1 | 2 |");
+    expect(text).toContain("## 坏要点\n\n- 保留：这条");
   });
 
   it("marks unverified numbers in the exported data table", () => {

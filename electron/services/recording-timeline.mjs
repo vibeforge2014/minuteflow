@@ -155,6 +155,11 @@ export function planTrackDiarization(assets, track, fallbackOffsetMs = null) {
   return { inputs, durationMs: Math.max(...recordings.map((asset) => assetWindow(asset).endMs)) };
 }
 
+/** 最早的录音之前还有话：那次的录音已经不在了（到期清理或手动删除），整场重分会把那些话的发言人冲掉。 */
+export function hasSpeechBeforeAudio(plan, segments) {
+  return segments.some((segment) => segment.endMs <= plan.inputs[0].offsetMs);
+}
+
 /** 重新转录选轨的优先级：导入音频 / 已重转过的录音（mixed）> 麦克风 > 系统音频。 */
 const RETRANSCRIBE_TRACK_ORDER = ["mixed", "microphone", "system"];
 

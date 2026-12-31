@@ -53,12 +53,12 @@ npm run package
 
 ## iPhone 与 iPad
 
-原生 SwiftUI 通用应用位于 [`ios/MeetingAssistant`](ios/MeetingAssistant)，最低支持 iOS/iPadOS 18。
+原生 SwiftUI 通用应用位于 [`ios/MeetingAssistant`](ios/MeetingAssistant)，最低支持 iOS/iPadOS 26。
 
 - iPhone：会议、设置标签导航，会议详情内切换文档、转录与 AI 纪要；iPad：`NavigationSplitView` 多栏工作区
 - 会议主题书架、会议模板、多词搜索与命中高亮，与桌面端同源的术语表和行业热词库
-- 分章节纪要流水线（快速/标准/高质量 + 事实核验）、纪要模板、AI 校对转写与转录编辑
-- 回放、带引用的 AI 问答，Markdown/TXT/SRT/VTT/Word/PDF/JSON/音频/备份包导出
+- 分章节纪要流水线（快速/标准/高质量 + 事实核验）、按内容组织纪要章节、AI 校对转写与转录编辑
+- 回放、带引用的 AI 问答（单场或跨会议），Markdown/TXT/SRT/VTT/Word/PDF/JSON/音频/备份包导出
 - 录音保留期限、异常中断录音恢复、Keychain 密钥保存
 
 iOS 受系统沙箱限制，仅录制麦克风，不能捕获其他 App 的受保护系统音频。工程、构建和测试说明见 [`ios/MeetingAssistant/README.md`](ios/MeetingAssistant/README.md)。

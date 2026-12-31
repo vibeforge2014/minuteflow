@@ -52,6 +52,14 @@ export function summaryInputBudgetChars(profile) {
   return Math.min(MAX_SUMMARY_INPUT_CHARS, Math.max(MIN_SUMMARY_INPUT_CHARS, chars));
 }
 
+/**
+ * 问答一次能带的转写字数：同一个窗口预算，再减去纪要、笔记、历史问答等已占用的部分。
+ * 小窗口模型至少留 2,000 字，否则连相关段落都放不下。
+ */
+export function chatTranscriptBudgetChars(profile, otherChars = 0) {
+  return Math.max(2_000, summaryInputBudgetChars(profile) - Math.max(0, otherChars));
+}
+
 /** 必须分章时每章的目标与上限字数：窗口越大章越大，章数越少，跨章丢失越少。 */
 export function summaryChapterChars(profile) {
   const budget = summaryInputBudgetChars(profile);

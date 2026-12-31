@@ -40,22 +40,24 @@ describe("export deliverables", () => {
   it("keeps the overview and discussion sections in the minutes export", () => {
     const detailedMeeting = {
       ...meeting,
+      transcript: [{ ...meeting.transcript[1], id: "a" }],
       summary: {
         ...meeting.summary,
         overview: "发布前须补齐风控白名单。",
         discussionSections: [{
           title: "发布准备",
-          points: [{ heading: "风控白名单", text: "还差一人签字。" }],
+          points: [{ heading: "风控白名单", text: "还差一人签字。", evidenceSegmentId: "a" }],
           table: { columns: ["事项", "状态"], rows: [["签字", "待确认"], ["联调", "已完成"]] }
         }]
       }
     };
     const text = markdown(detailedMeeting, { scope: "summary" });
     expect(text).toContain("## 会议概览\n\n发布前须补齐风控白名单。");
-    expect(text).toContain("### 发布准备");
+    expect(text).toContain("## 发布准备");
     expect(text).toContain("| 签字 | 待确认 |");
-    expect(text).toContain("- 风控白名单：还差一人签字。");
-    expect(markdown(detailedMeeting, { scope: "transcript" })).not.toContain("分议题纪要");
+    expect(text).toContain("- 风控白名单：还差一人签字。（01:04）");
+    expect(text).not.toContain("分议题纪要");
+    expect(markdown(detailedMeeting, { scope: "transcript" })).not.toContain("发布准备");
   });
 
   it("escapes pipes and newlines in table cells and tolerates a table without points", () => {
@@ -71,7 +73,7 @@ describe("export deliverables", () => {
       }
     };
     const text = markdown(detailedMeeting, { scope: "summary" });
-    expect(text).toContain("### 风险盘点");
+    expect(text).toContain("## 风险盘点");
     expect(text).toContain("| A\\|B | 待 确认 |");
     expect(text).toContain("| 42 |  |");
     // 没有 points 时不输出列表也不抛错。

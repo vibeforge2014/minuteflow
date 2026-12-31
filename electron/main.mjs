@@ -18,7 +18,7 @@ import {
   powerMonitor,
   protocol
 } from "electron";
-import { stat } from "node:fs/promises";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
 import { randomUUID } from "node:crypto";
@@ -27,6 +27,7 @@ import {
   listPendingAudioChunks,
   listModelProfiles,
   loadMeeting,
+  loadMeetingPage,
   loadAudioAsset,
   markRunningJobsInterrupted,
   markInterruptedRecordings,
@@ -37,6 +38,8 @@ import {
 import { flushSecrets, warmSecretCache } from "./services/secrets.mjs";
 import { stopSpeechActivity } from "./services/speech-activity.mjs";
 import { shutdownLocalAsr } from "./services/asr-runtime.mjs";
+import { stopLivePreview } from "./services/live-preview.mjs";
+import { stopLiveSpeakers } from "./services/live-speakers.mjs";
 import { stopAllLiveDiarization } from "./services/live-diarization-runtime.mjs";
 import { audioContentType, isMediaAssetId, parseByteRange } from "./services/media.mjs";
 import { installCrashGuard } from "./services/crash-guard.mjs";
@@ -48,16 +51,18 @@ import {
 } from "./services/apple-speech.mjs";
 import { managedFfmpegPath } from "./services/local-models.mjs";
 import { configureImportQueue, wakeImportQueue } from "./services/import-queue.mjs";
+import { UUID_PATTERN } from "./app/guards.mjs";
 import { recordingFiles, runtime } from "./app/state.mjs";
 import { notifyImportOutcome, pruneExpiredRecordings } from "./app/library.mjs";
 import { applyAppearance, loadPreferences, persistPreferences } from "./app/preferences.mjs";
 import { learnedGlossaryForMeeting } from "./app/topic-vocabulary.mjs";
 import { createMainWindow, buildApplicationMenu, configurePermissions } from "./app/windows.mjs";
-import { installWindowsUpdate, startPeriodicUpdateChecks } from "./app/update-flow.mjs";
+import { installWindowsUpdate, readyUpdateVersion, startPeriodicUpdateChecks } from "./app/update-flow.mjs";
+import { stopPath } from "./app/assistant-paths.mjs";
 import { registerIpc } from "./ipc/index.mjs";
 
-// minuteflow-media:// 是音频播放专用自定义协议；必须在 app ready 之前注册为
-// 特权协议，才能支持 fetch 与流式传输（会议播放器按需读取本地音频文件）。
+// minuteflow-media:// 是读取本机会议文件（录音、收录的画面）的自定义协议；必须在 app ready
+// 之前注册为特权协议，才能支持 fetch 与流式传输（会议播放器按需读取本地音频文件）。
 protocol.registerSchemesAsPrivileged([{ scheme: "minuteflow-media", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 
 // 单实例：第二个实例启动时的中断恢复会改名/删除第一个实例正在写的 .partial 录音、
@@ -92,7 +97,15 @@ app.whenReady().then(async () => {
   // 音频播放协议处理器：手动实现 Range 响应，保证 Chromium 可以渐进加载、拖动时间轴；
   // 直接把 Range 转给 file:// 在部分 Electron 版本会得到不可播放的空响应。
   protocol.handle("minuteflow-media", async (request) => {
-    const id = new URL(request.url).pathname.split("/").filter(Boolean).pop();
+    const { hostname, pathname } = new URL(request.url);
+    const id = pathname.split("/").filter(Boolean).pop();
+    if (hostname === "page") {
+      const page = UUID_PATTERN.test(id ?? "") ? loadMeetingPage(id) : null;
+      const image = page ? await readFile(page.filePath).catch(() => null) : null;
+      return image
+        ? new Response(image, { headers: { "Content-Type": "image/jpeg", "Cache-Control": "no-store" } })
+        : new Response("Not found", { status: 404 });
+    }
     if (!isMediaAssetId(id)) return new Response("Not found", { status: 404 });
     const asset = loadAudioAsset(id);
     if (!asset) return new Response("Not found", { status: 404 });
@@ -251,7 +264,11 @@ app.on("before-quit", (event) => {
     await flushSecrets().catch(() => {});
     stopSpeechActivity();
     shutdownLocalAsr();
+    stopLivePreview();
+    stopLiveSpeakers();
     stopAllLiveDiarization();
+    // 外部助手拉起的只读服务也是这个程序：不退出，macOS 会一直等着不替换。
+    if (process.platform === "darwin" && readyUpdateVersion()) await writeFile(stopPath(), "").catch(() => {});
     // Windows：若后台已下载校验好安装包且并非显式重启安装，普通退出时静默原地升级。
     if (process.platform === "win32" && runtime.windowsReadyUpdate && !runtime.windowsUpdateInstallLaunched) {
       try {

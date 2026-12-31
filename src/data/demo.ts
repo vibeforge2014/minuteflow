@@ -89,6 +89,10 @@ export const demoMeetings: Meeting[] = [
       ...baseSummary,
       sourceThroughMs: 632000,
       overview: "登录改版将先补齐失败原因埋点。灰度范围和评审日期还没敲定。",
+      agenda: [
+        { text: "对齐本周重点进展与风险", status: "discussed", evidenceSegmentId: "t2" },
+        { text: "决定登录流程改版的下一步方案", status: "discussed", evidenceSegmentId: "t5" }
+      ],
       keyPoints: [
         "可用性测试中，A 方案的整体反馈优于 B 方案。",
         "刘婷建议先开放 5% 的流量，观察转化和留存表现。"
@@ -132,19 +136,23 @@ export const demoMeetings: Meeting[] = [
     notes: ["聚焦首屏速度与导航层级"],
     summary: {
       topics: ["移动端体验", "灰度验证"],
-      overview: "会议复盘了首屏加载、导航和数据导出三个高频路径。首屏优化已有收益，下一阶段先完善登录异常反馈，再以 5% 流量验证核心任务。",
-      keyPoints: ["首屏优化已有明显收益，登录失败后的恢复路径仍需补齐状态反馈。", "第一阶段先以 5% 流量灰度，观察成功率和任务耗时。"],
+      overview: "会议复盘了首屏加载、导航和数据导出三个高频路径。首屏加载已降到 1.7 秒，下一阶段先完善登录异常反馈，再以 5% 流量验证核心任务。",
+      keyPoints: ["首屏加载从 2.9 秒降到 1.7 秒，登录失败后的恢复路径仍需补齐状态反馈。", "第一阶段先以 5% 流量灰度，观察成功率和任务耗时。"],
       keyPointHeadlines: ["登录异常反馈待补", "5% 流量灰度验证"],
-      keyPointTimes: [96_000, 210_000],
+      keyPointTimes: [92_000, 210_000],
+      pageEvidence: [
+        { text: "首屏加载从 2.9 秒降到 1.7 秒，登录失败后的恢复路径仍需补齐状态反馈。", pageId: "page:demo-page-1" },
+        { text: "两周后复盘 5% 灰度转化与异常恢复数据。", pageId: "page:demo-page-2" }
+      ],
       discussionSections: [
         {
           title: "首屏与登录体验",
           table: {
             columns: ["环节", "复盘观察"],
-            rows: [["首屏加载", "优化已有明显收益"], ["登录恢复", "仍缺少异常状态反馈"]]
+            rows: [["首屏加载", "2.9 秒降到 1.7 秒"], ["登录恢复", "仍缺少异常状态反馈"]]
           },
           points: [
-            { heading: "首屏加载", text: "优化已有明显收益，会议未给出具体提升幅度。", evidenceSegmentId: "mr2" },
+            { heading: "首屏加载", text: "整体降幅 41%，低端机仍要 2.7 秒。", evidenceSegmentId: "page:demo-page-1" },
             { heading: "登录恢复", text: "登录失败后的恢复路径缺少状态反馈，设计需补齐异常提示。", evidenceSegmentId: "mr4" }
           ]
         },

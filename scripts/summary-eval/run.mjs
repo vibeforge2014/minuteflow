@@ -13,6 +13,7 @@
  * 评测集：
  *   smoke    eval/asr/smoke/cases.json 的 8 场虚构会议 + eval/summary/gold.json 的标准答案；
  *   long     eval/summary/long.json：几十句的虚构会议，含改口、撤回、更正数字、当场答复；
+ *   series   eval/summary/series.json：上一场留下的事项 + 这一场的转写，只测「上次遗留」；误报「已完成」时退出码为 1；
  *   private  eval/summary/private/<id>/case.json（不入库）：
  *            {"title": "项目周会", "lines": [["张伟", "……"], ...], "gold": { decisions, notDecisions, actionItems, numbers }}
  */
@@ -21,7 +22,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { runSummaryPipeline } from "../../electron/services/summary-pipeline.mjs";
-import { aggregateSummaryScores, scoreSummary } from "../../electron/services/summary-eval.mjs";
+import { checkCarriedOver } from "../../electron/services/carried-over.mjs";
+import { aggregateSummaryScores, scoreCarriedOver, scoreSummary } from "../../electron/services/summary-eval.mjs";
+import { evalProfile, log, percent, toTranscript } from "../eval-shared.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const { values: args } = parseArgs({
@@ -34,20 +37,6 @@ const { values: args } = parseArgs({
     "save-baseline": { type: "string" }
   }
 });
-
-const log = (line = "") => process.stdout.write(`${line}\n`);
-const percent = (value) => (value == null ? "   —  " : `${(value * 100).toFixed(1).padStart(5)}%`);
-
-/** 每句话按语速估一个时长，生成与应用里同样结构的转写段落。 */
-function toTranscript(lines) {
-  let cursor = 0;
-  return lines.map(([speaker, text], index) => {
-    const startMs = cursor;
-    cursor += Math.max(1_500, String(text).length * 220) + 400;
-    const speakerName = /^[A-Z]$/.test(speaker) ? `发言人 ${speaker}` : speaker;
-    return { id: `seg-${index + 1}`, startMs, endMs: cursor - 400, speakerId: speaker, speakerName, text, status: "final" };
-  });
-}
 
 async function loadCases() {
   const wanted = args.cases ? new Set(args.cases.split(",").map((item) => item.trim())) : null;
@@ -75,21 +64,49 @@ async function loadCases() {
   return wanted ? cases.filter((item) => wanted.has(item.id)) : cases;
 }
 
-async function main() {
-  const baseUrl = process.env.MF_EVAL_LLM_BASE_URL;
-  if (!baseUrl) {
-    throw new Error("纪要评测需要 MF_EVAL_LLM_BASE_URL、MF_EVAL_LLM_API_KEY、MF_EVAL_LLM_MODEL（与转写评测的 AI 校对阶段相同）。");
-  }
-  const contextTokens = Number(args["context-tokens"]);
-  const profile = {
-    baseUrl,
-    model: process.env.MF_EVAL_LLM_MODEL ?? "",
-    options: {
-      ...(process.env.MF_EVAL_LLM_FLAVOR ? { apiFlavor: process.env.MF_EVAL_LLM_FLAVOR } : {}),
-      ...(Number.isFinite(contextTokens) && contextTokens > 0 ? { contextTokens } : {})
+/** 「上次遗留」：和纪要正文是两次独立请求，单独跑、单独计分。 */
+async function runSeries(profile, apiKey) {
+  const { cases } = JSON.parse(await readFile(path.join(root, "eval/summary/series.json"), "utf8"));
+  const wanted = args.cases ? new Set(args.cases.split(",").map((item) => item.trim())) : null;
+  log(`▶ ${profile.model} · 上次遗留`);
+  const rows = [];
+  let failed = 0;
+  for (const item of cases.filter((entry) => !wanted || wanted.has(entry.id))) {
+    const { previous, lines, gold } = item;
+    const previousMeeting = { id: previous.id, title: previous.title, scheduledAt: previous.scheduledAt, summary: previous };
+    try {
+      const { carriedOver } = await checkCarriedOver(profile, apiKey, { title: item.title, transcript: toTranscript(lines) }, previousMeeting);
+      const score = scoreCarriedOver(carriedOver, gold);
+      rows.push({ id: item.id, score, carriedOver });
+      log(`  ${item.id.padEnd(22)} 状态 ${score.correct}/${score.items}  证据 ${score.evidenceCorrect}/${score.evidenceChecked}  误报完成 ${score.falseDone.length}`);
+      for (const text of score.falseDone) log(`      误报完成：${text}`);
+    } catch (error) {
+      failed += 1;
+      log(`  ${item.id.padEnd(22)} 失败：${error instanceof Error ? error.message : error}`);
     }
+  }
+  if (!rows.length) throw new Error("所有用例都失败了。");
+  const sum = (pick) => rows.reduce((total, row) => total + pick(row.score), 0);
+  const falseDone = sum((score) => score.falseDone.length);
+  const total = {
+    statusAccuracy: sum((score) => score.correct) / sum((score) => score.items),
+    evidenceAccuracy: sum((score) => score.evidenceCorrect) / Math.max(1, sum((score) => score.evidenceChecked)),
+    falseDone
   };
-  const apiKey = process.env.MF_EVAL_LLM_API_KEY ?? "";
+  log(`\n状态正确        ${percent(total.statusAccuracy)}`);
+  log(`证据正确        ${percent(total.evidenceAccuracy)}`);
+  log(`误报「已完成」  ${falseDone}（目标 0）`);
+  const createdAt = new Date().toISOString();
+  const reportPath = path.join(root, "eval/summary/reports", `series-${createdAt.replace(/[:.]/g, "-")}.json`);
+  await mkdir(path.dirname(reportPath), { recursive: true });
+  await writeFile(reportPath, `${JSON.stringify({ createdAt, model: profile.model, total, failed, rows }, null, 2)}\n`);
+  log(`\n报告：${path.relative(root, reportPath)}`);
+  if (falseDone || failed) process.exitCode = 1;
+}
+
+async function main() {
+  const { profile, apiKey } = evalProfile("纪要评测", args["context-tokens"]);
+  if (args.set === "series") return runSeries(profile, apiKey);
   const cases = await loadCases();
   if (!cases.length) throw new Error(`评测集 ${args.set} 里没有可用的用例。`);
 

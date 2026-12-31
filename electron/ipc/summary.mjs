@@ -1,6 +1,5 @@
 /** summary:* IPC 通道。由 ipc/index.mjs 统一注册，全部经 trustedHandle 校验发送方。 */
-import { SUMMARY_TEMPLATE_IDS } from "../../shared/summary-templates.mjs";
-import { listModelProfiles, loadMeeting, saveMeeting } from "../database.mjs";
+import { listMeetingPages, listModelProfiles, listSummaryRevisions, loadMeeting, loadPreviousTopicMeeting, saveMeeting } from "../database.mjs";
 import { resolveProfile } from "../services/import-profiles.mjs";
 import { getRollingImportSignal } from "../services/import-queue.mjs";
 import { readSecret } from "../services/secrets.mjs";
@@ -13,11 +12,19 @@ import {
   regenerateSummarySectionWithLLM,
   runSummaryPipeline
 } from "../services/summary-pipeline.mjs";
+import { editSummaryWithLLM } from "../services/summary-edit.mjs";
+import { rephraseFollowUp } from "../services/follow-up-rephrase.mjs";
 import { correctTranscriptWithLLM } from "../services/transcript-correction.mjs";
 import { requireLicense } from "../services/licensing.mjs";
+import { buildPageLines } from "../../shared/meeting-pages.mjs";
+import { summaryInputBudgetChars } from "../../shared/summary-budget.mjs";
 import { activeSummaryRequests, activeVisualSummaryRequests } from "../app/state.mjs";
 import { assertUuid, trustedHandle } from "../app/guards.mjs";
 import { loadPreferences } from "../app/preferences.mjs";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** 画面以数据库为准，不经渲染层传来；引导页的示例没有真实会议，自然没有画面。 */
+const pagesOf = (meetingId) => (UUID.test(meetingId) ? listMeetingPages(meetingId) : []);
 
 export function registerSummaryIpc() {
   trustedHandle("summary:generate", async (event, payload) => {
@@ -33,10 +40,10 @@ export function registerSummaryIpc() {
       goals: Array.isArray(input.goals) ? input.goals.map((item) => String(item)) : [],
       notes: Array.isArray(input.notes) ? input.notes.map((item) => String(item)) : [],
       transcript: input.transcript.filter((segment) => segment && typeof segment.text === "string"),
-      previousSummary: input.previousSummary ?? {},
-      // 模板只接受白名单 id：旧数据/手工载荷里的未知值回落为通用会议，而不是让提示词带进自由文本。
-      template: SUMMARY_TEMPLATE_IDS.includes(input.template) ? input.template : undefined
+      previousSummary: input.previousSummary ?? {}
     };
+    // 议程进展只在会上有用：终稿和导入的录音不问。
+    sanitized.agenda = payload.final || payload.importJobId ? [] : sanitized.goals;
     const sourceThroughMs = sanitized.transcript.reduce(
       (maximum, segment) => Math.max(maximum, Number(segment.endMs) || 0),
       0
@@ -62,7 +69,7 @@ export function registerSummaryIpc() {
       // 用户主动生成会后终稿纪要时（非极速模式、非导入队列内滚动请求），
       // 若该会议尚未执行过 AI 语义校对，先带完整热词 + 拼音模糊音召回洗一遍转写稿，
       // 再基于干净的转写生成终稿纪要（不涉及录音停止自动调用，零额外 Keychain 弹窗）。
-      const isUuidMeeting = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(meetingKey);
+      const isUuidMeeting = UUID.test(meetingKey);
       if (
         Boolean(payload.final)
         && !payload.importJobId
@@ -117,9 +124,10 @@ export function registerSummaryIpc() {
       const summary = await runSummaryPipeline(
         profile,
         profile.transport === "ollama" ? "" : readSecret(profile.secretId),
-        sanitized,
+        { ...sanitized, pages: pagesOf(meetingKey) },
         {
           final: Boolean(payload.final),
+          previousMeeting: payload.final && isUuidMeeting ? loadPreviousTopicMeeting(meetingKey) : undefined,
           qualityMode,
           reviewProfile,
           reviewApiKey: reviewProfile ? (reviewProfile.transport === "ollama" ? "" : readSecret(reviewProfile.secretId)) : undefined,
@@ -157,7 +165,7 @@ export function registerSummaryIpc() {
       const section = await regenerateSummarySectionWithLLM(
         profile,
         profile.transport === "ollama" ? "" : readSecret(profile.secretId),
-        { meeting, sectionIndex, signal: controller.signal }
+        { meeting, sectionIndex, pages: pagesOf(meetingId), signal: controller.signal }
       );
       const latest = loadMeeting(meetingId) || meeting;
       const sections = Array.isArray(latest.summary?.discussionSections)
@@ -172,6 +180,7 @@ export function registerSummaryIpc() {
         summary: {
           ...latest.summary,
           discussionSections: sections,
+          changedBy: "section",
           updatedAt: new Date().toISOString()
         }
       });
@@ -179,6 +188,40 @@ export function registerSummaryIpc() {
     } finally {
       if (activeSummaryRequests.get(meetingId) === controller) activeSummaryRequests.delete(meetingId);
     }
+  });
+
+  // summary:edit — 按一句话修改纪要。只返回逐条修改，接受后由渲染层写入；
+  // 纪要取渲染层当前的内容（可能有还没落盘的编辑），转写以数据库为准。
+  trustedHandle("summary:edit", async (_event, payload) => {
+    await requireLicense();
+    const meeting = loadMeeting(payload.meetingId);
+    if (!meeting) throw new Error("未找到会议记录。");
+    const profile = resolveProfile(listModelProfiles().filter((item) => item.transport !== "local-summary"), "llm", payload.profileId);
+    if (!profile) throw new Error("请先在「设置 → AI 总结」配置 Ollama 或在线总结模型。");
+    const controller = new AbortController();
+    activeSummaryRequests.get(meeting.id)?.abort();
+    activeSummaryRequests.set(meeting.id, controller);
+    try {
+      return await editSummaryWithLLM(profile, profile.transport === "ollama" ? "" : readSecret(profile.secretId), {
+        summary: payload.summary,
+        transcript: meeting.transcript,
+        pages: buildPageLines(pagesOf(meeting.id), { maxChars: Math.floor(summaryInputBudgetChars(profile) * 0.3) }),
+        instruction: payload.instruction,
+        signal: controller.signal
+      });
+    } finally {
+      if (activeSummaryRequests.get(meeting.id) === controller) activeSummaryRequests.delete(meeting.id);
+    }
+  });
+
+  // summary:rephrase — 给要发出去的话换个说法。只发这段话本身，不发转写。
+  trustedHandle("summary:rephrase", async (_event, { message, instruction, people, profileId }) => {
+    await requireLicense();
+    const profile = resolveProfile(listModelProfiles().filter((item) => item.transport !== "local-summary"), "llm", profileId);
+    if (!profile) throw new Error("请先在「设置 → AI 总结」配置 Ollama 或在线总结模型。");
+    return rephraseFollowUp(profile, profile.transport === "ollama" ? "" : readSecret(profile.secretId), {
+      message, instruction, people: people ?? [], signal: AbortSignal.timeout(120_000)
+    });
   });
 
   // summary:refine-key-points — 「AI 深度提炼关键结论」：读整份纪要 + 转录，
@@ -197,8 +240,7 @@ export function registerSummaryIpc() {
       goals: Array.isArray(input.goals) ? input.goals.map((item) => String(item)) : [],
       notes: Array.isArray(input.notes) ? input.notes.map((item) => String(item)) : [],
       transcript: input.transcript.filter((segment) => segment && typeof segment.text === "string"),
-      previousSummary: input.previousSummary ?? {},
-      template: SUMMARY_TEMPLATE_IDS.includes(input.template) ? input.template : undefined
+      previousSummary: input.previousSummary ?? {}
     };
     const profiles = listModelProfiles();
     const profile = profiles.find((item) => item.id === payload.profileId && item.kind === "llm")
@@ -213,13 +255,14 @@ export function registerSummaryIpc() {
       const result = await refineKeyPointsWithOpenAICompatible(
         profile,
         readSecret(profile.secretId),
-        sanitized,
+        { ...sanitized, pages: pagesOf(meetingKey) },
         controller.signal
       );
       return {
         keyPoints: result.keyPoints,
         keyPointTimes: result.keyPointTimes ?? [],
         keyPointHeadlines: result.keyPointHeadlines ?? [],
+        pageEvidence: result.pageEvidence ?? [],
         generationMode: "online",
         updatedAt: new Date().toISOString()
       };
@@ -253,6 +296,11 @@ export function registerSummaryIpc() {
     } finally {
       if (activeVisualSummaryRequests.get(meetingKey) === controller) activeVisualSummaryRequests.delete(meetingKey);
     }
+  });
+
+  // summary:revisions — 这场会议留下的纪要版本。恢复由渲染层写回，当前这份会照常留成新版本。
+  trustedHandle("summary:revisions", (_event, meetingId) => {
+    return listSummaryRevisions(meetingId);
   });
 
   // summary:cancel — 取消一场会议进行中的总结请求（含普通纪要与视觉纪要，无付费墙）。

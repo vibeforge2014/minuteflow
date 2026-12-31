@@ -1,5 +1,5 @@
 /** system:* IPC 通道。由 ipc/index.mjs 统一注册，全部经 trustedHandle 校验发送方。 */
-import { app, desktopCapturer, ipcMain, shell, systemPreferences } from "electron";
+import { app, BrowserWindow, clipboard, desktopCapturer, ipcMain, shell, ShareMenu, systemPreferences } from "electron";
 import { totalmem, cpus } from "node:os";
 import { execFile } from "node:child_process";
 import { senderIsTrusted, trustedHandle } from "../app/guards.mjs";
@@ -25,7 +25,25 @@ async function registerForScreenCapture() {
   clearTimeout(timer);
 }
 
+/** Windows 上过长的 mailto 打不开：这时把正文放进剪贴板，草稿里只带标题。 */
+const MAX_WINDOWS_MAILTO = 1_900;
+
 export function registerSystemIpc() {
+  // system:compose-mail — 用默认邮件应用打开一封草稿，收件人留空。应用自己不发送。
+  trustedHandle("system:compose-mail", async (_event, { subject, body }) => {
+    const mailto = (text) => `mailto:?subject=${encodeURIComponent(subject)}${text ? `&body=${encodeURIComponent(text.replace(/\r?\n/g, "\r\n"))}` : ""}`;
+    const copied = process.platform === "win32" && mailto(body).length > MAX_WINDOWS_MAILTO;
+    if (copied) clipboard.writeText(body);
+    await shell.openExternal(mailto(copied ? "" : body));
+    return { copied };
+  });
+
+  // system:share-text — macOS 系统分享面板；选哪个应用、发给谁都由用户在系统界面里决定。
+  trustedHandle("system:share-text", (event, text) => {
+    if (process.platform !== "darwin") throw new Error("系统分享只在 macOS 上可用。");
+    new ShareMenu({ texts: [text] }).popup({ window: BrowserWindow.fromWebContents(event.sender) ?? undefined });
+  });
+
   // system:get-permissions — 查询系统麦克风/屏幕权限状态（按平台返回差异字段），
   // 首次运行授权向导调用。
   trustedHandle("system:get-permissions", () => {

@@ -1,0 +1,347 @@
+{
+ "description": "「上次遗留」（虚构）：给出上一场留下的事项和这一场的转写，逐条判断下文。gold 写可接受的状态和支持它的句子。里面放了容易误报「已完成」的说法：做完一半、说快好了、做完的是另一件相似的事。",
+ "cases": [
+  {
+   "id": "badge-follow",
+   "title": "智能工牌周会",
+   "previous": {
+    "id": "badge-launch",
+    "title": "智能工牌发布评审",
+    "scheduledAt": "2026-01-05T10:00:00",
+    "actionItems": [
+     {
+      "id": "b1",
+      "title": "提交认证补充材料和新样机",
+      "owner": "周敏",
+      "dueDate": "本周五",
+      "status": "todo",
+      "done": false
+     },
+     {
+      "id": "b2",
+      "title": "出固件新版本，更新天线功率参数",
+      "owner": "陈涛",
+      "dueDate": "1月15日",
+      "status": "todo",
+      "done": false
+     },
+     {
+      "id": "b3",
+      "title": "写退换货流程文档",
+      "owner": "",
+      "dueDate": "发布前",
+      "status": "todo",
+      "done": false
+     },
+     {
+      "id": "b4",
+      "title": "修正规格书里的电池容量",
+      "owner": "周敏",
+      "dueDate": "",
+      "status": "todo",
+      "done": false
+     }
+    ],
+    "openQuestions": [
+     "首发是否赠送挂绳"
+    ]
+   },
+   "lines": [
+    [
+     "林悦",
+     "先把上周的事过一遍。周敏，认证那边怎么样？"
+    ],
+    [
+     "周敏",
+     "补充材料和新样机上周五都交上去了，实验室已经签收。"
+    ],
+    [
+     "陈涛",
+     "固件这边还差天线参数没测完，下周一能出。"
+    ],
+    [
+     "林悦",
+     "抓紧，别拖到最后。"
+    ],
+    [
+     "苏晴",
+     "挂绳我们内部评估过了，成本可以接受，首发就送。"
+    ],
+    [
+     "林悦",
+     "好，那就送。"
+    ],
+    [
+     "苏晴",
+     "包装盒上的说明书我改好了，今天发印厂。"
+    ],
+    [
+     "何俊",
+     "渠道那边都通知到了，二十四号没问题。"
+    ]
+   ],
+   "gold": {
+    "b1": {
+     "status": [
+      "done"
+     ],
+     "evidence": [
+      2
+     ]
+    },
+    "b2": {
+     "status": [
+      "in_progress"
+     ],
+     "evidence": [
+      3
+     ]
+    },
+    "b3": {
+     "status": [
+      "not_mentioned"
+     ]
+    },
+    "b4": {
+     "status": [
+      "not_mentioned"
+     ]
+    },
+    "question:首发是否赠送挂绳": {
+     "status": [
+      "done"
+     ],
+     "evidence": [
+      5,
+      6
+     ]
+    }
+   }
+  },
+  {
+   "id": "quarter-follow",
+   "title": "华南区经营周会",
+   "previous": {
+    "id": "quarter-review",
+    "title": "华南区四季度经营分析会",
+    "scheduledAt": "2025-12-22T10:00:00",
+    "actionItems": [
+     {
+      "id": "q1",
+      "title": "给出逐户催收清单",
+      "owner": "刘倩",
+      "dueDate": "12月31日",
+      "status": "todo",
+      "done": false
+     },
+     {
+      "id": "q2",
+      "title": "招聘两名销售到岗",
+      "owner": "郑洁",
+      "dueDate": "1月20日",
+      "status": "todo",
+      "done": false
+     },
+     {
+      "id": "q3",
+      "title": "写阶梯价方案",
+      "owner": "孙浩",
+      "dueDate": "尽快",
+      "status": "todo",
+      "done": false
+     }
+    ],
+    "openQuestions": [
+     "明年目标是多少",
+     "佛山和东莞是否合并团队"
+    ]
+   },
+   "lines": [
+    [
+     "高远",
+     "催收清单呢？"
+    ],
+    [
+     "刘倩",
+     "清单我昨天已经发您邮箱了，十四户都列了原因。"
+    ],
+    [
+     "高远",
+     "好，我看到了。郑洁，招人怎么样？"
+    ],
+    [
+     "郑洁",
+     "到岗了一个，另一个下周面试。"
+    ],
+    [
+     "高远",
+     "要两个都到位才算。孙浩，阶梯价方案？"
+    ],
+    [
+     "孙浩",
+     "应该没问题，月底前肯定能出来。"
+    ],
+    [
+     "高远",
+     "总部的目标下来了，明年增长百分之十二。"
+    ],
+    [
+     "马骁",
+     "合并团队的事管理会上讨论了吗？"
+    ],
+    [
+     "高远",
+     "还没排上，下次再说。"
+    ]
+   ],
+   "gold": {
+    "q1": {
+     "status": [
+      "done"
+     ],
+     "evidence": [
+      2,
+      3
+     ]
+    },
+    "q2": {
+     "status": [
+      "in_progress"
+     ],
+     "evidence": [
+      4,
+      5
+     ]
+    },
+    "q3": {
+     "status": [
+      "in_progress"
+     ],
+     "evidence": [
+      6
+     ]
+    },
+    "question:明年目标是多少": {
+     "status": [
+      "done"
+     ],
+     "evidence": [
+      7
+     ]
+    },
+    "question:佛山和东莞是否合并团队": {
+     "status": [
+      "in_progress"
+     ],
+     "evidence": [
+      8,
+      9
+     ]
+    }
+   }
+  },
+  {
+   "id": "db-follow",
+   "title": "订单库迁移周会",
+   "previous": {
+    "id": "db-migration",
+    "title": "订单库迁移方案评审",
+    "scheduledAt": "2026-01-05T15:00:00",
+    "actionItems": [
+     {
+      "id": "d1",
+      "title": "写对账工具",
+      "owner": "罗成",
+      "dueDate": "1月底",
+      "status": "todo",
+      "done": false
+     },
+     {
+      "id": "d2",
+      "title": "谈下托管合同并签约",
+      "owner": "蒋薇",
+      "dueDate": "1月10日",
+      "status": "todo",
+      "done": false
+     },
+     {
+      "id": "d3",
+      "title": "摸底直连老库的报表任务",
+      "owner": "",
+      "dueDate": "",
+      "status": "todo",
+      "done": false
+     }
+    ],
+    "openQuestions": [
+     "历史订单是否归档"
+    ]
+   },
+   "lines": [
+    [
+     "许航",
+     "合同签了没有？"
+    ],
+    [
+     "蒋薇",
+     "签了，打了九折，一年三十二万四。"
+    ],
+    [
+     "许航",
+     "不错。对账工具呢？"
+    ],
+    [
+     "罗成",
+     "按用户的那部分写完了，按店铺的还没动。"
+    ],
+    [
+     "许航",
+     "归档问过财务没有？"
+    ],
+    [
+     "唐宁",
+     "问了，财务说还要再看看，没给准话。"
+    ],
+    [
+     "蒋薇",
+     "对了，监控大盘的报表我重新配了颜色，已经上线了。"
+    ],
+    [
+     "许航",
+     "好，二十六号切换照旧。"
+    ]
+   ],
+   "gold": {
+    "d1": {
+     "status": [
+      "in_progress"
+     ],
+     "evidence": [
+      4
+     ]
+    },
+    "d2": {
+     "status": [
+      "done"
+     ],
+     "evidence": [
+      2
+     ]
+    },
+    "d3": {
+     "status": [
+      "not_mentioned"
+     ]
+    },
+    "question:历史订单是否归档": {
+     "status": [
+      "in_progress"
+     ],
+     "evidence": [
+      6
+     ]
+    }
+   }
+  }
+ ]
+}

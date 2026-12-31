@@ -3,7 +3,7 @@
  * 以及开始/暂停/继续/停止/标记/取消操作。支持折叠为迷你模式（联动主进程迷你窗）。
  * phase 状态机由 useMeetingRecorder 驱动：idle → starting → recording ⇄ paused → stopping。
  */
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowsOutSimple,
   BookmarkSimple,
@@ -50,6 +50,13 @@ interface RecorderBarProps {
   systemAudioActive?: boolean;
   systemAudioBusy?: boolean;
   onToggleSystemAudio?(): void;
+  /** 「收录画面」：按钮与窗口选择。 */
+  screenControl?: ReactNode;
+  /** 「3 项没定」：散会前还没落定的事。 */
+  openItems?: ReactNode;
+  /** 正在分清谁在说话的音轨，以及代替它电平表的颜色带。 */
+  speakerTrack?: "microphone" | "system";
+  speakerRibbons?: ReactNode;
   /** 实时转写连续失败：徽标转为「转写异常 · 去修复」，点击直达本地 Whisper 配置。 */
   transcriptionFailed?: boolean;
   onFixTranscription?(): void;
@@ -76,6 +83,10 @@ export function RecorderBar({
   systemAudioActive = false,
   systemAudioBusy = false,
   onToggleSystemAudio,
+  screenControl,
+  openItems,
+  speakerTrack,
+  speakerRibbons,
   transcriptionFailed = false,
   onFixTranscription,
   onStart,
@@ -134,6 +145,7 @@ export function RecorderBar({
         </span>
       )}
       <div ref={barRef} className={`recorder-bar ${mini ? "is-mini" : ""}`}>
+        {!mini && active && speakerRibbons}
         <div className="record-state">
           <span className={`record-dot ${phase === "recording" ? "is-live" : ""}`} aria-hidden="true" />
           <strong>{formatDuration(visualElapsed)}</strong>
@@ -142,9 +154,9 @@ export function RecorderBar({
 
         {!mini && (
           <>
-            {phase === "recording" && <div className="recorder-levels">
-              <Level label="麦克风" icon={<Microphone size={14} />} levels={levels} track="microphone" />
-              {systemAudioActive && <Level label="系统声音" icon={<SpeakerHigh size={14} />} levels={levels} track="system" />}
+            {phase === "recording" && (speakerTrack !== "microphone" || systemAudioActive) && <div className="recorder-levels">
+              {speakerTrack !== "microphone" && <Level label="麦克风" icon={<Microphone size={14} />} levels={levels} track="microphone" />}
+              {systemAudioActive && speakerTrack !== "system" && <Level label="系统声音" icon={<SpeakerHigh size={14} />} levels={levels} track="system" />}
             </div>}
             {active && onToggleSystemAudio && (
               <button
@@ -162,6 +174,7 @@ export function RecorderBar({
                 <span>应用声音</span>
               </button>
             )}
+            {active && screenControl}
             {transcriptionFailed && transcriptionReady ? (
               <button
                 type="button"
@@ -218,6 +231,7 @@ export function RecorderBar({
               <button className="record-action record-action--icon" aria-label={phase === "paused" ? "继续录音" : "暂停录音"} title={phase === "paused" ? "继续录音" : "暂停录音"} onClick={onPause}>
                 {phase === "paused" ? <Play size={18} weight="fill" /> : <Pause size={18} weight="fill" />}
               </button>
+              {!mini && openItems}
               {/* 停止是单步操作：音频/转录始终已自动保存，误触可在停止后的
                   「继续录音」提示里一键无损恢复，无需二次确认打断收尾时刻。 */}
               <button className="record-action record-action--stop" onClick={() => void onStop()}>

@@ -1,4 +1,5 @@
 import { TranscriptionOptionsSection } from "./settings/TranscriptionOptionsSection";
+import { AssistantAccessSection } from "./settings/AssistantAccessSection";
 import { GlossarySettingsSection } from "./settings/GlossarySettingsSection";
 /**
  * 设置：统一的分类导航与单列内容，服务管理按列表 → 添加 / 编辑分步呈现。
@@ -106,7 +107,8 @@ import { VoiceprintBookCard } from "./settings/VoiceprintBookCard";
 import { LocalModelConfiguration, LocalModelManager } from "./settings/LocalModelManager";
 import { LocalAsrModelManager } from "./settings/LocalAsrModelManager";
 import { ReleaseNotesList } from "./settings/ReleaseNotesList";
-import { PostMeetingRefineRow } from "./settings/PostMeetingRefineRow";
+import { LiveModelRow } from "./settings/LiveModelRow";
+import { ModelToggleRow } from "./settings/ModelToggleRow";
 import {
   bundledChangelog,
   collectReleasesBetween,
@@ -969,14 +971,18 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
     if (!editing?.secretId) return;
     setProfileMenuOpen(false);
     const target = editing;
+    // 「会上用的模型」与原配置共用一把密钥：只解除这一份，另一份照常能用。
+    const shared = profiles.some((profile) => profile.id !== target.id && profile.secretId === target.secretId);
     if (!(await profileConfirm.confirm({
       title: "删除已保存的密钥？",
-      body: "配置会保留；需要重新填写 API Key 才能继续使用这个在线服务。",
+      body: shared
+        ? "配置会保留；需要重新填写 API Key 才能继续使用。另一个配置也在用这把密钥，它那一份不受影响。"
+        : "配置会保留；需要重新填写 API Key 才能继续使用这个在线服务。",
       confirmLabel: "删除密钥"
     }))) return;
     setBusy(true);
     try {
-      await api.models.deleteSecret(target.secretId!);
+      if (!shared) await api.models.deleteSecret(target.secretId!);
       const cleared = { ...target, secretId: undefined };
       setEditing(cleared);
       await api.models.save(cleared);
@@ -1640,6 +1646,7 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
                   <label><span><strong>新建会议默认模式</strong><small>一键开会与模板新建均沿用此模式，录音前或录音中可随时切换</small></span><select value={preferences.defaultMode} onChange={(event) => updatePreferences({ ...preferences, defaultMode: event.target.value as "online" | "offline" })}><option value="online">线上会议（麦克风 + 系统音频）</option><option value="offline">线下会议（仅麦克风）</option></select></label>
                   <label><span><strong>AI 会议纪要间隔</strong></span><select value={preferences.summaryIntervalSeconds} onChange={(event) => updatePreferences({ ...preferences, summaryIntervalSeconds: Number(event.target.value) })}><option value="30">约每 30 秒</option><option value="60">约每 1 分钟</option><option value="120">约每 2 分钟</option><option value="300">约每 5 分钟</option></select></label>
                   <label title="快速：单次直出；标准：导入后自动语义纠错 + 长会分章提取与综合；高精度：在标准之上增加独立事实核验与定点修订"><span><strong>纪要与纠错质量</strong></span><select aria-label="纪要与纠错质量" value={preferences.processingQuality ?? "standard"} onChange={(event) => updatePreferences({ ...preferences, processingQuality: event.target.value as "fast" | "standard" | "high" })}><option value="fast">快速</option><option value="standard">标准（推荐）</option><option value="high">高精度（含事实核验）</option></select></label>
+                  <LiveModelRow profiles={profiles} preferences={preferences} onChange={updatePreferences} onProfileAdded={loadProfiles} />
                   {profiles.filter((item) => item.kind === "llm" && item.transport !== "local-summary").length >= 2 && (
                     <>
                       <label title="可选用更轻快的模型专门执行转写语义纠错"><span><strong>纠错模型</strong></span><select aria-label="纠错模型" value={preferences.correctionProfileId ?? ""} onChange={(event) => updatePreferences({ ...preferences, correctionProfileId: event.target.value })}><option value="">复用默认总结模型</option>{profiles.filter((item) => item.kind === "llm" && item.transport !== "local-summary").map((item) => <option key={item.id} value={item.id}>{summaryProfileDisplayName(item)}</option>)}</select></label>
@@ -1651,7 +1658,8 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
                   <label><span><strong>默认转写语言</strong><small>模型未单独设置时使用</small></span><select value={preferences.transcriptionLanguage ?? "zh"} onChange={(event) => updatePreferences({ ...preferences, transcriptionLanguage: event.target.value as "zh" | "en" | "auto" })}><option value="zh">中文（简体）</option><option value="en">English</option><option value="auto">自动识别</option></select></label>
                   <label><span><strong>音频增强</strong><small>高通滤除低频噪声并统一响度；音量偏低或底噪明显的录音提升最明显</small></span><select value={preferences.audioEnhancement === false ? "off" : "on"} onChange={(event) => updatePreferences({ ...preferences, audioEnhancement: event.target.value === "on" })}><option value="on">开启（推荐）</option><option value="off">关闭</option></select></label>
                   <label><span><strong>跳过静音与环境噪声</strong><small>在本机检测人声，跳过无人发言的片段，保留完整录音</small></span><select value={preferences.silenceSkip === false ? "off" : "on"} onChange={(event) => updatePreferences({ ...preferences, silenceSkip: event.target.value === "on" })}><option value="on">开启（推荐）</option><option value="off">关闭</option></select></label>
-                  <PostMeetingRefineRow preferences={preferences} onChange={(next) => void updatePreferences(next)} />
+                  <ModelToggleRow feature="livePreview" preferences={preferences} onChange={(next) => void updatePreferences(next)} />
+                  <ModelToggleRow feature="postMeetingRefine" preferences={preferences} onChange={(next) => void updatePreferences(next)} />
                   <p className="settings-section-note">设置即时生效于下一次录音与导入切块；已完成的逐字稿不会改动。低置信度片段与术语疑似误写会在逐字稿中标注，由你确认后才修改原文。</p>
                 </div></section>
                 <GlossarySettingsSection
@@ -1699,6 +1707,7 @@ export function SettingsDialog({ open, initialTab, initialFocus, guided = false,
               <div className="storage-settings settings-page">
                 <div className="settings-info-note"><ShieldCheck size={20} /><p>录音、笔记和索引默认保存在本机。使用在线转录时发送音频，使用在线总结时仅发送文本。</p></div>
                 <section className="settings-preference-section"><h2>数据保留</h2><div className="settings-card"><label><span><strong>保留原始录音</strong><small>笔记与转写不会随原始录音删除</small></span><select value={preferences.retentionDays === null ? "forever" : String(preferences.retentionDays)} onChange={(event) => updatePreferences({ ...preferences, retentionDays: event.target.value === "forever" ? null : Number(event.target.value) })}><option value="forever">永久保留</option><option value="30">30 天</option><option value="7">7 天</option><option value="0">转录完成后删除</option></select></label></div></section>
+                <AssistantAccessSection />
                 <section className="settings-preference-section"><h2>系统权限</h2><div className="settings-card"><div className="settings-card__action"><span>{isElectronRuntime ? "桌面安全环境已启用" : "浏览器预览不会请求桌面权限"}</span><button className="button" disabled={!isElectronRuntime} onClick={() => api.system.openSettings()}>打开系统设置</button></div></div></section>
               </div>
             )}

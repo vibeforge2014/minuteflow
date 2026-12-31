@@ -17,11 +17,12 @@
 import diarizationModels from "../../shared/diarization-models.json" with { type: "json" };
 import localAsrModels from "../../shared/local-asr-models.json" with { type: "json" };
 import { createHash, randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
-import { constants } from "node:fs";
+import { execFile, spawn } from "node:child_process";
+import { constants, createReadStream } from "node:fs";
 import { access, mkdir, open, readFile, readdir, rename, rm, stat, unlink } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { promisify } from "node:util";
 import ffmpegInstaller from "@ffmpeg-installer/ffmpeg";
 import { loadWhisperModule } from "@fugood/whisper.node";
 import { assertSafeHttpUrl } from "./model-profile-guard.mjs";
@@ -300,7 +301,8 @@ const catalog = [
     license: "MIT"
   },
   ...localAsrModels,
-  ...diarizationModels
+  // 个别模型只有部分设备跑得了（platform），其他设备上不列出来。
+  ...diarizationModels.filter((model) => !model.platform || model.platform === `${process.platform}-${process.arch}`)
 ];
 
 /** 打包后可执行文件在 asar 内无法执行，需重定向到 app.asar.unpacked 下的真实文件。 */
@@ -963,6 +965,7 @@ async function doDownloadModel(modelId, modelDirectory, onProgress = () => {}, s
   await mkdir(modelDirectory, { recursive: true });
   const attempts = resolveSourceAttempts(sourceOptions);
   const failures = [];
+  const tried = new Set();
   for (let index = 0; index < attempts.length; index += 1) {
     const attempt = attempts[index];
     const url = modelUrlForAttempt(item, attempt);
@@ -970,18 +973,19 @@ async function doDownloadModel(modelId, modelDirectory, onProgress = () => {}, s
       failures.push(`${attempt.label}：源地址无效`);
       continue;
     }
+    // 有的模型两个源是同一个地址，失败了不用再试一遍。
+    if (tried.has(url)) continue;
+    tried.add(url);
     if (index > 0) {
       onProgress({ modelId, downloadedBytes: 0, totalBytes: item.sizeBytes, status: "preparing", message: `上一下载源不可用，正在尝试${attempt.label}…` });
     }
     try {
-      const sizeBytes = await downloadToFile(url, path.join(modelDirectory, item.fileName), {
-        modelId,
-        totalBytes: item.sizeBytes,
-        digestAlgorithm: item.digestAlgorithm,
-        digest: item.digest,
-        onProgress,
-        downloadingMessage: `正在从${attempt.label}下载模型…`
-      });
+      const target = path.join(modelDirectory, item.fileName);
+      const archive = item.archive?.source === attempt.kind ? item.archive : null;
+      const options = { modelId, digestAlgorithm: item.digestAlgorithm, onProgress, downloadingMessage: `正在从${attempt.label}下载模型…` };
+      const sizeBytes = archive
+        ? await downloadArchiveEntry(url, target, item, archive, options)
+        : await downloadToFile(url, target, { ...options, totalBytes: item.sizeBytes, digest: item.digest });
       onProgress({ modelId, downloadedBytes: sizeBytes, totalBytes: sizeBytes, status: "ready", message: "模型与转写组件已就绪。" });
       // describeModel 只认 Whisper 扩展名（.pt/.bin/.gguf，避免 .onnx 混入 Whisper 扫描），
       // diarization 目录项在这里直接构造 ONNX 描述符。
@@ -1188,6 +1192,30 @@ async function downloadToFile(url, target, {
   }
   await rename(temporary, target);
   return downloadedBytes;
+}
+
+/**
+ * 官方只提供 tar.bz2 的模型：下载压缩包，解出其中一个文件。压缩包和解出的文件都要校验。
+ * 目前只有 Mac 上的模型用到，解压用系统自带的 tar。
+ * @returns {Promise<number>} 解出的文件大小
+ */
+async function downloadArchiveEntry(url, target, item, archive, options) {
+  const packed = `${target}.tar.bz2`;
+  const unpacked = `${target}.unpacked`;
+  try {
+    await downloadToFile(url, packed, { ...options, totalBytes: archive.sizeBytes, digest: archive.digest });
+    await rm(unpacked, { recursive: true, force: true });
+    await mkdir(unpacked);
+    await promisify(execFile)("/usr/bin/tar", ["-xjf", packed, "-C", unpacked, archive.entry]);
+    const file = path.join(unpacked, archive.entry);
+    const hash = createHash(item.digestAlgorithm);
+    for await (const chunk of createReadStream(file)) hash.update(chunk);
+    if (hash.digest("hex") !== item.digest) throw new Error("模型校验失败，下载文件已删除。");
+    await rename(file, target);
+    return (await stat(target)).size;
+  } finally {
+    await Promise.all([packed, unpacked].map((item) => rm(item, { recursive: true, force: true }).catch(() => {})));
+  }
 }
 
 /** 描述用户手动选择的模型文件（models:choose-local 通道调用）。 */

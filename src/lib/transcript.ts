@@ -2,10 +2,11 @@
  * 转录合并工具：把新的转录段落无重复地并入现有转写列表，并支持说话人合并重映射。
  *
  * 所属层：渲染层纯工具函数（转写去重/合并策略）。
- * 主要导出：mergeTranscriptSegments、mergeSpeakerLabels。
+ * 主要导出：mergeTranscriptSegments。
  */
 import type { TranscriptSegment } from "../types";
 import { simplifyTranscriptSegment } from "./chinese";
+import { isUnsureSpeaker } from "../../shared/speakers.mjs";
 
 const normalizedText = (value: string) => value.toLocaleLowerCase().replace(/[\s，。！？、,.!?;；:：'"“”‘’]/g, "");
 
@@ -17,6 +18,7 @@ export function displayParticipants(participants: string[], transcript: Transcri
   const manual = participants.filter(Boolean);
   if (manual.length && !manual.every((name) => name === "待识别")) return manual;
   const identified = [...new Set(transcript
+    .filter((segment) => !isUnsureSpeaker(segment))
     .map((segment) => segment.speakerName)
     .filter((name): name is string => Boolean(name?.trim())))];
   return identified.length ? identified : manual;
@@ -79,6 +81,8 @@ export function groupTranscriptSegments(segments: TranscriptSegment[]): Transcri
     const previousSentenceCount = previous.text.match(TERMINAL_PUNCTUATION)?.length ?? 0;
     const startsNewTopic = COMPLETE_SENTENCE.test(previous.text) && TOPIC_OPENER.test(current.text.trim());
     const canMerge = previous.speakerId === current.speakerId
+      // 前后两个「不确定」不一定是同一个人；用户选过的那一段单独留着。
+      && !isUnsureSpeaker(current) && Boolean(previous.speakerPicked) === Boolean(current.speakerPicked)
       && previous.track === current.track
       && gapMs >= -500 && gapMs < MAX_SILENCE_MS
       && current.endMs - previous.startMs <= MAX_PARAGRAPH_DURATION_MS
@@ -195,18 +199,4 @@ export function replaceOccurrences(
   }
   result += text.slice(from);
   return { text: result, count };
-}
-
-/** 说话人合并：把 sourceId 的全部段落改指到 targetId/targetName（用户在转录面板上手动归并说话人时调用）。 */
-export function mergeSpeakerLabels(
-  segments: TranscriptSegment[],
-  sourceId: string,
-  targetId: string,
-  targetName: string
-) {
-  return segments.map((segment) =>
-    segment.speakerId === sourceId
-      ? { ...segment, speakerId: targetId, speakerName: targetName }
-      : segment
-  );
 }

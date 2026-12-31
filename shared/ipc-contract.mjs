@@ -19,7 +19,7 @@ const optionalId = id.nullish().or(z.literal(""));
 const shortText = z.string().max(2_000);
 const binary = z.custom(
   (value) => value instanceof ArrayBuffer || ArrayBuffer.isView(value),
-  { message: "需要二进制音频数据" }
+  { message: "需要二进制数据" }
 );
 const track = z.enum(["microphone", "system", "mixed"]);
 const loose = (shape = {}) => z.looseObject(shape);
@@ -35,6 +35,7 @@ export const IPC_CONTRACT = {
   "meetings:delete": z.tuple([id]),
   "meetings:restore": z.tuple([id]),
   "meetings:set-topic": z.tuple([id, optionalId]),
+  "meetings:open-items": z.tuple([id]),
 
   // —— 侧栏主题 ——
   "topics:list": none,
@@ -100,8 +101,30 @@ export const IPC_CONTRACT = {
     glossary: z.array(z.string()).nullish(),
     previousText: z.string().nullish()
   })]),
+  "transcription:preview-start": z.tuple([loose({ meetingId: id })]),
+  "transcription:preview": z.tuple([loose({ meetingId: id, samples: binary })]),
+  "transcription:speakers-start": z.tuple([loose({ meetingId: id, track: z.enum(["microphone", "system"]) })]),
+  "transcription:name-speaker": z.tuple([loose({ meetingId: id, speakerId: z.string().min(1).max(120), name: z.string().trim().min(1).max(80), remember: z.boolean() })]),
+  "transcription:speakers": z.tuple([loose({ meetingId: id, samples: binary, atMs: z.number().min(0), final: z.boolean().optional() })]),
   "transcription:correct": z.tuple([loose({ meetingId: id, profileId: optionalId })]),
   "transcription:retranscribe-segment": z.tuple([loose({ meetingId: id, segmentId: id, sttProfileId: optionalId })]),
+
+  // —— 收录画面 ——
+  "pages:list": z.tuple([id]),
+  "pages:sources": none,
+  "pages:capture": z.tuple([id, z.boolean()]),
+  "pages:add": z.tuple([loose({
+    meetingId: id,
+    source: z.enum(["screen", "shot", "photo"]),
+    image: binary,
+    startMs: z.number().min(0),
+    seenMs: z.number().min(0)
+  })]),
+  "pages:delete": z.tuple([id]),
+  "pages:read-image": z.tuple([id, id]),
+  "pages:cancel-reading": z.tuple([id]),
+  "pages:test-image-input": z.tuple([id]),
+  "pages:search": z.tuple([z.string().max(500)]),
 
   // —— 纪要 ——
   "summary:generate": z.tuple([loose({
@@ -114,6 +137,11 @@ export const IPC_CONTRACT = {
   "summary:regenerate-section": z.tuple([loose({ meetingId: id })]),
   "summary:refine-key-points": z.tuple([loose({ meetingId: id })]),
   "summary:generate-visual": z.tuple([loose({ meetingId: id })]),
+  "summary:rephrase": z.tuple([loose({
+    message: z.string().min(1).max(20_000), instruction: z.string().min(1).max(500), people: z.array(z.string().max(120)).max(200).nullish(), profileId: optionalId
+  })]),
+  "summary:edit": z.tuple([loose({ meetingId: id, instruction: z.string().min(1).max(1_000), summary: loose(), profileId: optionalId })]),
+  "summary:revisions": z.tuple([id]),
   "summary:cancel": z.tuple([id]),
 
   // —— AI 问答 ——
@@ -121,6 +149,13 @@ export const IPC_CONTRACT = {
     question: z.string().max(20_000),
     history: z.array(z.unknown()).nullish(),
     context: z.unknown(),
+    profileId: optionalId,
+    streamId: z.string().max(200).nullish()
+  })]),
+  "chat:ask-library": z.tuple([loose({
+    question: z.string().max(20_000),
+    history: z.array(z.unknown()).nullish(),
+    scope: z.union([z.object({ kind: z.literal("all") }), z.object({ kind: z.literal("topic"), topicId: id })]),
     profileId: optionalId,
     streamId: z.string().max(200).nullish()
   })]),
@@ -178,6 +213,11 @@ export const IPC_CONTRACT = {
   "system:request-microphone": none,
   "system:open-settings": z.tuple([z.string().max(40).nullish()]),
   "system:reveal-application": none,
+  "assistant:status": none,
+  "assistant:save": z.tuple([z.object({ enabled: z.boolean(), topicIds: z.array(id).max(500) })]),
+  "assistant:install-claude": none,
+  "system:compose-mail": z.tuple([loose({ subject: z.string().max(300), body: z.string().min(1).max(20_000) })]),
+  "system:share-text": z.tuple([z.string().min(1).max(20_000)]),
   "system:relaunch-for-permission-setup": none,
   "window:toggle-mini": z.tuple([z.boolean()]),
 

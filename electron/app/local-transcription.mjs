@@ -62,7 +62,7 @@ export function transcribeLocally(profile, audio, fileName, language, glossary, 
 
 /**
  * sherpa ASR 的直播块解码：8 秒块已是 16k 单声道 WAV（录音器归一化），
- * 落临时文件后交给常驻 sherpa worker；无字级时间戳按整块出段（与导入路径一致）。
+ * 落临时文件后交给常驻 sherpa worker。文字按整块出段，逐字时间另外带回，切分说话人时用。
  */
 export async function transcribeWithSherpaAsr(profile, audio, language) {
   const tempPath = path.join(tmpdir(), `${randomUUID()}-live-asr.wav`);
@@ -72,7 +72,7 @@ export async function transcribeWithSherpaAsr(profile, audio, language) {
       language: profile.transport === "sense-voice" ? mapSenseVoiceLanguage(language) : "",
       numThreads: 2
     });
-    return { text: String(result?.text ?? ""), segments: [] };
+    return { text: String(result?.text ?? ""), segments: [], tokens: result?.tokens, timestamps: result?.timestamps };
   } finally {
     await unlink(tempPath).catch(() => {});
   }

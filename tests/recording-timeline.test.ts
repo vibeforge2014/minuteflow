@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  hasSpeechBeforeAudio,
   assetWindow,
   locateSegmentAudio,
   meetingTimelineEndMs,
@@ -182,6 +183,12 @@ describe("续录会议的会后说话人分离", () => {
       recording("s2", "microphone", 60_000, 30_000, "2")
     ], "microphone", 0)).toBeNull();
     expect(planTrackDiarization([], "microphone")).toBeNull();
+  });
+
+  it("前面那次的录音已经不在了，能认出那段话没有录音可对", () => {
+    const plan = planTrackDiarization([recording("s2", "microphone", 60_000, 30_000, "2")], "microphone")!;
+    expect(hasSpeechBeforeAudio(plan, [{ endMs: 58_000 }, { endMs: 70_000 }])).toBe(true);
+    expect(hasSpeechBeforeAudio(plan, [{ endMs: 62_000 }, { endMs: 70_000 }])).toBe(false);
   });
 });
 

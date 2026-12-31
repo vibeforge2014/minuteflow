@@ -46,7 +46,7 @@ export function assignSpeakersByOverlap(refined, live, fallback) {
       }
     }
     const source = best ?? fallback;
-    return { ...segment, speakerId: source.speakerId, speakerName: source.speakerName };
+    return { ...segment, speakerId: source.speakerId, speakerName: source.speakerName, ...(source.speakerPicked ? { speakerPicked: true } : {}) };
   });
 }
 

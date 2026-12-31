@@ -7,7 +7,7 @@ export const SETTINGS_PAGES = [
   { id: "transcription", title: "转录设置", description: "将会议录音转为逐字稿。", icon: Waveform },
   { id: "llm", title: "AI 总结", description: "从逐字稿提炼结论、决策与行动项。", icon: Sparkle },
   { id: "space", title: "存储空间", description: "录音、模型与缓存占用的空间。", icon: HardDrives },
-  { id: "storage", title: "隐私与权限", description: "管理录音保留方式与系统权限。", icon: ShieldCheck },
+  { id: "storage", title: "隐私与权限", description: "录音保留、外部助手与系统权限。", icon: ShieldCheck },
   { id: "updates", title: "软件更新", description: "获取 MinuteFlow 的最新版本。", icon: ArrowClockwise }
 ] as const;
 

@@ -203,10 +203,10 @@ describe("受控 LLM 语义纠错引擎 (transcript-correction.mjs)", () => {
 });
 
 describe("自适应多阶段纪要与事实核验流水线 (summary-pipeline.mjs)", () => {
-  it("准确识别常见会议类型，且显式模板优先", () => {
+  it("准确识别常见会议类型，旧模板不影响分类", () => {
     expect(detectMeetingType({ title: "Q3 支付网关架构与 API 延迟技术评审" }).typeId).toBe("tech_review");
     expect(detectMeetingType({ title: "华东区经营分析与营收毛利完成率" }).typeId).toBe("business_review");
-    expect(detectMeetingType({ title: "线上事故复盘会", template: "retro" }).typeId).toBe("retro");
+    expect(detectMeetingType({ title: "线上事故复盘会", template: "weekly" }).typeId).toBe("retrospective");
   });
 
   it("语义分章覆盖 100% 定稿段落并在话题切换与静音间隔处自然断开", () => {
@@ -311,6 +311,9 @@ describe("自适应多阶段纪要与事实核验流水线 (summary-pipeline.mjs
       { final: true, qualityMode: "high", requestJson }
     );
 
+    const prompts = requestJson.mock.calls.map(([, , options]) => options.userPrompt);
+    for (const prompt of prompts) expect(prompt).not.toMatch(/本次纪要模板|会议类型聚焦|识别类型：/);
+    expect(prompts.find((prompt) => prompt.includes("全局综合规则"))).toContain("自行决定正文的分组");
     expect(summary.detectedMeetingType).toBe("技术研讨会");
     expect(summary.qualityMode).toBe("high");
     expect(summary.pipelineStats.stages).toEqual([

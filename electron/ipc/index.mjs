@@ -7,6 +7,7 @@ import { registerVocabularyIpc } from "./vocabulary.mjs";
 import { registerRecordingsIpc } from "./recordings.mjs";
 import { registerTranscriptionIpc } from "./transcription.mjs";
 import { registerSummaryIpc } from "./summary.mjs";
+import { registerPagesIpc } from "./pages.mjs";
 import { registerChatIpc } from "./chat.mjs";
 import { registerModelsIpc } from "./models.mjs";
 import { registerNotesIpc } from "./notes.mjs";
@@ -18,6 +19,7 @@ import { registerLicensingIpc } from "./licensing.mjs";
 import { registerSystemIpc } from "./system.mjs";
 import { registerStorageIpc } from "./storage.mjs";
 import { registerWindowIpc } from "./window.mjs";
+import { registerAssistantIpc } from "./assistant.mjs";
 
 export function registerIpc() {
   registerMeetingsIpc();
@@ -26,6 +28,7 @@ export function registerIpc() {
   registerRecordingsIpc();
   registerTranscriptionIpc();
   registerSummaryIpc();
+  registerPagesIpc();
   registerChatIpc();
   registerModelsIpc();
   registerNotesIpc();
@@ -37,4 +40,5 @@ export function registerIpc() {
   registerSystemIpc();
   registerStorageIpc();
   registerWindowIpc();
+  registerAssistantIpc();
 }

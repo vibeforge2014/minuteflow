@@ -8,6 +8,7 @@
  *   enhanced  加上音频增强（70 Hz 高通 + 响度归一）
  *   full      再加上用例术语表（= 用户配置好术语表后的实际效果）：Whisper 系进提示词，
  *             所有引擎在结果出口做热词归位（hotword-snap.mjs）
+ *   screens   在 enhanced 上加会上画面里的专名（eval/screens，只用于结果归位，不进提示词），默认不跑
  *   corrected 在 full 的结果上跑 AI 校对（需 MF_EVAL_LLM_* 环境变量）
  *
  * 用法：
@@ -36,6 +37,7 @@ import {
 import { setAudioQualityPreferences } from "../../electron/services/audio-quality.mjs";
 import { transcribeWavFile } from "../../electron/services/file-transcription.mjs";
 import { extractMeetingVocabulary } from "../../electron/services/hotwords.mjs";
+import { screenTerms } from "../../shared/meeting-pages.mjs";
 import { ffmpegPath, runFfmpeg, SAMPLE_RATE, toPcmWav } from "./audio.mjs";
 import { chunkPlanDefaults } from "../../electron/services/import-profiles.mjs";
 import { correctTranscriptWithLLM } from "../../electron/services/transcript-correction.mjs";
@@ -73,10 +75,17 @@ const { values: args } = parseArgs({
 const log = (line = "") => process.stdout.write(`${line}\n`);
 const pct = (value) => (value === null || value === undefined ? "  —  " : `${(value * 100).toFixed(1).padStart(5)}%`);
 
+/** 每个主题一页画面：本机认出的文字里取专名，与应用里收录画面后的做法相同。 */
+async function loadScreenTerms() {
+  const pages = JSON.parse(await readFile(path.join(root, "eval/screens/pages.json"), "utf8"));
+  return (topic) => screenTerms([{ boxes: pages[`asr/${topic}`] ?? [] }]);
+}
+
 /** set 为 smoke 时读第一场会议，为 followup 时读同主题的第二场（词汇记忆评测用）。 */
 async function loadSmokeCases(variantFilter, set = "smoke") {
   const corpus = JSON.parse(await readFile(path.join(root, "eval/asr/smoke/cases.json"), "utf8"));
   const variants = variantFilter ?? corpus.variants;
+  const termsOnScreen = await loadScreenTerms();
   const cases = [];
   for (const variant of variants) {
     for (const testCase of set === "followup" ? corpus.followups ?? [] : corpus.cases) {
@@ -87,6 +96,7 @@ async function loadSmokeCases(variantFilter, set = "smoke") {
         variant,
         title: testCase.title,
         terms: testCase.terms ?? [],
+        screenTerms: termsOnScreen(testCase.topic ?? testCase.id),
         language: "zh",
         reference: testCase.lines.map(([, text]) => text).join(""),
         audioPath: path.join(root, "eval/asr/.cache/smoke", variant, `${testCase.id}.wav`)
@@ -155,6 +165,7 @@ async function transcribeCase(engine, testCase, stage, workDir, learnedGlossary 
     language: transcriptionLanguageForEngine(testCase.language),
     glossary,
     aliases,
+    snapTerms: stage.screens ? testCase.screenTerms : [],
     plan,
     boundaries,
     runFfmpeg,
@@ -210,6 +221,7 @@ function resolveStages(requested, llm) {
     { name: "base", enhance: false, glossary: false },
     { name: "enhanced", enhance: true, glossary: false },
     { name: "full", enhance: true, glossary: true },
+    { name: "screens", enhance: true, glossary: false, screens: true },
     { name: "plain", enhance: true, glossary: false, context: true },
     { name: "learned", enhance: true, glossary: false, learned: true },
     ...(llm ? [{ name: "corrected", enhance: true, glossary: true, correct: true }] : [])

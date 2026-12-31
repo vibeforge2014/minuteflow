@@ -6,6 +6,7 @@
 export MF_EVAL_LLM_BASE_URL=https://…/v1 MF_EVAL_LLM_API_KEY=… MF_EVAL_LLM_MODEL=…
 npm run eval:summary                                        # 8 场冒烟会议，standard 档
 npm run eval:summary -- --set long                          # 3 场会改口、会更正的几十句会议
+npm run eval:summary -- --set series                        # 上次遗留：3 组连续会议
 npm run eval:summary -- --quality high                      # 加事实核验
 npm run eval:summary -- --save-baseline eval/summary/baseline.json
 npm run eval:summary -- --baseline eval/summary/baseline.json   # 变差时退出码为 1
@@ -27,6 +28,10 @@ npm run eval:summary -- --set private --context-tokens 8000 # 强制分章，与
 
 **long**：`long.json`，3 场各近 50 句的虚构会议，专门放了改口、撤回、更正数字、当场答复和听错的人名。
 会议仍远小于模型窗口，测的是能否写出最终版本，不测分章。
+
+**series**：`series.json`，3 组连续会议。给出上一场留下的事项和这一场的转写，逐条判断「已完成 / 仍在进行 / 这次没提到」。
+里面放了容易误报的说法：做完一半、「月底前肯定能出来」、做完的是另一件相似的事。误报「已完成」的目标是 0，出现一条退出码就是 1。
+这一项只跑「上次遗留」的请求，不生成纪要，也不参与基线对比。
 
 **private**：真实会议，不入库。`eval/summary/private/<id>/case.json`：
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowClockwise, CheckCircle, CloudArrowDown, FolderOpen, Info, MagnifyingGlass } from "@phosphor-icons/react";
 import { api, isElectronRuntime } from "../../lib/api";
 import { formatModelBytes } from "../../lib/model-recommendation";
-import { configureDiarizationModels, DIARIZATION_SETUP_MODELS, diarizationPathKey, diarizationSlotOf, findDiarizationFiles, type DiarizationModelFiles, type DiarizationSlot } from "../../lib/diarization-setup";
+import { configureDiarizationModels, DIARIZATION_SETUP_MODELS, DIARIZATION_TURN_MODEL, diarizationPathKey, diarizationSlotOf, findDiarizationFiles, type DiarizationModelFiles, type DiarizationSlot } from "../../lib/diarization-setup";
 import { useMeetingStore } from "../../store/meetingStore";
 import type { DiarizationScanResult, DownloadableModel, ModelDownloadProgress, ModelProfile } from "../../types";
 
@@ -13,6 +13,7 @@ export function DiarizationSetup({ profile, onChange, onCommit, onBusyChange }: 
   onBusyChange?(busy: boolean): void;
 }) {
   const [catalog, setCatalog] = useState<DownloadableModel[]>(DIARIZATION_SETUP_MODELS);
+  const [turnModel, setTurnModel] = useState<DownloadableModel | null>(null);
   const [catalogBusy, setCatalogBusy] = useState(true);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [scan, setScan] = useState<DiarizationScanResult | null>(null);
@@ -33,7 +34,10 @@ export function DiarizationSetup({ profile, onChange, onCommit, onBusyChange }: 
       const items = (await api.models.catalog()).filter((item) => item.group === "diarization");
       if (!items.length) throw new Error("模型目录暂时不可用，可重试或选择本地 ONNX 文件。");
       const merged = DIARIZATION_SETUP_MODELS.map((model) => ({ ...model, ...items.find((item) => item.id === model.id) }));
-      if (mounted.current) setCatalog(merged);
+      if (mounted.current) {
+        setCatalog(merged);
+        setTurnModel(items.find((item) => item.id === DIARIZATION_TURN_MODEL.id) ?? null);
+      }
     } catch (error) {
       if (mounted.current) setCatalogError(error instanceof Error ? error.message : "无法读取模型目录，请重试。");
     } finally {
@@ -50,7 +54,7 @@ export function DiarizationSetup({ profile, onChange, onCommit, onBusyChange }: 
       }).catch(() => {});
     }
     const unsubscribe = api.models.onDownloadProgress((next) => {
-      if (DIARIZATION_SETUP_MODELS.some((model) => model.id === next.modelId)) setProgress(next);
+      if ([...DIARIZATION_SETUP_MODELS, DIARIZATION_TURN_MODEL].some((model) => model.id === next.modelId)) setProgress(next);
     });
     return () => { mounted.current = false; unsubscribe(); };
   }, [refreshCatalog]);
@@ -127,6 +131,23 @@ export function DiarizationSetup({ profile, onChange, onCommit, onBusyChange }: 
     onChange(next);
     if (commit) onCommit?.(next);
   };
+  /** 打开或关闭增强模型：没下载过就先下载。关掉只是不用，文件留着。 */
+  const setTurnModelInUse = (model: DownloadableModel, inUse: boolean) => run(async () => {
+    let path = inUse ? model.localPath : undefined;
+    if (inUse && !path) {
+      setProgress({ modelId: model.id, downloadedBytes: 0, totalBytes: model.sizeBytes, status: "preparing" });
+      try {
+        path = (await api.models.download(model.id)).path;
+      } catch (error) {
+        if (mounted.current) setProgress({ modelId: model.id, downloadedBytes: 0, totalBytes: model.sizeBytes, status: "error" });
+        throw error;
+      }
+    }
+    const saved = await api.models.save({ ...profileRef.current, options: { ...profileRef.current.options, turnModelPath: path } });
+    profileRef.current = saved;
+    onChange(saved);
+    await Promise.all([loadProfiles(), refreshCatalog()]);
+  });
   const missing = catalog.filter((model) => !profile.options[diarizationPathKey(diarizationSlotOf(model.id))]);
   const computeMode = profile.options.computeMode ?? "auto";
   const gpuStatusLabel = gpuDevice === "mps"
@@ -164,6 +185,20 @@ export function DiarizationSetup({ profile, onChange, onCommit, onBusyChange }: 
         </div>;
       })}
     </div>
+    {turnModel && !missing.length && (() => {
+      const current = progress?.modelId === turnModel.id && progress.status !== "ready" ? progress : null;
+      const percent = current?.totalBytes ? Math.min(100, Math.round(current.downloadedBytes / current.totalBytes * 100)) : 0;
+      const inUse = Boolean(profile.options.turnModelPath);
+      const label = busy && current?.status === "downloading" ? `${percent}%` : busy && current?.status === "verifying" ? "校验中" : current?.status === "error" ? "重试下载" : turnModel.installed ? "使用" : "下载并使用";
+      return <div className="download-model-card diarization-slot diarization-turn-model">
+        <div><strong>{turnModel.name}</strong><small>{turnModel.description}</small><span>可选 · {formatModelBytes(turnModel.sizeBytes)} · {turnModel.license}</span></div>
+        <div className="diarization-slot__actions">
+          {inUse && <span className="diarization-slot__ready"><CheckCircle size={15} />使用中</span>}
+          <button type="button" className="button button--small" disabled={busy} aria-label={inUse ? `停用${turnModel.name}` : `${label} ${turnModel.name}`} onClick={() => void setTurnModelInUse(turnModel, !inUse)}>{!inUse && <CloudArrowDown size={15} />}{inUse ? "停用" : label}</button>
+        </div>
+        {busy && current && <progress max="100" value={percent} aria-label={`${turnModel.name} 下载进度`} />}
+      </div>;
+    })()}
     {scan && <div className="local-model-list">{(["segmentation", "embedding"] as const).flatMap((slot) => scan[slot].map((file) => <button type="button" key={`${slot}:${file.path}`} disabled={busy} onClick={() => void run(() => applyFiles({ [slot]: file }))}><FolderOpen size={18} /><span><strong>{file.name}</strong><small>{slot === "segmentation" ? "分离模型" : "声纹模型"}</small></span></button>))}</div>}
     <label className="field">
       <span>计算设备</span>

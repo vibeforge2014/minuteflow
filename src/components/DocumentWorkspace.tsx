@@ -1,7 +1,7 @@
 import { SummaryProgress, type SummaryProgressState } from "./SummaryProgress";
 /**
  * 中央会议文档（工作区中栏）：自上而下依次是日期/参与者行、标题、
- * 会议目标、个人笔记（Tiptap 富文本 + Markdown 源码/预览三态 + .md 导入）、
+ * 议程、个人笔记（Tiptap 富文本 + Markdown 源码/预览三态 + .md 导入）、
  * 实时纪要（滚动要点，stale 提示与手动总结）、行动项表格、决策/问题/风险/下一步网格。
  * 笔记以 Markdown 为真源（notesMarkdown 优先），编辑器与纯文本 notes 双向同步；
  * 手动编辑过的纪要字段经 lockSummaryField 打锁，AI 重新生成时不会覆盖。
@@ -12,6 +12,7 @@ import {
   CaretRight,
   CheckCircle,
   CheckSquare,
+  ClockCounterClockwise,
   Eye,
   FileArrowUp,
   FileText,
@@ -29,7 +30,8 @@ import {
   Trash,
   WarningCircle,
   X,
-  XCircle
+  XCircle,
+  PaperPlaneTilt
 } from "@phosphor-icons/react";
 import { EditorState } from "@tiptap/pm/state";
 import { mergeSectionResult } from "../lib/meeting-merge";
@@ -37,17 +39,23 @@ import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
 import TurndownService from "turndown";
-import type { ImportJob, Meeting, ModelProfile, SummaryTemplateId } from "../types";
+import type { CarriedOverItem, ImportJob, Meeting, ModelProfile, SummaryRevision } from "../types";
 import { api } from "../lib/api";
 import { lockSummaryField, removeSummaryListItem, toggleSummaryLock } from "../lib/summary";
 import { displayParticipants } from "../lib/transcript";
-import { formatDuration, formatInterval } from "../lib/format";
+import { formatChatDate, formatDuration, formatInterval } from "../lib/format";
 import { markdownToHtml } from "../lib/markdown";
 import { useMeetingStore } from "../store/meetingStore";
 import { useMeetingRefine } from "../store/refineStore";
 import type { RecordingReadiness, WorkspaceStage } from "../lib/workspace";
 import { VisualSummaryView } from "./VisualSummaryView";
 import { TranscriptView, type TranscriptJump } from "./TranscriptPanel";
+import { Agenda } from "./Agenda";
+import { CarriedOverList } from "./CarriedOverList";
+import { SummaryRevisionsDialog } from "./SummaryRevisionsDialog";
+import { SummaryEditAdditions, SummaryEditBar, SummaryEditRow, SummaryEditsProvider, useEditSlots } from "./SummaryEdits";
+import { useEvidence, type EvidenceSource } from "../hooks/useEvidence";
+import { useSummaryEdits } from "../hooks/useSummaryEdits";
 import { MinutesOverview, MinutesSections, MinutesSource, type MinutesSourceJump } from "./MinutesSections";
 import { ImportProcessingMeta } from "./ImportProcessingMeta";
 import { canRetryTranscriptionGaps, describeReviewProcessing, isActiveImportJob, isRetryableImportJob } from "../lib/import-status";
@@ -55,10 +63,11 @@ import type { ContentChangeKind } from "../lib/content-motion";
 import type { LiveTranscriptionFailure } from "../services/recording";
 import { useEnteringItemIds, useSummaryContentMotion } from "../hooks/useContentMotion";
 import { useDialogFocus } from "../hooks/useDialogFocus";
-import { SUMMARY_TEMPLATES } from "../../shared/summary-templates.mjs";
 import { prefersReducedMotion, rememberMorphOrigin, withViewTransition } from "../lib/motion";
 import { ActionBoard, actionTransitionName, MinutesMetrics, MinutesStructure, MinutesVisualBoundary, type MinutesRevealTarget } from "./MinutesStructure";
+import { pageEvidenceFor } from "../../shared/meeting-pages.mjs";
 import { decisionEvidenceFor, questionEvidenceFor } from "../../shared/minutes-structure.mjs";
+import { isOpenAction } from "../../shared/follow-ups.mjs";
 
 interface DocumentWorkspaceProps {
   meeting: Meeting;
@@ -91,6 +100,11 @@ interface DocumentWorkspaceProps {
   onChange(meeting: Meeting): void;
   /** 长耗时请求的结果合并：updater 基于最新会议计算，避免覆盖请求期间的编辑。 */
   onPatch(id: string, updater: (current: Meeting) => Meeting): void;
+  /** 按人看这场会没做完的事；compose 直接写给大家。 */
+  onOpenTodos?(target: { person?: string; compose?: boolean }): void;
+  /** 打开另一场会议（「上次遗留」的来源）。 */
+  onOpenMeeting?(id: string): void;
+  onNotify(message: string, action?: { label: string; run(): void }): void;
   onStartRecording(): Promise<void>;
   onConfigureTranscription(): void;
   /** 实时转写连续失败（重试耗尽）：在转写视图顶部展示可操作的持久横幅。 */
@@ -110,9 +124,6 @@ interface DocumentWorkspaceProps {
   /** 仅用普通纪要重试视觉版。 */
   onRetryVisualSummary(): void;
   visualSummaryError?: string;
-  /** 纪要模板：只改归纳视角，不改纪要结构；生成前可选。 */
-  summaryTemplate: SummaryTemplateId;
-  onSummaryTemplateChange(template: SummaryTemplateId): void;
   summaryBusy: boolean;
   summaryProgress: SummaryProgressState | null;
   liveDocument: "notes" | "summary" | null;
@@ -142,6 +153,9 @@ export function DocumentWorkspace({
   onEmptyAction,
   onChange,
   onPatch,
+  onOpenTodos,
+  onOpenMeeting,
+  onNotify,
   onStartRecording,
   onConfigureTranscription,
   transcriptionFailure,
@@ -155,8 +169,6 @@ export function DocumentWorkspace({
   onCancelSummary,
   onRetryVisualSummary,
   visualSummaryError,
-  summaryTemplate,
-  onSummaryTemplateChange,
   summaryBusy,
   summaryProgress,
   liveDocument,
@@ -196,6 +208,7 @@ export function DocumentWorkspace({
   // 避免正在编辑普通纪要时字段突然消失。换会议/换阶段视为新上下文，重新自动选择。
   /** 会后文档头「更多」菜单：重新转录等低频维护动作收在这里，避免与主操作抢注意力。 */
   const [heroMenuOpen, setHeroMenuOpen] = useState(false);
+  const [revisionsOpen, setRevisionsOpen] = useState(false);
   const [regeneratingSectionIndex, setRegeneratingSectionIndex] = useState<number | null>(null);
   const [sectionRegenError, setSectionRegenError] = useState("");
   const heroMenuRef = useRef<HTMLDivElement>(null);
@@ -216,9 +229,25 @@ export function DocumentWorkspace({
   }, [heroMenuOpen]);
   useEffect(() => {
     setHeroMenuOpen(false);
+    setRevisionsOpen(false);
     setRegeneratingSectionIndex(null);
     setSectionRegenError("");
   }, [meeting.id]);
+
+  /** 整份换回某个版本。先落盘手头的编辑，被换下来的这份才会完整地留成一个版本。 */
+  const restoreSummary = async (next: Meeting["summary"]) => {
+    await useMeetingStore.getState().flushMeeting(meeting.id);
+    onPatch(meeting.id, (current) => ({ ...current, summary: { ...next, changedBy: "restore", updatedAt: new Date().toISOString() } }));
+  };
+  const restoreRevision = async (revision: SummaryRevision) => {
+    const replaced = meetingRef.current.summary;
+    setRevisionsOpen(false);
+    await restoreSummary(revision.summary);
+    onNotify("已恢复旧版纪要。", { label: "撤销", run: () => void restoreSummary(replaced) });
+  };
+  const summaryEdits = useSummaryEdits({ meeting, onPatch, onNotify, onUndo: (summary) => void restoreSummary(summary) });
+  const hasConclusions = Boolean(meeting.summary.keyPoints.length || summaryEdits.additions("keyPoints").length);
+  const visibleDetails = detailFields.filter(([key]) => meeting.summary[key].length || summaryEdits.additions(key).length);
 
   /** 局部重生成单个讨论议题章节，不覆盖其他章节与人工锁定项。 */
   const handleRegenerateSection = async (sectionIndex: number) => {
@@ -236,10 +265,18 @@ export function DocumentWorkspace({
   };
   /** 中央列视图：AI 纪要文档 / 转写。会前只展示文档（还没有转写内容）。 */
   const [workspaceView, setWorkspaceView] = useState<"document" | "transcript">("document");
-  // 会中固定展示转写，会前与会后默认展示文档。
-  useEffect(() => {
-    setWorkspaceView("document");
-  }, [meeting.id, stage]);
+  // 会中固定展示转写，会前与会后默认展示文档；带着引用跳过来的（问答、跨会议回答）直接打开转写。
+  // 在渲染期间调整，转场才能在同一次提交里找到目标段落。
+  const viewScope = `${meeting.id}:${stage}`;
+  // jump 只记处理过的最大序号：离开再回到同一场会议时，旧的跳转请求不会被当成新的。
+  const jumpNonce = minutesJump?.nonce ?? 0;
+  const [appliedView, setAppliedView] = useState({ scope: viewScope, jump: jumpNonce });
+  if (appliedView.scope !== viewScope || jumpNonce > appliedView.jump) {
+    const jumped = jumpNonce > appliedView.jump;
+    setAppliedView({ scope: viewScope, jump: Math.max(jumpNonce, appliedView.jump) });
+    if (jumped) setWorkspaceView("transcript");
+    else if (appliedView.scope !== viewScope) setWorkspaceView("document");
+  }
   /** 标签页切换：沿标签顺序方向滑动（纪要在左、转写在右），表达两者是并列的两页。 */
   const switchView = (next: "document" | "transcript") => {
     if (next === workspaceView) return;
@@ -336,10 +373,6 @@ export function DocumentWorkspace({
     setNoteMode("preview");
   };
 
-  /** 修改会议目标列表。 */
-  const setStringList = (key: "goals", values: string[]) =>
-    onChange({ ...meeting, [key]: values });
-
   /** 关键结论折叠阈值：超过后收起为前 5 条 +「展开全部」；会议进行中始终全量展示。 */
   const [keyPointsExpanded, setKeyPointsExpanded] = useState(false);
   const [actionLayout, setActionLayout] = useState<"list" | "board">("list");
@@ -360,7 +393,14 @@ export function DocumentWorkspace({
   ) => onChange({
     ...meeting,
     summary: lockSummaryField(
-      { ...meeting.summary, [key]: values, stale: false },
+      {
+        ...meeting.summary,
+        [key]: values,
+        // 画面出处按条目文字对应：改字时跟着改，标签不会因为手工润色而消失。
+        pageEvidence: meeting.summary.pageEvidence?.map((pair) => (
+          values.length === meeting.summary[key].length && pair.text === meeting.summary[key][lockedIndex] ? { ...pair, text: values[lockedIndex] } : pair)),
+        stale: false
+      },
       `${key}:${lockedIndex}`
     )
   });
@@ -407,10 +447,9 @@ export function DocumentWorkspace({
     onChange({ ...meeting, summary: removeSummaryListItem(meeting.summary, "keyPoints", index) });
 
   /** 关键结论回链：切到转写视图、定位并短暂高亮目标段落；有音频时同时请求播放器跳转。 */
-  const jumpToTranscript: MinutesSourceJump = (ms, segmentId) => {
+  const jumpToTranscript: MinutesSourceJump = (ms, segmentId, from) => {
     if (splitWorkspace) onCloseLiveDocument();
-    else setWorkspaceView("transcript");
-    onJumpToMinutesSource(ms, segmentId);
+    onJumpToMinutesSource(ms, segmentId, from);
   };
 
   /** 结构视图 → 文字纪要：滚到对应位置并短暂高亮，让用户看清「这个节点就是这一段」。 */
@@ -430,9 +469,37 @@ export function DocumentWorkspace({
       window.setTimeout(() => element.classList.remove("is-revealed"), 1600);
     });
   };
-  const evidenceSource = (segmentId?: string) => {
-    const segment = segmentId ? meeting.transcript.find((item) => item.id === segmentId && item.status === "final") : undefined;
-    return segment ? { ms: segment.startMs, segmentId: segment.id } : undefined;
+  const evidence = useEvidence(meeting.transcript);
+  /** 决策和未决问题可追溯到发言，其余列表按文字找画面。 */
+  const itemSource = (key: string, value: string) =>
+    evidence((key === "decisions" && decisionEvidenceFor(meeting.summary, value))
+      || (key === "openQuestions" && questionEvidenceFor(meeting.summary, value))
+      || pageEvidenceFor(meeting.summary, value));
+
+  /**
+   * 「上次遗留」标为完成 / 撤销：行动项同时写回上一场会议（并锁定，重新生成时不被覆盖），
+   * 未决问题只在这里记下。
+   */
+  const resolveCarriedOver = (item: CarriedOverItem, resolved: boolean) => {
+    const from = meeting.summary.carriedOverFrom;
+    if (item.kind === "action" && from) {
+      onPatch(from.id, (previous) => (previous.summary.actionItems.some((action) => action.id === item.id) ? {
+        ...previous,
+        summary: lockSummaryField({
+          ...previous.summary,
+          actionItems: previous.summary.actionItems.map((action) => action.id === item.id
+            ? { ...action, done: resolved, status: resolved ? "done" : "todo" }
+            : action)
+        }, `action:${item.id}`)
+      } : previous));
+    }
+    onPatch(meeting.id, (current) => ({
+      ...current,
+      summary: {
+        ...current.summary,
+        carriedOver: current.summary.carriedOver?.map((entry) => entry.id === item.id ? { ...entry, resolved } : entry)
+      }
+    }));
   };
 
   /** 更新单个行动项字段；手动改动即锁定该行动项（`action:<id>`），防止 AI 重算时丢失。 */
@@ -442,7 +509,7 @@ export function DocumentWorkspace({
       summary: lockSummaryField({
         ...meeting.summary,
         actionItems: meeting.summary.actionItems.map((item) =>
-          item.id === id ? { ...item, ...patch } : item)
+          item.id === id ? { ...item, ...patch, ...("owner" in patch ? { ownerSpeakerId: undefined } : {}) } : item)
       }, `action:${id}`)
     });
 
@@ -605,28 +672,12 @@ export function DocumentWorkspace({
               {!splitWorkspace && !processingStatus && (summaryBusy ? (
                 <button className="button button--secondary" onClick={onCancelSummary}><XCircle size={16} />取消生成</button>
               ) : summaryView === "normal" ? (
-                <>
-                  <label className="review-hero__template" title="模板只改变归纳视角（先看什么、怎么写行动项），纪要结构与编辑方式不变">
-                    <span>纪要模板</span>
-                    <select
-                      value={summaryTemplate}
-                      aria-label="选择纪要模板"
-                      onChange={(event) => onSummaryTemplateChange(event.target.value as SummaryTemplateId)}
-                    >
-                      {SUMMARY_TEMPLATES.map((template) => (
-                        <option key={template.id} value={template.id} title={template.description}>
-                          {template.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <button
-                    className={`button ${meeting.summary.stale || !hasOrdinarySummary ? "button--primary" : "button--secondary review-hero__generate"}`}
-                    onClick={onGenerateSummary}
-                  >
-                    <ArrowClockwise size={16} />{meeting.summary.stale ? "更新纪要" : hasOrdinarySummary ? "重新生成纪要" : "生成最终纪要"}
-                  </button>
-                </>
+                <button
+                  className={`button ${meeting.summary.stale || !hasOrdinarySummary ? "button--primary" : "button--secondary review-hero__generate"}`}
+                  onClick={onGenerateSummary}
+                >
+                  <ArrowClockwise size={16} />{meeting.summary.stale ? "更新纪要" : hasOrdinarySummary ? "重新生成纪要" : "生成最终纪要"}
+                </button>
               ) : null)}
               {!processingStatus && !summaryBusy && summaryView === "normal" && (hasOrdinarySummary || onRetranscribe) && (
                 <div className="review-hero__more" ref={heroMenuRef}>
@@ -644,6 +695,9 @@ export function DocumentWorkspace({
                     <div className="review-hero__menu" role="menu" aria-label="更多纪要操作">
                       {hasOrdinarySummary && <button role="menuitem" onClick={() => { setHeroMenuOpen(false); onRefineKeyPoints(); }}>
                         <Sparkle size={14} />仅更新关键结论
+                      </button>}
+                      {hasOrdinarySummary && <button role="menuitem" onClick={() => { setHeroMenuOpen(false); setRevisionsOpen(true); }}>
+                        <ClockCounterClockwise size={14} />纪要版本
                       </button>}
                       {onRetranscribe && <button role="menuitem" onClick={() => { setHeroMenuOpen(false); onRetranscribe(); }}>
                         <ArrowClockwise size={14} />重新转录
@@ -670,12 +724,8 @@ export function DocumentWorkspace({
           </div>
         )}
 
-        <DocumentSection kind="goals" icon={<Target size={20} weight="duotone" />} title="会议目标">
-          <EditableList
-            values={meeting.goals}
-            placeholder="添加会议目标"
-            onChange={(values) => setStringList("goals", values)}
-          />
+        <DocumentSection kind="goals" icon={<Target size={20} weight="duotone" />} title="议程">
+          <Agenda meeting={meeting} stage={stage} onChange={onChange} onJumpToSource={jumpToTranscript} />
         </DocumentSection>
 
         <DocumentSection kind="notes" icon={<NotePencil size={20} weight="duotone" />} title="我的记录">
@@ -738,9 +788,13 @@ export function DocumentWorkspace({
           )}
         </DocumentSection>
 
-        {meeting.summary.overview && summaryView === "normal" && (
-          <MinutesOverview text={meeting.summary.overview} />
+        {stage === "review" && summaryView === "normal" && hasOrdinarySummary && !summaryBusy && !processingStatus && (
+          <SummaryEditBar edits={summaryEdits} />
         )}
+        {meeting.summary.overview && summaryView === "normal" && (
+          <MinutesOverview text={meeting.summary.overview} edit={summaryEdits.editFor("overview", meeting.summary.overview)} />
+        )}
+        <SummaryEditAdditions field="overview" showField />
         {stage === "review" && summaryView === "normal" && hasOrdinarySummary && (
           <MinutesVisualBoundary key={`structure-${meeting.summary.updatedAt ?? ""}`} label="会议结构">
             <MinutesStructure
@@ -752,10 +806,10 @@ export function DocumentWorkspace({
             />
           </MinutesVisualBoundary>
         )}
-        <DocumentSection
+        {(hasConclusions || !hasOrdinarySummary || verification || meeting.summary.stale || summaryBusy) && <DocumentSection
           kind="summary"
           icon={<FileText size={20} weight="duotone" />}
-          title={stage === "live" ? "会议进展" : "关键结论"}
+          title={stage === "live" ? "会议进展" : hasConclusions ? "关键结论" : "AI 纪要"}
           badge={
             <span className="summary-badge-group">
               <span className={`summary-cadence ${hasOrdinarySummary ? "" : "is-empty"} ${stage === "live" && summaryBusy ? "is-generating" : ""}`}>
@@ -763,9 +817,6 @@ export function DocumentWorkspace({
                   ? meeting.summary.generationMode === "local" ? "本机基础归纳" : "AI 自动整理"
                   : "尚未生成"}{stage === "live" ? ` · 约每 ${formatInterval(summaryIntervalSeconds)}` : ""}
               </span>
-              {stage !== "live" && meeting.summary.detectedMeetingType && meeting.summary.detectedMeetingType !== "通用会议" && (
-                <span className="summary-meta-pill" title="系统自动识别的会议类型">{meeting.summary.detectedMeetingType}</span>
-              )}
               {verification && (
                 <span className={`summary-meta-pill${verified ? " summary-meta-pill--verified" : ""}`}
                   title={verification.verified ? `对照${verification.partial ? "转写摘录" : "完整转写"}，修订 ${verification.issuesFixed} 项` : undefined}>
@@ -797,7 +848,9 @@ export function DocumentWorkspace({
           ) : meeting.summary.keyPoints.length ? (
             (() => {
               const KEY_POINT_FOLD_LIMIT = 5;
+              // 有待接受的修改时全部展开，折叠区里的那几条才看得见。
               const folded = stage !== "live" && !keyPointsExpanded
+                && !summaryEdits.pending.some((edit) => edit.field === "keyPoints")
                 && meeting.summary.keyPoints.length > KEY_POINT_FOLD_LIMIT;
               const visibleKeyPoints = folded
                 ? meeting.summary.keyPoints.slice(0, KEY_POINT_FOLD_LIMIT)
@@ -809,6 +862,8 @@ export function DocumentWorkspace({
                     const timeMs = meeting.summary.keyPointTimes?.[index];
                     const headline = meeting.summary.keyPointHeadlines?.[index] ?? null;
                     const isAddingRow = index === addingKeyPointIndex;
+                    const edit = summaryEdits.editFor("keyPoints", item);
+                    if (edit) return edit.before[0].text === item.trim() ? <SummaryEditRow key={`kp-${index}`} edit={edit} /> : null;
                     return (
                       <div
                         key={`kp-${index}`}
@@ -875,7 +930,7 @@ export function DocumentWorkspace({
                           )}
                         />
                         </div>
-                        <MinutesSource ms={timeMs} onJump={jumpToTranscript} />
+                        <MinutesSource source={itemSource("keyPoints", item) ?? (typeof timeMs === "number" ? { ms: timeMs } : undefined)} statement={item} onJump={jumpToTranscript} />
                         <div className="summary-point__actions">
                           <button
                             className={`icon-button summary-lock ${locked ? "is-locked" : ""}`}
@@ -903,6 +958,7 @@ export function DocumentWorkspace({
                       </div>
                     );
                   })}
+                  <SummaryEditAdditions field="keyPoints" />
                   <button className="summary-point-add" onClick={addKeyPoint}>
                     <Plus size={13} />添加结论
                   </button>
@@ -918,13 +974,8 @@ export function DocumentWorkspace({
                 </div>
               );
             })()
-          ) : (
-            <div className="section-empty-row">
-              <span>还没有关键结论。</span>
-              <button className="text-button" onClick={addKeyPoint}><Plus size={13} />手动添加</button>
-            </div>
-          )}
-        </DocumentSection>
+          ) : <SummaryEditAdditions field="keyPoints" />}
+        </DocumentSection>}
 
         {stage === "review" && summaryView === "normal" && (
           <MinutesVisualBoundary key={`metrics-${meeting.summary.updatedAt ?? ""}`} label="关键数据">
@@ -941,14 +992,41 @@ export function DocumentWorkspace({
               onRegenerateSection={stage === "review" && !summaryBusy ? handleRegenerateSection : undefined}
               regeneratingIndex={regeneratingSectionIndex}
             />
+            <SummaryEditAdditions field="sections" showField />
           </>
         )}
-        {meeting.summary.actionItems.length > 0 ? <DocumentSection
+        {summaryView === "normal" && Boolean(meeting.summary.carriedOver?.length) && (
+          <DocumentSection
+            kind="carried"
+            icon={<ClockCounterClockwise size={20} weight="duotone" />}
+            title="上次遗留"
+            action={meeting.summary.carriedOverFrom && onOpenMeeting && (
+              <button
+                className="text-button carried-over__source"
+                title={`打开「${meeting.summary.carriedOverFrom.title}」`}
+                onClick={() => onOpenMeeting(meeting.summary.carriedOverFrom!.id)}
+              >
+                {formatChatDate(meeting.summary.carriedOverFrom.scheduledAt)} · {meeting.summary.carriedOverFrom.title}
+              </button>
+            )}
+          >
+            <CarriedOverList
+              items={meeting.summary.carriedOver!}
+              transcript={meeting.transcript}
+              onJump={jumpToTranscript}
+              onResolve={resolveCarriedOver}
+            />
+          </DocumentSection>
+        )}
+        {meeting.summary.actionItems.length > 0 || summaryEdits.additions("actionItems").length > 0 ? <DocumentSection
           kind="actions"
           icon={<CheckSquare size={20} weight="duotone" />}
           title="行动项"
-          action={stage === "review" && meeting.summary.actionItems.length > 1 ? (
-            <div className="minutes-segmented" role="group" aria-label="行动项显示方式">
+          action={stage === "review" ? <div className="document-section__actions">
+            {onOpenTodos && meeting.summary.actionItems.some(isOpenAction) && (
+              <button type="button" className="text-button" onClick={() => onOpenTodos({ compose: true })}><PaperPlaneTilt size={14} />写给大家</button>
+            )}
+            {meeting.summary.actionItems.length > 1 && <div className="minutes-segmented" role="group" aria-label="行动项显示方式">
               {([["list", "列表"], ["board", "按负责人"]] as const).map(([layout, label]) => (
                 <button
                   key={layout}
@@ -961,16 +1039,17 @@ export function DocumentWorkspace({
                   {label}
                 </button>
               ))}
-            </div>
-          ) : undefined}
+            </div>}
+          </div> : undefined}
         >
-          {stage === "review" && actionLayout === "board" && meeting.summary.actionItems.length > 1 ? (
+          {stage === "review" && actionLayout === "board" && meeting.summary.actionItems.length > 1 && !summaryEdits.pending.some((edit) => edit.field === "actionItems") ? (
             <MinutesVisualBoundary label="待办看板">
               <ActionBoard
                 items={meeting.summary.actionItems}
                 transcript={meeting.transcript}
                 onJump={jumpToTranscript}
                 onToggleDone={(item) => updateAction(item.id, { done: !item.done, status: !item.done ? "done" : "todo" })}
+                onOpenPerson={onOpenTodos && ((person) => onOpenTodos({ person }))}
               />
             </MinutesVisualBoundary>
           ) : <div className="action-table">
@@ -979,7 +1058,8 @@ export function DocumentWorkspace({
             </div>
             {meeting.summary.actionItems.map((item) => {
               const actionLocked = meeting.summary.manualLocks?.includes(`action:${item.id}`) ?? false;
-              const source = meeting.transcript.find((segment) => segment.status === "final" && item.evidenceSegmentIds?.includes(segment.id));
+              const edit = summaryEdits.pending.find((candidate) => candidate.field === "actionItems" && candidate.before.some(({ id }) => id === item.id));
+              if (edit) return edit.before[0].id === item.id ? <SummaryEditRow key={item.id} edit={edit} /> : null;
               return (
               <div
                 data-action-vt
@@ -1004,7 +1084,7 @@ export function DocumentWorkspace({
                       onChange={(event) => updateAction(item.id, { title: event.target.value })}
                     />
                   </label>
-                  <MinutesSource ms={source?.startMs} segmentId={source?.id} onJump={jumpToTranscript} />
+                  <MinutesSource source={evidence(item.evidenceSegmentIds)} statement={item.title} onJump={jumpToTranscript} />
                 </div>
                 <input aria-label="负责人" value={item.owner} onChange={(event) => updateAction(item.id, { owner: event.target.value })} />
                 <input aria-label="截止时间" value={item.dueDate} onChange={(event) => updateAction(item.id, { dueDate: event.target.value })} />
@@ -1035,19 +1115,19 @@ export function DocumentWorkspace({
               </div>
               );
             })}
+            <SummaryEditAdditions field="actionItems" />
             <button className="text-button action-add" onClick={addActionItem}>
               <Plus size={14} />添加行动项
             </button>
           </div>}
         </DocumentSection> : null}
 
-        {detailFields.some(([key]) => meeting.summary[key].length > 0) && (
-          <DocumentSection kind="details" icon={<CheckSquare size={20} weight="duotone" />} title="决策、问题与下一步">
+        {visibleDetails.length > 0 && (
+          <DocumentSection kind="details" icon={<CheckSquare size={20} weight="duotone" />} title="">
             <div className="summary-detail-grid">
-              {detailFields.filter(([key]) => meeting.summary[key].length > 0).map(([key, label]) => (
+              {visibleDetails.map(([key, label]) => (
                 <EditableSummaryList key={key} title={label} values={meeting.summary[key]} field={key}
-                  sourceFor={key === "decisions" ? (value) => evidenceSource(decisionEvidenceFor(meeting.summary, value))
-                    : key === "openQuestions" ? (value) => evidenceSource(questionEvidenceFor(meeting.summary, value)) : undefined} onJump={jumpToTranscript}
+                  sourceFor={(value) => itemSource(key, value)} onJump={jumpToTranscript}
                   motionKinds={summaryMotion.lists[key]} locks={meeting.summary.manualLocks} lockKey={key}
                   onToggleLock={(field) => onChange({ ...meeting, summary: toggleSummaryLock(meeting.summary, field) })}
                   onChange={(values, index) => setSummaryList(key, values, index)} />
@@ -1055,10 +1135,11 @@ export function DocumentWorkspace({
             </div>
           </DocumentSection>
         )}
-        {stage !== "prepare" && (!meeting.summary.actionItems.length || emptyDetailFields.length > 0) && (
+        {stage !== "prepare" && (!hasConclusions || !meeting.summary.actionItems.length || emptyDetailFields.length > 0) && (
           <details className="minutes-add">
             <summary>补充纪要</summary>
             <div>
+              {!hasConclusions && <button className="text-button" onClick={addKeyPoint}>添加关键结论</button>}
               {!meeting.summary.actionItems.length && <button className="text-button" onClick={addActionItem}>添加行动项</button>}
               {emptyDetailFields.map(([key, label]) => (
                 <button className="text-button" key={key} onClick={() => setSummaryList(key, [`新的${label}`], 0)}>添加{label}</button>
@@ -1070,7 +1151,14 @@ export function DocumentWorkspace({
   );
 
   return (
+    <SummaryEditsProvider value={{ edits: summaryEdits, onJump: jumpToTranscript }}>
     <div className="document-scroll">
+      <SummaryRevisionsDialog
+        open={revisionsOpen}
+        meeting={meeting}
+        onClose={() => setRevisionsOpen(false)}
+        onRestore={(revision) => void restoreRevision(revision)}
+      />
       {showViewSwitch && (
         <div className="workspace-view-switch-band">
           <div className="workspace-view-switch" role="tablist" aria-label="中央工作区内容" onKeyDown={handleWorkspaceTabKeyDown}>
@@ -1149,6 +1237,7 @@ export function DocumentWorkspace({
         </div>
       )}
     </div>
+    </SummaryEditsProvider>
   );
 }
 
@@ -1171,7 +1260,7 @@ function EditableSummaryList({
   title: string;
   values: string[];
   field: string;
-  sourceFor?(value: string): { ms: number; segmentId: string } | undefined;
+  sourceFor(value: string): EvidenceSource | undefined;
   onJump: MinutesSourceJump;
   motionKinds: ContentChangeKind[];
   locks?: string[];
@@ -1180,11 +1269,14 @@ function EditableSummaryList({
   onChange(values: string[], lockedIndex: number): void;
 }) {
   const enteringRows = useEnteringItemIds(`summary-detail:${title}`, values.map((_, index) => String(index)));
+  const { editFor, additions } = useEditSlots();
   return (
     <div className="summary-detail" data-summary-detail={field}>
       <h3>{title}</h3>
       {values.length ? values.map((value, index) => {
         const locked = locks?.includes(`${lockKey}:${index}`) ?? false;
+        const edit = editFor(lockKey, value);
+        if (edit) return edit.before[0].text === value.trim() ? <SummaryEditRow key={`${title}-${index}`} edit={edit} /> : null;
         return (
           <div
             className={`summary-detail-row ${enteringRows.has(String(index)) || motionKinds[index] === "added" ? "content-motion-enter" : motionKinds[index] === "updated" ? "content-motion-update" : ""}`}
@@ -1200,10 +1292,7 @@ function EditableSummaryList({
                 index
               )}
             />
-            {sourceFor && (() => {
-              const source = sourceFor(value);
-              return source ? <MinutesSource ms={source.ms} segmentId={source.segmentId} onJump={onJump} /> : null;
-            })()}
+            <MinutesSource source={sourceFor(value)} statement={value} onJump={onJump} />
             <button
               className={`icon-button summary-lock ${locked ? "is-locked" : ""}`}
               aria-label={locked ? `解除锁定这条${title}` : `锁定这条${title}`}
@@ -1214,7 +1303,8 @@ function EditableSummaryList({
             </button>
           </div>
         );
-      }) : <span>暂无</span>}
+      }) : !additions(lockKey).length && <span>暂无</span>}
+      <SummaryEditAdditions field={lockKey} />
       <button
         className="text-button summary-detail__add"
         onClick={() => onChange([...values, `新的${title}`], values.length)}
@@ -1234,7 +1324,7 @@ function DocumentSection({
   action,
   children
 }: {
-  kind: "goals" | "notes" | "summary" | "actions" | "details";
+  kind: "goals" | "notes" | "summary" | "carried" | "actions" | "details";
   icon: React.ReactNode;
   title: string;
   badge?: React.ReactNode;
@@ -1243,71 +1333,12 @@ function DocumentSection({
 }) {
   return (
     <section className={`document-section document-section--${kind}`}>
-      <header>
+      {title && <header>
         <div className="document-section__title">{icon}<h2>{title}</h2>{badge}</div>
         {action}
-      </header>
+      </header>}
       {children}
     </section>
-  );
-}
-
-/**
- * 逐行编辑的字符串列表（会议目标用）：
- * 行内回车在下方插入空行、空行退格删除该行，底部输入框回车/失焦追加新项。
- */
-function EditableList({
-  values,
-  placeholder,
-  onChange
-}: {
-  values: string[];
-  placeholder: string;
-  onChange(values: string[]): void;
-}) {
-  const [draft, setDraft] = useState("");
-  const commit = () => {
-    const trimmed = draft.trim();
-    if (trimmed) {
-      onChange([...values, trimmed]);
-      setDraft("");
-    }
-  };
-  return (
-    <ul className="editable-list">
-      {values.map((value, index) => (
-        <li key={`el-${index}`}>
-          <input
-            value={value}
-            onChange={(event) => onChange(values.map((item, itemIndex) => itemIndex === index ? event.target.value : item))}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                onChange([...values.slice(0, index + 1), "", ...values.slice(index + 1)]);
-              }
-              if (event.key === "Backspace" && !value && values.length > 1) {
-                event.preventDefault();
-                onChange(values.filter((_, itemIndex) => itemIndex !== index));
-              }
-            }}
-          />
-        </li>
-      ))}
-      <li className="editable-list__add">
-        <input
-          value={draft}
-          placeholder={placeholder}
-          onChange={(event) => setDraft(event.target.value)}
-          onBlur={commit}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              commit();
-            }
-          }}
-        />
-      </li>
-    </ul>
   );
 }
 

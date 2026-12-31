@@ -9,6 +9,8 @@ vi.mock("../src/components/TranscriptPanel", () => ({
   formatTranscriptTime: (ms: number) => `${String(Math.floor(ms / 60_000)).padStart(2, "0")}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`
 }));
 
+vi.mock("../src/lib/api", () => ({ api: {} }));
+
 describe("MinutesSections guards model output", () => {
   it("skips null chapters, null points and broken tables instead of crashing the page", () => {
     const transcript = [{ id: "s1", startMs: 61_000, endMs: 62_000, speakerName: "甲", text: "x", status: "final" }] as TranscriptSegment[];

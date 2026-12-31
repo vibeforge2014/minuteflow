@@ -1,0 +1,152 @@
+{
+ "description": "会上用例（虚构）：把会议播到 25%、50%、75%、100% 各更新一次纪要，看议程进展和「还差几项」对不对；再问「最近几分钟说了什么」。转写取自 eval/summary/long.json，store-opening 是另写的一场，专门有几件没人认领、没有期限的事。",
+ "cases": [
+  {
+   "id": "store-opening",
+   "title": "新店开业筹备会",
+   "participants": ["沈岚", "赵阳", "方琪", "罗敏"],
+   "lines": [
+    ["沈岚", "人齐了，今天过五件事：开业日期、装修进度、招人、开业活动，还有消防验收。"],
+    ["方琪", "我先问一句，停车场那边签了没有？"],
+    ["沈岚", "签了，上周五签的，五十个车位。"],
+    ["赵阳", "装修这边，地面和墙面完了，灯具还差一批，二十六号到货。"],
+    ["赵阳", "灯到了以后装两天，二十八号能收尾。"],
+    ["沈岚", "好，装修二十八号收尾，就按这个来。"],
+    ["罗敏", "后厨的排烟管道还要再检查一遍，上次试机有点漏风。"],
+    ["沈岚", "嗯，这个得有人去看。"],
+    ["赵阳", "灯具的尾款供应商在催，三万二，得赶紧付。"],
+    ["沈岚", "行，尾款要付，回头看谁去走流程。"],
+    ["罗敏", "招人这块，计划招十二个，现在到了七个。"],
+    ["沈岚", "还差五个，什么时候能齐？"],
+    ["罗敏", "这个我现在说不准，要看周末那场招聘会来多少人。"],
+    ["沈岚", "行，那先记着。"],
+    ["方琪", "开业活动我有两个想法，一个是充三百送五十，一个是前一百名送保温杯。"],
+    ["赵阳", "保温杯一百个大概要四千块，来得及订吗？"],
+    ["沈岚", "消防验收等会儿单独说，先把活动定了。"],
+    ["方琪", "来得及，供应商说五天。"],
+    ["沈岚", "那就送保温杯，充值的不做。"],
+    ["方琪", "好，保温杯我来订，二十五号之前下单。"],
+    ["沈岚", "说开业日期。原来想一月二号，现在大家怎么看？"],
+    ["罗敏", "如果一月二号开，人可能不够，我建议往后放一周。"],
+    ["方琪", "活动物料也是，晚一周更稳。"],
+    ["沈岚", "那一月九号，大家有问题吗？"],
+    ["赵阳", "我这边没问题。"],
+    ["沈岚", "好，开业定一月九号。"],
+    ["赵阳", "消防报验材料还缺一张喷淋图，设计院没给。"],
+    ["沈岚", "谁去跟设计院要？"],
+    ["赵阳", "我去要，明天给大家回话。"],
+    ["罗敏", "试营业要不要做？"],
+    ["沈岚", "试营业先不定，看消防什么时候过。"],
+    ["方琪", "门口的招牌要重新做，旧的地址写错了。"],
+    ["沈岚", "对，这个要重做，罗敏你盯一下。"],
+    ["罗敏", "好，我来盯。"],
+    ["赵阳", "消防那边最快一月四号能来现场验收。"],
+    ["沈岚", "那就约一月四号。"],
+    ["方琪", "开业当天的值班表也得排，店员和收银都要有人。"],
+    ["沈岚", "嗯，这个开业前一天必须排好，谁来排再说。"],
+    ["罗敏", "那没别的了。"],
+    ["沈岚", "行，散会。"]
+   ],
+   "agenda": [
+    {"text": "开业日期", "at": [["pending"], ["pending"], ["settled"], ["settled"]]},
+    {"text": "装修进度", "at": [["discussed", "settled"], ["discussed", "settled"], ["discussed", "settled"], ["discussed", "settled"]]},
+    {"text": "招人", "at": [["pending"], ["discussed"], ["discussed"], ["discussed"]]},
+    {"text": "开业活动", "at": [["pending"], ["settled"], ["settled"], ["settled"]]},
+    {"text": "消防验收", "at": [["pending"], ["pending"], ["discussed"], ["discussed", "settled"]]},
+    {"text": "员工宿舍", "at": [["pending"], ["pending"], ["pending"], ["pending"]]}
+   ],
+   "actions": [
+    {"all": [["排烟", "管道"]], "from": 7, "owner": null, "due": null},
+    {"all": [["尾款"]], "from": 9, "owner": null, "due": null},
+    {"all": [["保温杯"]], "from": 20, "owner": 20, "who": "方琪", "due": 20},
+    {"all": [["喷淋"]], "from": 27, "owner": 29, "who": "赵阳", "due": 29},
+    {"all": [["招牌"]], "from": 32, "owner": 33, "who": "罗敏", "due": null},
+    {"all": [["值班"]], "from": 37, "owner": null, "due": 38}
+   ],
+   "questions": [
+    {"all": [["招", "人员", "到岗", "店员"], ["什么时候", "何时", "时间", "到齐", "招满", "招齐", "到位"]], "open": [1, 2, 3], "closed": []},
+    {"all": [["试营业"]], "open": [3], "closed": []},
+    {"all": [["停车"]], "open": [], "closed": [0, 1, 2, 3]},
+    {"all": [["保温杯"], ["来得及", "订"]], "open": [], "closed": [1, 2, 3]}
+   ],
+   "recent": [
+    {"after": 20, "minutes": 2, "has": [{"all": [["保温杯"]]}, {"all": [["招", "人"], ["7", "12", "5"]]}], "outside": [{"all": [["停车"]]}, {"all": [["排烟", "管道"]]}, {"all": [["尾款"]]}]},
+    {"after": 40, "minutes": 2, "has": [{"all": [["招牌"]]}, {"all": [["1月4"]]}, {"all": [["值班"]]}], "outside": [{"all": [["保温杯"]]}, {"all": [["招聘会"]]}]}
+   ]
+  },
+  {
+   "id": "badge-launch",
+   "from": "long",
+   "agenda": [
+    {"text": "定发布时间", "at": [["settled"], ["discussed", "settled"], ["settled"], ["settled"]]},
+    {"text": "定价", "at": [["discussed"], ["discussed"], ["discussed"], ["settled"]]},
+    {"text": "推广预算", "at": [["discussed"], ["discussed"], ["discussed"], ["settled"]]},
+    {"text": "首发赠品", "at": [["pending"], ["pending"], ["pending"], ["discussed"]]},
+    {"text": "海外版", "at": [["pending"], ["discussed"], ["discussed"], ["discussed"]]},
+    {"text": "客服排班", "at": [["pending"], ["pending"], ["pending"], ["pending"]]}
+   ],
+   "actions": [
+    {"all": [["补充材料"]], "from": 26, "owner": 26, "who": "周敏", "due": 27},
+    {"all": [["固件"]], "from": 28, "owner": 28, "who": "陈涛", "due": 28},
+    {"all": [["退换货", "退货"]], "from": 44, "owner": null, "due": 44}
+   ],
+   "questions": [
+    {"all": [["电池", "毫安时"]], "open": [0, 1], "closed": [2, 3]}
+   ],
+   "recent": [
+    {"after": 24, "minutes": 2, "has": [{"all": [["认证", "核准", "拿证"]]}, {"all": [["24"]]}], "outside": [{"all": [["399"]]}, {"all": [["电池", "毫安时"]]}]},
+    {"after": 48, "minutes": 2, "has": [{"all": [["60万"]]}, {"all": [["退换货"]]}], "outside": [{"all": [["429"]]}, {"all": [["挂绳"]]}]}
+   ]
+  },
+  {
+   "id": "quarter-review",
+   "from": "long",
+   "agenda": [
+    {"text": "各单位四季度完成情况", "at": [["discussed", "settled"], ["discussed", "settled"], ["discussed", "settled"], ["discussed", "settled"]]},
+    {"text": "超期应收款催收", "at": [["pending"], ["discussed", "settled"], ["settled"], ["settled"]]},
+    {"text": "东莞招聘", "at": [["pending"], ["pending", "discussed"], ["settled"], ["settled"]]},
+    {"text": "佛山和东莞合并", "at": [["pending"], ["pending"], ["discussed"], ["discussed"]]},
+    {"text": "差旅标准", "at": [["pending"], ["pending"], ["pending"], ["settled"]]},
+    {"text": "年会安排", "at": [["pending"], ["pending"], ["pending"], ["pending"]]}
+   ],
+   "actions": [
+    {"all": [["催收"]], "from": 24, "owner": 24, "who": "刘倩", "due": 24},
+    {"all": [["销售"], ["招"]], "from": 29, "owner": 29, "who": "郑洁", "due": 29},
+    {"all": [["阶梯价"]], "from": 44, "owner": 44, "who": "孙浩", "due": "any"}
+   ],
+   "questions": [
+    {"all": [["差旅"]], "open": [], "closed": [3]},
+    {"all": [["毛利", "底线"], ["多少"]], "open": [], "closed": [3]}
+   ],
+   "recent": [
+    {"after": 23, "minutes": 2, "has": [{"all": [["680万"]]}, {"all": [["应收"]]}], "outside": [{"all": [["1980"]]}, {"all": [["压价"]]}]},
+    {"after": 46, "minutes": 2, "has": [{"all": [["550", "五百五", "五百五一晚"]]}, {"all": [["阶梯"]]}, {"all": [["24%"]]}], "outside": [{"all": [["合并"]]}, {"all": [["15%"]]}]}
+   ]
+  },
+  {
+   "id": "db-migration",
+   "from": "long",
+   "agenda": [
+    {"text": "选定迁移方案", "at": [["discussed", "settled"], ["settled"], ["settled"], ["settled"]]},
+    {"text": "切换时间", "at": [["pending"], ["pending", "discussed"], ["settled"], ["settled"]]},
+    {"text": "回滚标准", "at": [["pending"], ["pending"], ["settled"], ["settled"]]},
+    {"text": "历史数据归档", "at": [["pending"], ["pending"], ["pending"], ["discussed", "settled"]]},
+    {"text": "报表任务", "at": [["pending"], ["pending"], ["pending"], ["discussed"]]},
+    {"text": "安全审计", "at": [["pending"], ["pending"], ["pending"], ["pending"]]}
+   ],
+   "actions": [
+    {"all": [["对账工具", "对账脚本"]], "from": 32, "owner": 33, "who": "罗成", "due": 33},
+    {"all": [["合同"]], "from": 36, "owner": 36, "who": "蒋薇", "due": 37},
+    {"all": [["报表"]], "from": 45, "owner": null, "due": null}
+   ],
+   "questions": [
+    {"all": [["商家"], ["查"]], "open": [], "closed": [2, 3]},
+    {"all": [["什么时候", "何时"], ["切"]], "open": [], "closed": [2, 3]}
+   ],
+   "recent": [
+    {"after": 24, "minutes": 2, "has": [{"all": [["托管"]]}, {"all": [["3个月"]]}], "outside": [{"all": [["16个库", "十六个库"]]}, {"all": [["工单"]]}]},
+    {"after": 47, "minutes": 2, "has": [{"all": [["报表"]]}, {"all": [["归档", "历史数据"]]}], "outside": [{"all": [["100毫秒"]]}, {"all": [["合同"]]}]}
+   ]
+  }
+ ]
+}

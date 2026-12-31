@@ -1,10 +1,16 @@
 import { useState } from "react";
 import { SummaryProgress, type SummaryProgressState } from "./SummaryProgress";
-import { ArrowClockwise, CheckCircle, ListChecks, Question, WarningCircle, ArrowRight, PencilSimple, X } from "@phosphor-icons/react";
+import { ArrowClockwise, CaretRight, CheckCircle, ListChecks, PencilSimple, Plus, Question, WarningCircle, ArrowRight, X } from "@phosphor-icons/react";
 import type { ImportJob, Meeting, ModelProfile } from "../types";
 import { hasUnassignedImportSpeakers, isActiveImportJob } from "../lib/import-status";
+import { useEvidence } from "../hooks/useEvidence";
+import { useLiveRevisions } from "../hooks/useLiveRevisions";
+import { agendaProgress } from "../../shared/agenda.mjs";
 import { decisionEvidenceFor, questionEvidenceFor } from "../../shared/minutes-structure.mjs";
-import { formatTranscriptTime } from "./TranscriptPanel";
+import { formatTranscriptTime } from "../lib/format";
+import { Agenda } from "./Agenda";
+import { LiveEntry } from "./LiveEntry";
+import { pageEvidenceFor } from "../../shared/meeting-pages.mjs";
 import { MinutesOverview, MinutesSections, MinutesSource, type MinutesSourceJump } from "./MinutesSections";
 
 interface LiveSummaryProps {
@@ -13,6 +19,7 @@ interface LiveSummaryProps {
   importJob?: ImportJob;
   busy: boolean;
   progress: SummaryProgressState | null;
+  onChange(meeting: Meeting): void;
   onRefresh(): void;
   onCancel(): void;
   onPauseImport(id: string): void;
@@ -23,13 +30,15 @@ interface LiveSummaryProps {
   onJumpToSource: MinutesSourceJump;
 }
 
-export function LiveSummary({ meeting, recording, importJob, busy, progress, onRefresh, onCancel, onPauseImport, onEdit, onConfigureSummary, summaryProfiles, onRetryImport, onJumpToSource }: LiveSummaryProps) {
+export function LiveSummary({ meeting, recording, importJob, busy, progress, onChange, onRefresh, onCancel, onPauseImport, onEdit, onConfigureSummary, summaryProfiles, onRetryImport, onJumpToSource }: LiveSummaryProps) {
   const { summary } = meeting;
+  const live = useLiveRevisions(meeting);
+  const evidence = useEvidence(meeting.transcript);
   const details = [
-    { title: "已确认决策", items: summary.decisions, Icon: CheckCircle, sourceFor: decisionEvidenceFor },
-    { title: "待确认", items: summary.openQuestions, Icon: Question, sourceFor: questionEvidenceFor },
-    { title: "风险", items: summary.risks, Icon: WarningCircle },
-    { title: "下一步", items: summary.nextSteps, Icon: ArrowRight }
+    { title: "已确认决策", items: live.decisions, Icon: CheckCircle, sourceFor: decisionEvidenceFor },
+    { title: "待确认", items: live.openQuestions, Icon: Question, sourceFor: questionEvidenceFor },
+    { title: "风险", items: live.risks, Icon: WarningCircle },
+    { title: "下一步", items: live.nextSteps, Icon: ArrowRight }
   ].filter(({ items }) => items.length > 0);
   const hasSummary = Boolean(summary.overview || summary.discussionSections?.length)
     || summary.keyPoints.length > 0 || summary.actionItems.length > 0 || details.length > 0;
@@ -97,6 +106,7 @@ export function LiveSummary({ meeting, recording, importJob, busy, progress, onR
             {[status, hasSummary && summary.stale && !generating ? "待更新" : undefined].filter(Boolean).join(" · ")}
           </p>
         )}
+        {recording && <LiveAgenda key={meeting.id} meeting={meeting} onChange={onChange} onJumpToSource={onJumpToSource} />}
         {summary.overview && <MinutesOverview text={summary.overview} />}
         {!hasSummary && !generating && !needsSummaryModel && !canRetrySummary && (
           <p className="live-summary__empty">{recording
@@ -112,7 +122,7 @@ export function LiveSummary({ meeting, recording, importJob, busy, progress, onR
             : importJob?.status === "cancelled" ? "导入处理已暂停"
             : "暂无纪要"}</p>
         )}
-        {hasSummary && !summary.overview && !summary.keyPoints.length && summary.topics.length > 0 && (
+        {hasSummary && !summary.overview && !summary.discussionSections?.length && !summary.keyPoints.length && summary.topics.length > 0 && (
           <ul className="live-summary__topics" aria-label="讨论主题">
             {summary.topics.map((topic, index) => <li key={index}>{topic}</li>)}
           </ul>
@@ -121,34 +131,33 @@ export function LiveSummary({ meeting, recording, importJob, busy, progress, onR
           <section className="live-summary__conclusions" aria-label="关键结论">
             <h3>关键结论</h3>
             <ul className="live-summary__points">
-              {summary.keyPoints.map((point, index) => (
-                <li key={index}>
-                  {summary.keyPointHeadlines?.[index] && <strong>{summary.keyPointHeadlines[index]}</strong>}
-                  <p>{point}</p>
-                  <MinutesSource ms={summary.keyPointTimes?.[index]} onJump={onJumpToSource} />
-                </li>
+              {live.keyPoints.map((point, index) => (
+                <LiveEntry key={point.id} item={point}
+                  heading={summary.keyPointHeadlines?.[index] && <strong>{summary.keyPointHeadlines[index]}</strong>}>
+                  <MinutesSource
+                    source={evidence(pageEvidenceFor(summary, summary.keyPoints[index])) ?? (typeof point.ms === "number" ? { ms: point.ms } : undefined)}
+                    statement={summary.keyPoints[index]}
+                    onJump={onJumpToSource}
+                  />
+                </LiveEntry>
               ))}
             </ul>
           </section>
         )}
-        {!recording && (
-          <MinutesSections sections={summary.discussionSections} transcript={meeting.transcript} onJump={onJumpToSource} />
-        )}
+        <MinutesSections sections={summary.discussionSections} transcript={meeting.transcript} onJump={onJumpToSource} />
         {summary.actionItems.length > 0 && (
           <section className="live-summary__detail">
             <h3><ListChecks size={17} />行动项 <span>{summary.actionItems.length}</span></h3>
             <ul>
-              {summary.actionItems.map((item) => {
+              {summary.actionItems.map((item, index) => {
                 const owner = speakersUnassigned && item.owner === "发言人1" ? "" : item.owner;
-                const source = meeting.transcript.find((segment) => segment.status === "final" && item.evidenceSegmentIds?.includes(segment.id));
                 return (
-                  <li key={item.id}>
-                    <span>{item.title}</span>
+                  <LiveEntry key={live.actionItems[index].id} item={live.actionItems[index]}>
                     <div className="live-summary__action-meta">
                       <small>{owner && owner !== "待确认" ? owner : "负责人待确认"} · {item.dueDate && item.dueDate !== "待确认" ? item.dueDate : "期限待确认"}</small>
-                      <MinutesSource ms={source?.startMs} segmentId={source?.id} onJump={onJumpToSource} />
+                      <MinutesSource source={evidence(item.evidenceSegmentIds)} statement={item.title} onJump={onJumpToSource} />
                     </div>
-                  </li>
+                  </LiveEntry>
                 );
               })}
             </ul>
@@ -157,15 +166,38 @@ export function LiveSummary({ meeting, recording, importJob, busy, progress, onR
         {details.map(({ title, items, Icon, sourceFor }) => (
           <section key={title} className="live-summary__detail">
             <h3><Icon size={17} />{title} <span>{items.length}</span></h3>
-            <ul>{items.map((item, index) => {
-              const id = sourceFor?.(summary, item);
-              const source = id ? meeting.transcript.find((line) => line.status === "final" && line.id === id) : undefined;
-              return <li key={index}><p>{item}</p><MinutesSource ms={source?.startMs} segmentId={source?.id} onJump={onJumpToSource} /></li>;
-            })}</ul>
+            <ul>{items.map((item) => (
+              <LiveEntry key={item.id} item={item}>
+                <MinutesSource source={evidence(sourceFor?.(summary, item.text) ?? pageEvidenceFor(summary, item.text))}
+                  statement={item.text} onJump={onJumpToSource} />
+              </LiveEntry>
+            ))}</ul>
           </section>
         ))}
       </div>
     </section>
+  );
+}
+
+/** 会前没写议程的会，留一个小入口；写了就一直显示进展。 */
+function LiveAgenda({ meeting, onChange, onJumpToSource }: Pick<LiveSummaryProps, "meeting" | "onChange" | "onJumpToSource">) {
+  const [adding, setAdding] = useState(false);
+  const entries = agendaProgress(meeting.goals, meeting.summary.agenda);
+  const discussed = entries.filter((entry) => entry.status !== "pending").length;
+  if (!meeting.goals.length && !adding) {
+    return <button type="button" className="text-button agenda-open" onClick={() => setAdding(true)}><Plus size={13} />议程</button>;
+  }
+  return (
+    <details className="live-summary__agenda" open={adding || undefined}>
+      <summary>
+        <CaretRight size={12} weight="bold" />议程
+        <span className="agenda-meter" aria-hidden="true">
+          {entries.map((entry, i) => <i key={i} data-status={entry.status} />)}
+        </span>
+        <span>已讨论 {discussed} / {entries.length}</span>
+      </summary>
+      <Agenda meeting={meeting} stage="live" startAdding={adding} onChange={onChange} onJumpToSource={onJumpToSource} />
+    </details>
   );
 }
 

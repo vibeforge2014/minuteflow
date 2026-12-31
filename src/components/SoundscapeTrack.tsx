@@ -4,6 +4,7 @@
  * 只在有东西在动时才请求动画帧，停稳后零开销；减弱动态效果时直接画终态，也不隆起。
  */
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { onAppearanceChange, readColors } from "../lib/canvas-colors";
 import { prefersReducedMotion } from "../lib/motion";
 import {
   barHeights,
@@ -185,14 +186,10 @@ export function SoundscapeTrack({ speech, waveform, markers, durationMs, progres
       palette = readPalette(canvas);
       wake();
     };
-    const scheme = window.matchMedia("(prefers-color-scheme: dark)");
-    scheme.addEventListener("change", repaint);
-    const appearance = new MutationObserver(repaint);
-    appearance.observe(document.documentElement, { attributes: true, attributeFilter: ["data-appearance"] });
+    const unwatch = onAppearanceChange(repaint);
     return () => {
       cancelAnimationFrame(frame);
-      scheme.removeEventListener("change", repaint);
-      appearance.disconnect();
+      unwatch();
       carried.current = field.value;
       painter.current = null;
     };
@@ -209,20 +206,9 @@ export function SoundscapeTrack({ speech, waveform, markers, durationMs, progres
   return <canvas ref={canvasRef} className="meeting-player__soundscape" aria-hidden="true" />;
 }
 
-/** canvas 不认 light-dark() 与 CSS 变量：借一个探针元素让浏览器算出当前外观下的实际颜色。 */
 function readPalette(host: HTMLElement) {
-  const probe = document.createElement("i");
-  probe.hidden = true;
-  host.parentElement?.append(probe);
-  const resolve = (value: string) => {
-    probe.style.color = value;
-    return getComputedStyle(probe).color;
-  };
-  const palette = {
-    bars: [...SPEAKER_COLORS.map((name) => resolve(`var(--speaker-${name})`)), resolve("var(--ink-faint)")],
-    marker: resolve("var(--accent-strong)"),
-    playhead: resolve("var(--ink)")
-  };
-  probe.remove();
-  return palette;
+  const [marker, playhead, quiet, ...speakers] = readColors(host, [
+    "--accent-strong", "--ink", "--ink-faint", ...SPEAKER_COLORS.map((name) => `--speaker-${name}`)
+  ]);
+  return { bars: [...speakers, quiet], marker, playhead };
 }

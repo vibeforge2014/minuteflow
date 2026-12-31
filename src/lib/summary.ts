@@ -5,6 +5,10 @@
  * 主要导出：lockSummaryField、unlockSummaryField、mergeSummaryRevision。
  */
 import type { MeetingSummary } from "../types";
+import { mergeAgenda } from "../../shared/agenda.mjs";
+import { mergeCarriedOver } from "../../shared/carried-over.mjs";
+import { dropAnswered, placeLocked, placeLockedActions } from "../../shared/locked-items.mjs";
+import { mergePageEvidence } from "../../shared/meeting-pages.mjs";
 import { mergeItemEvidence } from "../../shared/minutes-structure.mjs";
 
 // 支持逐条锁定（manualLocks 以 `${key}:${index}` 寻址）的列表型字段。
@@ -90,9 +94,9 @@ export function removeSummaryListItem(summary: MeetingSummary, key: SummaryListK
 /**
  * 把 AI 返回的新纪要（incoming）合入当前纪要（current）：
  * - "topics" 整体锁定时沿用 current 的主题列表（其余情况取 incoming）；
- * - 列表字段以 incoming 为主，但被 `key:index` 锁定的条目沿用 current 的原文并保持原位；
- * - 行动项按 id 合并：被 `action:<id>` 锁定的条目优先保留（AI 结果中同 id 的位置原位替换，
- *   AI 结果中不存在的补回到末尾），其余取 incoming；
+ * - 列表字段以 incoming 为主，但被 `key:index` 锁定的条目沿用 current 的原文；
+ * - 行动项：被 `action:<id>` 锁定的条目优先保留（AI 结果里同 id 或说的是同一件事的原位替换，
+ *   没有的补回到末尾），其余取 incoming；
  * - 合并结果清除 stale 标记。
  */
 export function mergeSummaryRevision(
@@ -116,15 +120,26 @@ export function mergeSummaryRevision(
   for (const key of listKeys) {
     // 防御式过滤：剔除 AI 返回中的非字符串脏数据。
     const next = (incoming[key] ?? []).filter((value) => typeof value === "string");
-    // 按索引回填锁定条目：锁定的是“当前位置的内容”，AI 改动该位置时以用户版本为准；
-    // AI 列表变短时锁定条目补到尾部（内容不丢，顺序尽量保位）。
-    current[key].forEach((value, index) => {
-      if (!locks.has(`${key}:${index}`)) return;
-      if (index < next.length) next[index] = value;
-      else next.push(value);
-    });
-    merged[key] = next;
+    const isLocked = (index: number) => locks.has(`${key}:${index}`);
+    if (key === "keyPoints") {
+      // 关键结论有逐位对齐的时间和标题：按索引回填，AI 改动该位置时以用户版本为准，列表变短时补到尾部。
+      current[key].forEach((value, index) => {
+        if (!isLocked(index)) return;
+        if (index < next.length) next[index] = value;
+        else next.push(value);
+      });
+      merged[key] = next;
+      continue;
+    }
+    const placed = placeLocked(current[key], key === "openQuestions" ? dropAnswered(next, current.dismissed) : next, isLocked);
+    merged[key] = placed.items;
+    // 位置可能变了，锁跟着条目走。
+    merged.manualLocks = [
+      ...(merged.manualLocks ?? []).filter((lock) => !lock.startsWith(`${key}:`)),
+      ...placed.locked.map((index) => `${key}:${index}`)
+    ];
   }
+  if (current.dismissed?.length) merged.dismissed = current.dismissed;
 
   // keyPointTimes / keyPointHeadlines 与 keyPoints 平行重建：锁定的行沿用 current
   // 的附属值，其余取 incoming；两边都没有（旧数据）时不写入，避免全 null 噪音。
@@ -133,19 +148,16 @@ export function mergeSummaryRevision(
   const mirroredHeadlines = mirrorKeyPointField(current.keyPointHeadlines, incoming.keyPointHeadlines, locks);
   if (mirroredHeadlines) merged.keyPointHeadlines = mirroredHeadlines;
 
-  // 决策证据按文本寻址：锁定保留的旧决策沿用旧证据，已不存在的决策不留残余。
-  delete merged.questionEvidence;
+  // 决策与未决问题的证据按文本寻址：锁定保留的旧条目沿用旧证据，已不存在的不留残余。
   delete merged.decisionEvidence;
-  Object.assign(merged, mergeItemEvidence(current, incoming, merged));
+  delete merged.questionEvidence;
+  Object.assign(merged, mergeItemEvidence(current, incoming, merged), mergeAgenda(current, incoming));
+  const pageEvidence = mergePageEvidence(current, incoming, merged);
+  if (pageEvidence) merged.pageEvidence = pageEvidence;
+  else delete merged.pageEvidence;
+  Object.assign(merged, mergeCarriedOver(current, incoming));
 
-  const lockedActions = current.actionItems.filter((item) => locks.has(`action:${item.id}`));
-  // 行动项合并：incoming 的骨架顺序保留，其中被锁定的 id 用用户版本原位替换；
-  // AI 结果里没有的锁定行动项按 current 顺序补回末尾，保证用户编辑过的行动项不丢失。
-  const lockedById = new Map(lockedActions.map((item) => [item.id, item]));
-  merged.actionItems = [
-    ...incoming.actionItems.map((item) => lockedById.get(item.id) ?? item),
-    ...lockedActions.filter((item) => !incoming.actionItems.some((other) => other.id === item.id))
-  ];
+  merged.actionItems = placeLockedActions(current.actionItems, incoming.actionItems, (item) => locks.has(`action:${item.id}`));
   return merged;
 }
 

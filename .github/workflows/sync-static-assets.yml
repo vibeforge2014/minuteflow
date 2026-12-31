@@ -1,9 +1,11 @@
 name: Sync static assets to zensoft.top
 
 # 把应用内按需下载的第三方静态资产镜像到官网 dl/models/（国内直连 GitHub/HF
-# 不稳定）。目前承接：声纹嵌入模型 3dspeaker eres2netv2（electron/services/
-# local-models.mjs 的 mirror 源指向这里）。文件 sha256 必须与目录内摘要一致，
-# 官方源文件更新时同步更新两处。手动触发，可重复执行（幂等覆盖）。
+# 不稳定）。目前承接：声纹嵌入模型 3dspeaker eres2netv2、可选的 Nemotron 3 说话人模型
+# （shared/diarization-models.json 的 mirror 源指向这里）。文件 sha256 必须与目录内摘要一致。
+# 手动触发，可重复执行（幂等覆盖）。
+# 声纹模型的上游在 2026-11 换过文件，与已登记的摘要不同；换模型会让用户存过的声纹失效，
+# 所以继续用官网上原来的那一份，这里从官网取回来同步到 R2。
 
 on:
   workflow_dispatch:
@@ -22,16 +24,42 @@ jobs:
     steps:
       - name: Download and verify models
         env:
-          EMBEDDING_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2netv2_sv_zh-cn_16k-common.onnx
+          EMBEDDING_URL: https://zensoft.top/minuteflow/dl/models/3dspeaker_speech_eres2netv2_sv_zh-cn_16k-common.onnx
           EMBEDDING_SHA256: bf1a75b9930474cf3389ef415e6e5d38ca96fea4a3a00f7e301d080a58ee2239
+          NEMOTRON_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-nemotron-3-diarization-int8-2026-12-21.tar.bz2
+          NEMOTRON_SHA256: f8080df07a3d4f9410cca87d2af09f07d0d71eb293665a7913ae13a262af3040
         run: |
           set -euo pipefail
           mkdir -p models
           curl -fsSL --retry 3 -o models/3dspeaker_speech_eres2netv2_sv_zh-cn_16k-common.onnx "$EMBEDDING_URL"
           echo "$EMBEDDING_SHA256  models/3dspeaker_speech_eres2netv2_sv_zh-cn_16k-common.onnx" | sha256sum -c -
+          curl -fsSL --retry 3 -o nemotron.tar.bz2 "$NEMOTRON_URL"
+          tar -xjf nemotron.tar.bz2 --strip-components=1 -C models --wildcards '*/nemotron-3-diarization.int8.onnx'
+          echo "$NEMOTRON_SHA256  models/nemotron-3-diarization.int8.onnx" | sha256sum -c -
           ls -la models
 
+      - name: Upload to Cloudflare R2
+        id: mirror
+        env:
+          R2_S3_ENDPOINT: ${{ secrets.R2_S3_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_supported
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_supported
+        run: |
+          set -euo pipefail
+          if [ -z "$R2_S3_ENDPOINT" ]; then
+            echo "R2_S3_ENDPOINT 未配置，跳过 R2 上传（源站继续承接）。"
+            exit 0
+          fi
+          aws s3 cp models/ s3://minuteflow-releases/models/ --recursive \
+            --endpoint-url "$R2_S3_ENDPOINT" --content-type "application/octet-stream"
+          echo "R2 模型同步完成。"
+          echo "uploaded=true" >> "$GITHUB_OUTPUT"
+
       - name: Upload to zensoft.top
+        if: steps.mirror.outputs.uploaded != 'true'
         env:
           SSH_KEY: ${{ secrets.ZENSOFT_SSH_KEY }}
           SSH_HOST: ${{ secrets.ZENSOFT_SSH_HOST }}
@@ -49,30 +77,19 @@ jobs:
           $SSH_CMD "mkdir -p /var/www/zensoft/sites/minuteflow/dl/models"
           rsync -az -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=accept-new" \
             models/ "$SSH_USER@$SSH_HOST:/var/www/zensoft/sites/minuteflow/dl/models/"
-          size="$(stat -c%s models/3dspeaker_speech_eres2netv2_sv_zh-cn_16k-common.onnx)"
-          headers="$(curl -sSI --max-time 60 "https://zensoft.top/minuteflow/dl/models/3dspeaker_speech_eres2netv2_sv_zh-cn_16k-common.onnx")"
-          status="$(head -1 <<<"$headers" | awk '{print $2}')"
-          length="$(tr -d '\r' <<<"$headers" | awk 'tolower($1)=="content-length:" {print $2}' | tail -1)"
-          if [ "$status" != "200" ] || [ "$length" != "$size" ]; then
-            echo "::error::模型镜像校验失败：HTTP $status, content-length $length（期望 $size）"
-            exit 1
-          fi
-          echo "模型镜像就绪（$size 字节）。"
 
-      - name: Upload to Cloudflare R2
-        env:
-          R2_S3_ENDPOINT: ${{ secrets.R2_S3_ENDPOINT }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-          AWS_REQUEST_CHECKSUM_CALCULATION: when_supported
-          AWS_RESPONSE_CHECKSUM_VALIDATION: when_supported
+      - name: Verify public downloads
         run: |
           set -euo pipefail
-          if [ -z "$R2_S3_ENDPOINT" ]; then
-            echo "R2_S3_ENDPOINT 未配置，跳过 R2 上传（源站继续承接）。"
-            exit 0
-          fi
-          aws s3 cp models/ s3://minuteflow-releases/models/ --recursive \
-            --endpoint-url "$R2_S3_ENDPOINT" --content-type "application/octet-stream"
-          echo "R2 模型同步完成。"
+          for file in models/*.onnx; do
+            name="$(basename "$file")"
+            size="$(stat -c%s "$file")"
+            headers="$(curl -sSI --max-time 60 "https://zensoft.top/minuteflow/dl/models/$name")"
+            status="$(head -1 <<<"$headers" | awk '{print $2}')"
+            length="$(tr -d '\r' <<<"$headers" | awk 'tolower($1)=="content-length:" {print $2}' | tail -1)"
+            if [ "$status" != "200" ] || [ "$length" != "$size" ]; then
+              echo "::error::$name 镜像校验失败：HTTP $status, content-length $length（期望 $size）"
+              exit 1
+            fi
+            echo "$name 镜像就绪（$size 字节）。"
+          done

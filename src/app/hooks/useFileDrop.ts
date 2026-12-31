@@ -7,6 +7,8 @@ import type React from "react";
 
 export function useFileDrop(options: { blocked: () => boolean; onDrop: (files: File[]) => void }) {
   const [dragActive, setDragActive] = useState(false);
+  /** 拖着的全是图片：放进当前会议，而不是导入录音。 */
+  const [dragImages, setDragImages] = useState(false);
   const dragDepth = useRef(0);
   const optionsRef = useRef(options);
   optionsRef.current = options;
@@ -29,6 +31,8 @@ export function useFileDrop(options: { blocked: () => boolean; onDrop: (files: F
       event.preventDefault();
       if (optionsRef.current.blocked()) return;
       dragDepth.current += 1;
+      const items = Array.from(event.dataTransfer.items).filter((item) => item.kind === "file");
+      setDragImages(items.length > 0 && items.every((item) => item.type.startsWith("image/")));
       setDragActive(true);
     },
     onDragOver: (event: React.DragEvent) => { event.preventDefault(); },
@@ -52,5 +56,5 @@ export function useFileDrop(options: { blocked: () => boolean; onDrop: (files: F
     }
   };
 
-  return { dragActive, zoneProps, rootProps };
+  return { dragActive, dragImages, zoneProps, rootProps };
 }

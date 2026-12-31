@@ -7,6 +7,7 @@
  * 2. 统一做 NFKC + 小写归一化，按空白切分多关键词（AND 语义），每个词做精确子串匹配，
  *    彻底解决 SQLite FTS5 unicode61 不切分中文导致「词在句中搜不到」的问题。
  */
+import { pageFullText } from "./meeting-pages.mjs";
 
 /**
  * 把文本归一化为便于跨中英文、全半角与大小写匹配的检索串。
@@ -63,6 +64,8 @@ export function extractSummarySearchText(summary) {
   pushTextList(lines, summary.openQuestions);
   pushTextList(lines, summary.risks);
   pushTextList(lines, summary.nextSteps);
+
+  if (Array.isArray(summary.carriedOver)) pushTextList(lines, summary.carriedOver.map((item) => item?.text));
 
   if (Array.isArray(summary.actionItems)) {
     for (const item of summary.actionItems) {
@@ -170,12 +173,17 @@ export function extractMeetingSearchFields(meeting) {
     }
   }
 
+  // 画面上的字与逐字稿同级：都是会上的原始内容。
+  const pageLines = [];
+  if (Array.isArray(meeting?.pages)) pushTextList(pageLines, meeting.pages.map(pageFullText));
+
   return {
     title,
     meta: metaLines.join("\n"),
     notes,
     summary,
-    transcript: transcriptLines.join("\n")
+    transcript: transcriptLines.join("\n"),
+    pages: pageLines.join("\n")
   };
 }
 
@@ -189,7 +197,7 @@ export function buildMeetingSearchIndexRow(meeting) {
   const meta = normalizeSearchText(raw.meta);
   const notes = normalizeSearchText(raw.notes);
   const summary = normalizeSearchText(raw.summary);
-  const transcript = normalizeSearchText(raw.transcript);
+  const transcript = normalizeSearchText([raw.transcript, raw.pages].filter(Boolean).join("\n"));
   const searchText = [title, meta, notes, summary, transcript].filter(Boolean).join("\n");
   return { title, meta, notes, summary, transcript, searchText };
 }
@@ -283,7 +291,7 @@ export function findMeetingSearchSnippet(meeting, query, maxLength = 32) {
   if (!missingInTitle.length) return null;
 
   const targetTerms = missingInTitle;
-  const sources = [fields.summary, fields.notes, fields.meta, fields.transcript];
+  const sources = [fields.summary, fields.notes, fields.meta, fields.transcript, fields.pages];
 
   for (const source of sources) {
     if (!source) continue;
@@ -324,4 +332,18 @@ export function findMeetingSearchSnippet(meeting, query, maxLength = 32) {
     }
   }
   return null;
+}
+
+/**
+ * 画面里命中的那一行；一行都不沾搜索词时返回空串。
+ * @param {object} page
+ * @param {string[]} terms parseSearchTerms 的结果
+ */
+export function pageSearchSnippet(page, terms, maxLength = 32) {
+  for (const line of pageFullText(page).split("\n")) {
+    const normalized = normalizeSearchText(line);
+    const term = terms.find((item) => normalized.includes(item));
+    if (term) return buildCenteredExcerpt(cleanSnippetLine(line), Math.max(0, normalizeSearchText(cleanSnippetLine(line)).indexOf(term)), term.length, maxLength);
+  }
+  return "";
 }

@@ -143,4 +143,21 @@ describe("transcribeWavFile", () => {
     expect(result.transcript.map((item) => [item.startMs, item.text])).toEqual([[0, "第0块"], [20_000, "第2块"]]);
     expect(result.durationMs).toBe(30_000);
   });
+
+  it("画面上的专名只改结果，不进提示词", async () => {
+    setAudioQualityPreferences({ audioEnhancement: false, silenceSkip: true });
+    const seen: string[][] = [];
+    const run = (snapTerms: string[]) => transcribeWavFile({
+      wav: encodePcmWav(speech), wavPath: "unused.wav", transport: "whisper-cpp", route: "whisper", boundaries: [0],
+      plan: { overlapMs: 0, planning: { targetMs: 10_000, minMs: 5_000, maxMs: 15_000, windowMs: 2_500 } },
+      runFfmpeg: async () => "", ffmpegPath: "", glossary: ["灰度发布"], snapTerms,
+      transcribe: async ({ glossary }) => {
+        seen.push(glossary);
+        return { text: "声文识别的难度大", segments: [{ startMs: 0, endMs: 9_000, text: "声文识别的难度大" }] };
+      }
+    });
+    expect((await run([])).transcript[0].text).toBe("声文识别的难度大");
+    expect((await run(["声纹识别"])).transcript[0].text).toBe("声纹识别的难度大");
+    expect(seen).toEqual([["灰度发布"], ["灰度发布"]]);
+  });
 });

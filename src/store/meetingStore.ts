@@ -10,8 +10,9 @@ import { create } from "zustand";
 import { api } from "../lib/api";
 import { mergeTranscriptSegments } from "../lib/transcript";
 import { mergeSummaryRevision, resolveImportedSummaryMerge } from "../lib/summary";
+import { syncOwners } from "../../shared/speakers.mjs";
 import { mergeRefinedTranscript } from "../../shared/transcript-refine.mjs";
-import type { CreateMeetingInput, Meeting, MeetingPreferences, MeetingSummary, MeetingTopic, ModelProfile, TopicColor, TranscriptSegment } from "../types";
+import type { CreateMeetingInput, Meeting, MeetingPreferences, MeetingSummary, MeetingTopic, ModelProfile, PageSearchHit, TopicColor, TranscriptSegment } from "../types";
 
 /**
  * 转录增量落盘的节流间隔：录音中每 8 秒产生一条新段落，逐条全量保存会造成
@@ -46,6 +47,8 @@ interface MeetingState {
   appliedSearch: string;
   /** 搜索命中的会议 id 列表（保持后端相关度排序）；null 表示当前未过滤，展示全部 meetings。 */
   searchResultIds: string[] | null;
+  /** 搜索词出现在哪些会议的画面里（每场一处）。 */
+  searchPageHits: Record<string, PageSearchHit>;
   profiles: ModelProfile[];
   preferences: MeetingPreferences;
   /** 首次加载中（控制全屏 loading）。 */
@@ -138,6 +141,7 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
   search: "",
   appliedSearch: "",
   searchResultIds: null,
+  searchPageHits: {},
   profiles: [],
   preferences: {
     summaryIntervalSeconds: 60,
@@ -146,6 +150,7 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
     glossary: [],
     audioEnhancement: true,
     silenceSkip: true,
+    livePreview: true,
     postMeetingRefine: true,
     vocabularyLearning: true,
     retentionDays: null,
@@ -217,14 +222,14 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
     const trimmed = value.trim();
     if (!trimmed) {
       searchRequestSeq += 1;
-      set({ search: value, appliedSearch: "", searchResultIds: null });
+      set({ search: value, appliedSearch: "", searchResultIds: null, searchPageHits: {} });
       return;
     }
     set({ search: value });
     if (options?.composing) return;
     const requestId = ++searchRequestSeq;
     try {
-      const matched = await api.meetings.list(trimmed);
+      const [matched, hits] = await Promise.all([api.meetings.list(trimmed), api.pages.search(trimmed).catch(() => [])]);
       if (requestId !== searchRequestSeq) return;
       set((state) => {
         const existingIds = new Set(state.meetings.map((item) => item.id));
@@ -232,7 +237,8 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
         return {
           ...(missing.length ? { meetings: [...state.meetings, ...missing] } : {}),
           appliedSearch: trimmed,
-          searchResultIds: matched.map((item) => item.id)
+          searchResultIds: matched.map((item) => item.id),
+          searchPageHits: Object.fromEntries(hits.map((hit) => [hit.meetingId, hit]))
         };
       });
     } catch (error) {
@@ -363,6 +369,7 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
         search: "",
         appliedSearch: "",
         searchResultIds: null,
+        searchPageHits: {},
         saving: false
       }));
       return meeting;
@@ -522,7 +529,8 @@ export const useMeetingStore = create<MeetingState>((set, get) => ({
 
   /** 替换会议纪要（AI 结果已按 mergeSummaryRevision 合并锁定字段后写入）。 */
   async updateSummary(id, summary) {
-    await get().updateMeeting(id, (meeting) => ({ ...meeting, summary }));
+    // 生成期间可能有人改了名字：负责人以现在的名字为准。
+    await get().updateMeeting(id, (meeting) => ({ ...meeting, summary: syncOwners(summary, meeting.transcript) }));
   },
 
   /** 软删除（移入最近删除）：先持久化删除标记，再从内存列表移除并修正选中项。 */

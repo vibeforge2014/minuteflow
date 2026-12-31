@@ -3,7 +3,7 @@
  *
  * 架构分层：
  * 1. 上下文装配与会议类型自动识别（detectMeetingType）：根据标题、目标、笔记和转写内容识别
- *    会议类型，动态调整关注点而不破坏既有纪要结构。
+ *    会议类型仅作历史统计，不参与提示词和章节安排。
  * 2. 语义分章（segmentTranscriptSemantically）：替代粗暴截断，对长会议按静音间隔、话题切换
  *    提示词、发言人轮换做语义分章并保留跨章重叠上下文，实现 100% 原始转写覆盖。
  * 3. 分章并行结构化提取 + 全局综合（standard / high 模式，仅当整场转写超出模型的输入预算
@@ -17,18 +17,22 @@
  */
 import { randomUUID } from "node:crypto";
 import {
+  ADAPTIVE_MINUTES_RULES,
   createEvidenceResolver,
   namedParticipants,
   requestStructuredJson,
   resolveStructuredEvidence,
   splitKeyPointHeadline,
+  SUMMARY_PAGE_RULES,
   summarizeWithOpenAICompatible,
   validateOnlineSummary
 } from "./providers.mjs";
 import { CHAPTER_SCHEMA, FINAL_SUMMARY_SCHEMA, SECTION_SCHEMA, VERIFICATION_SCHEMA } from "./summary-schemas.mjs";
+import { checkCarriedOver } from "./carried-over.mjs";
+import { checkOwners, OWNER_RULE } from "./owners.mjs";
+import { buildPageLines, pageEvidenceFor, holdBackUnverified, mergeEvidenceLines, mergePageEvidence, pageEvidenceTexts, PAGE_RULES } from "../../shared/meeting-pages.mjs";
 import { decisionEvidenceFor, questionEvidenceFor, mergeItemEvidence, missingNumbers, groundSummaryMetrics, normalizeSummaryMetrics } from "../../shared/minutes-structure.mjs";
 import { summaryChapterChars, summaryInputBudgetChars } from "../../shared/summary-budget.mjs";
-import { summaryTemplateById } from "../../shared/summary-templates.mjs";
 
 const CHAPTER_EXTRACTION_CONCURRENCY = 3;
 
@@ -37,49 +41,41 @@ const MEETING_TYPE_RULES = [
     typeId: "business_review",
     label: "经营分析会",
     keywords: ["营收", "毛利", "完成率", "缺口", "预算", "KPI", "GMV", "转化率", "客单价", "利润", "业绩", "回款", "达成率", "环比", "同比", "各单位", "经营"],
-    focusGuidance: "逐单位或逐业务线保留已完成值、目标值、预计值、缺口与统计口径；区分实际达成与预测预估。"
   },
   {
     typeId: "tech_review",
     label: "技术研讨会",
     keywords: ["架构", "接口", "API", "延迟", "QPS", "TPS", "部署", "数据库", "迁移", "重构", "性能", "并发", "缓存", "模型", "微服务", "算法", "压测", "方案评审", "SDK"],
-    focusGuidance: "明确技术方案对比、选型理由、性能指标/约束边界、依赖接口与上线风险，区分已拍板架构和待验证方案。"
   },
   {
     typeId: "product_spec",
     label: "产品需求会",
     keywords: ["需求", "PRD", "交互", "原型", "埋点", "用户体验", "功能", "版本", "改版", "弹窗", "流程", "验收标准", "MVP", "排期"],
-    focusGuidance: "突出需求范围、核心用户场景、不做的边界、交互/文案争议点及研发排期依赖。"
   },
   {
     typeId: "project_sync",
     label: "项目进度会",
     keywords: ["进度", "里程碑", "联调", "提测", "发布", "阻塞", "卡点", "上线", "周会", "站会", "同步", "延期", "排期", "交付"],
-    focusGuidance: "按工作项清晰区分已完成、进行中、延期风险与阻塞卡点，行动项明确交付物、负责人与时间节点。"
   },
   {
     typeId: "retrospective",
     label: "项目复盘会",
     keywords: ["复盘", "事故", "根因", "故障", "教训", "改进措施", "反思", "回顾", "止损", "排查", "复现", "责任"],
-    focusGuidance: "按时间线或维度区分直接现象、根本原因、已有止损措施与可落地的长期预防机制。"
   },
   {
     typeId: "interview",
     label: "访谈调研",
     keywords: ["访谈", "调研", "候选人", "面试", "受访者", "痛点", "使用习惯", "反馈", "用户说", "问卷", "体验"],
-    focusGuidance: "保留核心观察、受访者原话支撑的痛点/诉求及待验证假设，不把个人观点包装成团队决策。"
   },
   {
     typeId: "customer_call",
     label: "客户交流会",
     keywords: ["客户", "报价", "合同", "POC", "签约", "商务", "交付", "售后", "试用", "采购", "招投标", "甲方"],
-    focusGuidance: "梳理客户核心诉求、明确承诺边界、待内部评估的定制项、商务/交付节点与跟进责任人。"
   },
   {
     typeId: "deployment",
     label: "工作部署会",
     keywords: ["部署", "分工", "考核", "专项", "督办", "合规", "红线", "要求", "通报", "落实", "整改", "责任单位"],
-    focusGuidance: "明确区分硬性合规要求、适用条件/例外与讨论建议，逐项列出牵头方、配合方与时间红线。"
   }
 ];
 
@@ -96,17 +92,9 @@ function formatMs(ms) {
 }
 
 /**
- * 基于会议主题、目标、笔记与转写样本自动识别会议类型，返回聚焦指导。
+ * 基于会议主题、目标、笔记与转写样本自动识别会议类型，仅用于元数据。
  */
-export function detectMeetingType({ title = "", goals = [], notes = [], transcript = [], template } = {}) {
-  if (template && template !== "general") {
-    const preset = summaryTemplateById(template);
-    return {
-      typeId: preset.id,
-      label: preset.label,
-      focusGuidance: preset.guidance
-    };
-  }
+export function detectMeetingType({ title = "", goals = [], notes = [], transcript = [] } = {}) {
   const titleText = String(title || "").toLowerCase();
   const metaText = [...(Array.isArray(goals) ? goals : []), ...(Array.isArray(notes) ? notes : [])].join(" ").toLowerCase();
   const sampleTranscript = (Array.isArray(transcript) ? transcript : [])
@@ -134,13 +122,11 @@ export function detectMeetingType({ title = "", goals = [], notes = [], transcri
     return {
       typeId: "general",
       label: "通用会议",
-      focusGuidance: "突出核心结论、已确认决定、待澄清问题与明确行动项，避免复述过程性寒暄。"
     };
   }
   return {
     typeId: best.typeId,
     label: best.label,
-    focusGuidance: best.focusGuidance
   };
 }
 
@@ -170,14 +156,15 @@ export function buildIndexedTranscriptLines(transcript = []) {
 /**
  * 语义分章：把完整转写按静音停顿、话题切换线索与发言人轮换切分为若干章节，
  * 100% 覆盖全部定稿段落（绝不丢弃中段），并给每章保留前序重叠上下文。
+ * lines 可传入已经插好画面的证据行，省略时由转写生成。
  */
 export function segmentTranscriptSemantically(transcript = [], {
   targetChars = 4_200,
   maxChars = 6_000,
   overlapSegments = 2,
-  pauseGapMs = 6_000
+  pauseGapMs = 6_000,
+  lines = buildIndexedTranscriptLines(transcript)
 } = {}) {
-  const lines = buildIndexedTranscriptLines(transcript);
   if (!lines.length) return [];
 
   const chapters = [];
@@ -261,17 +248,18 @@ async function mapWithConcurrency(items, limit, worker) {
   return results;
 }
 
-function buildChapterExtractionPrompt({ input, detected, chapter, totalChapters }) {
+function buildChapterExtractionPrompt({ input, chapter, totalChapters }) {
   return [
     `你在做长会议纪要的「第 ${chapter.index + 1}/${totalChapters} 章」结构化信息提取（时间段 ${chapter.startTime}–${chapter.endTime}）。`,
-    `会议主题：${input.title || "未命名会议"}（识别类型：${detected.label}）`,
-    `关注重点：${detected.focusGuidance}`,
+    `会议主题：${input.title || "未命名会议"}`,
+    "用本章实际内容命名，保留不同观点、原话中的例子和因果关系。切分只为处理长文本，不能决定终稿结构。",
     "提取原则：",
     "1. 只提取本章转写中真实出现的信息，严禁推测或补齐未说出的数字、日期、负责人。",
     "2. 严格区分「已拍板确认的决定（confirmedDecisions）」与「仅提出/讨论中/未确认的建议（pendingSuggestions）」。",
     "3. 保留关键数据指标（基线、现值、目标、缺口、单位、口径），多单位逐一汇报时分条列出不合并；metrics 一条只写一个数，value 照抄原文数字与单位，kind 标明 actual/target/forecast/baseline。",
-    "4. 行动项（actionItems）只记录明确约定的工作，没说清负责人或期限填「待确认」，不得从发言人推定负责人。",
+    `4. 行动项（actionItems）只记录明确约定的工作，没说清期限填「待确认」。${OWNER_RULE}`,
     "5. 即使原计划在别章，仍将本章明确的取消、更正、改派、问题答复逐条写入 revisions，写清对象、变化与生效条件。保留决定的原因和限制，不推测动机。每条附行首 S 编号。",
+    ...(chapter.lines.some((line) => line.pageId) ? [PAGE_RULES] : []),
     ...(chapter.contextLines.length
       ? [`前文衔接上下文（仅供理解指代，不重复提取）：\n${chapter.contextLines.map((l) => l.text).join("\n")}`]
       : []),
@@ -291,19 +279,19 @@ function buildChapterExtractionPrompt({ input, detected, chapter, totalChapters 
   ].join("\n\n");
 }
 
-function buildGlobalSynthesisPrompt({ input, detected, template, chapterExtractions, locked }) {
+function buildGlobalSynthesisPrompt({ input, chapterExtractions, locked, hasPages }) {
   return [
     "你在为没有参加会议的同事合成最终简体中文会议纪要。下方提供了整场会议按时间顺序分段提取的结构化事实。",
-    `本次纪要模板：${template.label}。${template.guidance}`,
-    `会议类型聚焦（${detected.label}）：${detected.focusGuidance}`,
+    ...ADAPTIVE_MINUTES_RULES,
     "全局综合规则：",
     "1. 按议题合并跨章讨论，先依次核对各章 revisions，再写概览、表格和正文，把结果与原文中的理由、适用条件和影响放在一起；同一事项在后章出现新结论时，以后续最终拍板为准，淘汰前期已推翻的旧想法；后章收回或改派的任务、更正过的旧数字、已得到回答的问题都不要保留。",
     "2. 严格区分 decisions 与 openQuestions：只有 confirmedDecisions 且未被后章推翻的事项才能进入 decisions；pendingSuggestions 与未决事项只能归入 openQuestions 或议题背景，严禁升格为已决定。",
-    "3. actionItems 必须写清动作+交付物，未明确负责人或期限一律填「待确认」，不得猜测年份或把发言人默认当负责人。",
-    "4. discussionSections 保留有实质内容的章节与单位小结，并忠实传递证据编号（S 编号）与关键数字口径；只有不同对象确实共享同一组可比字段时才加可选 table。",
-    '5. keyPoints 优先写 3–6 条关键结论，每项为 {"text":"事项短标题｜一句完整结论","evidenceTime":"mm:ss"}；overview 一到两句交代会议范围、整体结果与最重要限制。',
+    "3. actionItems 必须写清动作+交付物。负责人照抄各章写下的，「发言人2」「我」「不确定」也照抄；期限未明确填「待确认」，不得猜测年份。证据编号一并保留。",
+    "4. discussionSections 跨章重组内容，不照搬分章顺序或标题。逐单位汇报时保留各自小结，并忠实传递证据编号（S 编号）与关键数字口径；只有不同对象确实共享同一组可比字段时才加可选 table。",
+    '5. keyPoints 只写值得单独强调的结论，可为空，每项为 {"text":"事项短标题｜一句完整结论","evidenceTime":"mm:ss"}；overview 用一到两句交代最重要的收获与限制。',
     '6. decisions 和 openQuestions 每项写成 {"text":"决定或待确认的问题","evidenceSegmentId":"S12"}，沿用最后确认或提出问题的原话编号。',
     "7. metrics 汇总各章 metrics：同一对象、同一指标、同一 kind 以后出现的最终值为准去重，value 照抄原文数字、单位与口径，不换算、不合并；没有明确数字时输出空数组。",
+    ...(hasPages ? ["证据里的 P 编号指会上展示的画面，与 S 编号同样传递；keyPoints 的依据是画面时，evidenceTime 写画面编号，例如 P3。注明「未核对」的内容不能写进 keyPoints 和 metrics。"] : []),
     "8. 只输出一个 JSON 对象，结构包含：overview, topics, keyPoints, discussionSections, decisions, actionItems, openQuestions, risks, nextSteps, metrics。",
     `当前会议主题：${input.title || "未命名会议"}`,
     `参会人：${namedParticipants(input.participants).join("、") || "未提供"}（同音或近音的人名按名单写法书写）`,
@@ -322,6 +310,7 @@ function selectVerificationTranscriptExcerpts(lines, summary, maxChars) {
     ...(summary.actionItems ?? []).flatMap((item) => item.evidenceSegmentIds ?? []),
     ...(summary.metrics ?? []).map((item) => item.evidenceSegmentId),
     ...[summary.decisionEvidence, summary.questionEvidence].flatMap((pairs) => (pairs ?? []).map((pair) => pair.segmentId)),
+    ...(summary.pageEvidence ?? []).map((pair) => pair.pageId)
   ].filter(Boolean));
   const times = new Set((summary.keyPointTimes ?? []).filter(Number.isFinite));
   const chosen = new Set();
@@ -357,7 +346,7 @@ function summaryForReview(summary, lines) {
     overview: summary.overview,
     keyPoints: indexed(summary.keyPoints, (value, index) => {
       const headline = summary.keyPointHeadlines?.[index];
-      return { text: headline ? `${headline}｜${value}` : value, evidence: lines.find((line) => Number.isFinite(line.timeMs) && line.timeMs === summary.keyPointTimes?.[index])?.label };
+      return { text: headline ? `${headline}｜${value}` : value, evidence: labels.get(pageEvidenceFor(summary, value)) ?? lines.find((line) => Number.isFinite(line.timeMs) && line.timeMs === summary.keyPointTimes?.[index])?.label };
     }),
     discussionSections: (summary.discussionSections ?? []).map((section, index) => ({
       section: index,
@@ -384,16 +373,17 @@ function summaryForReview(summary, lines) {
   };
 }
 
-function buildVerificationPrompt({ input, review, transcriptExcerpt, complete }) {
+function buildVerificationPrompt({ input, review, transcriptExcerpt, complete, hasPages }) {
   return [
     `你是独立的会议纪要事实核验审稿人。请对照下方「${complete ? "完整原始转写" : "原始转写摘录"}」，逐条审查「待审纪要」的事实准确性与完整性。`,
     "审查清单（正向校验 + 反向漏项检查）：",
     "1. 建议误当决定：decisions 中若有「只是某人建议/待评估/未拍板」的条目，将其移出 decisions 并补充到 openQuestions。",
     "2. 过时信息：同一事项后面改了主意、收回或改派了任务、更正了数字、回答了问题时，纪要只能保留最终版本。修正时附最终说法的原文编号，特别是改派的负责人和新期限。用 remove 移除失效的数字、风险和后续安排，保留有效的历史对比基线。",
-    "3. 责任人/期限幻觉：actionItems 中若负责人或期限在原文中未明确约定（只是发言人随口提到），将对应字段改回「待确认」。",
+    `3. 责任人/期限幻觉：actionItems 中若负责人或期限在原文里找不到依据，将对应字段改回「待确认」。${OWNER_RULE}`,
     "4. 数值/事实偏差：overview、keyPoints、discussionSections 中若有与原文数字、单位、口径或事实相悖的句子，写出修正后的整句；keyPoints 保持「短标题｜完整结论」格式。",
     "5. 重大漏项：若原文有非常明确的已拍板决定、明确分派的行动项或关键风险被漏掉，补充进来并附 S 编号（不要把琐碎闲聊加进去）。",
     ...(complete ? [] : ["转写只是摘录：摘录里找不到依据不等于原文没有，此时不要移除条目，写进 unverifiedNotes。"]),
+    ...(hasPages ? [PAGE_RULES] : []),
     "原则：只改确有问题的条目。待审纪要已准确完整时，patch 里的数组全部留空、overview 填空字符串。所有下标都指待审纪要中的原始下标。",
     `会议主题：${input.title || "未命名会议"}`,
     `参会人：${namedParticipants(input.participants).join("、") || "未提供"}`,
@@ -477,6 +467,12 @@ export function applyVerificationPatch(summary, verificationPayload, sources = [
     if (headline) next.keyPointHeadlines = titles.with(fix.index, headline.slice(0, 24));
     if (source) {
       next.keyPointTimes = times.with(fix.index, ms);
+      const pairs = (next.pageEvidence ?? []).filter((pair) => pair.text !== current);
+      if (source.pageId) pairs.push({ text, pageId: source.id });
+      if (pairs.length) next.pageEvidence = pairs;
+      else delete next.pageEvidence;
+    } else if (next.pageEvidence) {
+      next.pageEvidence = next.pageEvidence.map((pair) => pair.text === current ? { ...pair, text } : pair);
     }
     issuesFixed += 1;
   }
@@ -581,12 +577,52 @@ function extractLockedContext(previous = {}) {
 }
 
 /**
+ * 运行纪要流水线；会后终稿同时核对同主题上一场会议留下的事项（见 carried-over.mjs）。
+ * previousMeeting 为 null 表示没有上一场，结果里这一节为空；不传则完全不处理。
+ */
+export async function runSummaryPipeline(profile, apiKey, input, { previousMeeting, ...options } = {}) {
+  const { signal } = options;
+  if (!options.final || previousMeeting === undefined) return generateMinutes(profile, apiKey, input, options);
+  const stop = new AbortController();
+  const check = () => checkCarriedOver(profile, apiKey, input, previousMeeting, {
+    signal: signal ? AbortSignal.any([signal, stop.signal]) : stop.signal,
+    requestJson: options.requestJson
+  }).catch((error) => {
+    // 附加的一节失败不影响纪要：不写这个字段，合并时沿用原有内容。
+    if (!signal?.aborted && !stop.signal.aborted) {
+      console.warn("[summary-pipeline] 核对上次遗留跳过：", error instanceof Error ? error.message : error);
+    }
+    return null;
+  });
+  // 本机模型一次只能跑一个请求，排在纪要之后；在线服务同时进行，不多等。
+  const pending = profile.transport === "ollama" ? null : check();
+  let summary;
+  try {
+    summary = await generateMinutes(profile, apiKey, input, options);
+  } catch (error) {
+    stop.abort();
+    throw error;
+  }
+  const checked = await (pending ?? check());
+  signal?.throwIfAborted?.();
+  if (!checked) return summary;
+  const { requested, ...carried } = checked;
+  return {
+    ...summary,
+    ...carried,
+    pipelineStats: requested && summary.pipelineStats
+      ? { ...summary.pipelineStats, stages: [...summary.pipelineStats.stages, "carried_over"], llmCalls: summary.pipelineStats.llmCalls + 1 }
+      : summary.pipelineStats
+  };
+}
+
+/**
  * 运行自适应 AI 纪要流水线：
  * - 滚动纪要 / fast 模式 / 短会议（<4500 字）：单阶段增强提示词直出；
  * - 中长会议会后终稿（standard / high 模式）：语义分章 → 并行结构化提取 → 全局综合；
  * - high 模式会后终稿：额外执行 1 轮独立事实核验与定点修订（可选独立 reviewProfile）。
  */
-export async function runSummaryPipeline(profile, apiKey, input, {
+async function generateMinutes(profile, apiKey, input, {
   final = false,
   qualityMode = "standard",
   reviewProfile,
@@ -594,18 +630,16 @@ export async function runSummaryPipeline(profile, apiKey, input, {
   signal,
   onOutput,
   onProgress,
+  onUsage,
   requestJson = requestStructuredJson,
   summarizeSingleStage = summarizeWithOpenAICompatible
 } = {}) {
   const startedAt = Date.now();
   const mode = ["fast", "standard", "high"].includes(qualityMode) ? qualityMode : "standard";
   const detected = detectMeetingType(input);
-  const enrichedInput = {
-    ...input,
-    detectedMeetingType: detected.label,
-    meetingTypeGuidance: detected.focusGuidance
-  };
-  const allLines = buildIndexedTranscriptLines(input.transcript);
+  const budget = summaryInputBudgetChars(profile);
+  const pageLines = buildPageLines(input.pages, { maxChars: Math.floor(budget * 0.3) });
+  const allLines = mergeEvidenceLines(buildIndexedTranscriptLines(input.transcript), pageLines);
   const totalChars = allLines.reduce((sum, line) => sum + line.text.length + 1, 0);
   // 高质量模式让模型想得更深；模型不支持按档位思考时，请求层会忽略这一项。
   const effort = mode === "high" ? "high" : "medium";
@@ -614,10 +648,10 @@ export async function runSummaryPipeline(profile, apiKey, input, {
 
   let summary;
   // 分章只在模型装不下整场会议时使用：整篇一次生成能保住跨章的指代和结论演变。
-  const shouldUseMultiStage = final && mode !== "fast" && totalChars > summaryInputBudgetChars(profile);
+  const shouldUseMultiStage = final && mode !== "fast" && totalChars > budget;
 
   if (shouldUseMultiStage) {
-    const chapters = segmentTranscriptSemantically(input.transcript, summaryChapterChars(profile));
+    const chapters = segmentTranscriptSemantically(input.transcript, { ...summaryChapterChars(profile), lines: allLines });
     if (chapters.length > 1) {
       stages.push("semantic_segment", "chapter_extract");
       onProgress?.("reasoning");
@@ -628,8 +662,7 @@ export async function runSummaryPipeline(profile, apiKey, input, {
           signal?.throwIfAborted?.();
           llmCalls += 1;
           const prompt = buildChapterExtractionPrompt({
-            input: enrichedInput,
-            detected,
+            input,
             chapter,
             totalChapters: chapters.length
           });
@@ -652,14 +685,12 @@ export async function runSummaryPipeline(profile, apiKey, input, {
       );
 
       stages.push("global_synthesis");
-      const template = summaryTemplateById(input.template);
       const locked = extractLockedContext(input.previousSummary);
       const synthesisPrompt = buildGlobalSynthesisPrompt({
-        input: enrichedInput,
-        detected,
-        template,
+        input,
         chapterExtractions,
-        locked
+        locked,
+        hasPages: pageLines.length > 0
       });
       llmCalls += 1;
       const rawGlobal = await requestJson(profile, apiKey, {
@@ -686,7 +717,7 @@ export async function runSummaryPipeline(profile, apiKey, input, {
   if (!summary) {
     stages.push("single_stage_summary");
     llmCalls += 1;
-    summary = await summarizeSingleStage(profile, apiKey, enrichedInput, final, signal, onOutput, onProgress, effort);
+    summary = await summarizeSingleStage(profile, apiKey, input, final, signal, onOutput, onProgress, effort, onUsage);
   }
 
   let verification;
@@ -705,9 +736,10 @@ export async function runSummaryPipeline(profile, apiKey, input, {
       const verifyResult = await requestJson(verifierProfile, verifierKey, {
         systemPrompt: "你是严谨的事实核验审稿人，只输出可解析的 JSON。",
         userPrompt: buildVerificationPrompt({
-          input: enrichedInput,
+          input,
           review,
           transcriptExcerpt: excerpt.map((line) => line.text).join("\n"),
+          hasPages: excerpt.some((line) => line.pageId),
           complete
         }),
         temperature: 0.1,
@@ -753,9 +785,32 @@ export async function runSummaryPipeline(profile, apiKey, input, {
     }
   }
 
-  // 数字落地校验：模型写下的每个数字都要在（校对后的）转写原文里找得到，找不到的只标待核实、不画图。
+  // 数字落地校验：模型写下的每个数字都要在（校对后的）转写或画面文字里找得到，找不到的只标待核实、不画图。
   if (Array.isArray(summary.metrics) && summary.metrics.length) {
-    summary = { ...summary, metrics: groundSummaryMetrics(summary.metrics, input.transcript) };
+    summary = { ...summary, metrics: groundSummaryMetrics(summary.metrics, input.transcript, pageEvidenceTexts(input.pages)) };
+  }
+  if (input.pages?.length) {
+    summary = holdBackUnverified(summary, input.transcript, input.pages);
+    // 核验可能改写或移除了条目，出处跟着现有的条目走。
+    summary.pageEvidence = mergePageEvidence(undefined, summary, summary);
+    if (!summary.pageEvidence) delete summary.pageEvidence;
+  }
+
+  // 负责人对照原话再查一遍；用户手写的笔记、锁定的条目和画面上的文字也算依据。
+  if (summary.actionItems?.length) {
+    summary = {
+      ...summary,
+      actionItems: checkOwners(summary.actionItems, {
+        transcript: input.transcript ?? [],
+        previous: input.previousSummary?.actionItems,
+        written: [
+          ...(input.notes ?? []),
+          ...(input.goals ?? []),
+          ...(extractLockedContext(input.previousSummary).actionItems ?? []).map((item) => item.owner),
+          ...pageLines.map((line) => line.rawText ?? line.text)
+        ].filter(Boolean).join("\n")
+      })
+    };
   }
 
   return {
@@ -777,6 +832,7 @@ export async function runSummaryPipeline(profile, apiKey, input, {
 export async function regenerateSummarySectionWithLLM(profile, apiKey, {
   meeting,
   sectionIndex,
+  pages = [],
   signal,
   requestJson = requestStructuredJson
 }) {
@@ -785,7 +841,8 @@ export async function regenerateSummarySectionWithLLM(profile, apiKey, {
     throw new Error("未找到要重新生成的议题章节。");
   }
   const targetSection = sections[sectionIndex];
-  const allLines = buildIndexedTranscriptLines(meeting?.transcript ?? []);
+  const spoken = buildIndexedTranscriptLines(meeting?.transcript ?? []);
+  const allLines = spoken.length ? mergeEvidenceLines(spoken, buildPageLines(pages)) : spoken;
   if (!allLines.length) {
     throw new Error("该会议缺少定稿转写内容，无法局部重生成章节。");
   }
@@ -825,6 +882,7 @@ export async function regenerateSummarySectionWithLLM(profile, apiKey, {
     "1. 只聚焦该议题相关的事实、指标、各方观点、卡点与结论，写成可独立读懂的中文要点。",
     "2. 保留精确数字、单位、口径与适用条件，严禁编造原文未提及信息。",
     "3. 每条 point 尽量复制行首 S 编号写入 evidenceSegmentId；仅当多个对象存在同口径可比数据时提供可选 table。",
+    ...(selectedLines.some((line) => line.pageId) ? [PAGE_RULES] : []),
     `会议主题：${meeting.title || "未命名会议"}`,
     `原章节草稿（仅供参考议题范围）：${JSON.stringify(targetSection)}`,
     `相关转写原文：\n${selectedLines.map((l) => l.text).join("\n")}`,

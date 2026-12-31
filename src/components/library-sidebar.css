@@ -110,6 +110,7 @@ span.lib-group__toggle { padding-left: 8px; }
 
 .lib-group__body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 1fr;
   transition: grid-template-rows var(--spring-smooth-duration) var(--spring-smooth);
 }

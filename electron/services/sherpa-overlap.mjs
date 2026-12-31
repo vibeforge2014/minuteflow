@@ -114,8 +114,9 @@ const comparable = (value) => String(value ?? "").toLowerCase().replace(/[\s，�
 export function trimSherpaLeadingOverlap(result, leadingMs, { previousText = "", toleranceMs = 400 } = {}) {
   const text = String(result?.text ?? "").trim();
   const unchanged = { text, segments: [] };
-  if (!text || !(leadingMs > 0)) return unchanged;
+  if (!text) return unchanged;
   const { tokens, timestamps } = result ?? {};
+  if (!(leadingMs > 0)) return { ...unchanged, ...(tokens && timestamps ? { tokens, timestamps } : {}) };
   if (!Array.isArray(tokens) || !Array.isArray(timestamps) || !tokens.length || tokens.length !== timestamps.length) {
     return unchanged;
   }
@@ -137,12 +138,15 @@ export function trimSherpaLeadingOverlap(result, leadingMs, { previousText = "",
       }
     }
   }
-  if (firstKept === 0) return unchanged;
+  // 逐字时间跟着文字一起截，留给按说话人切段用。
+  const timing = { tokens: tokens.slice(firstKept), timestamps: timestamps.slice(firstKept) };
+  if (firstKept === 0) return { ...unchanged, ...timing };
   if (firstKept >= tokens.length) return { text: "", segments: [] };
   const kept = text.slice(offsets[firstKept]).trim();
   if (!kept) return { text: "", segments: [] };
   return {
     text: kept,
+    ...timing,
     segments: [{ startMs: Math.round(startsAt(firstKept)), text: kept }]
   };
 }

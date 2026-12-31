@@ -30,13 +30,16 @@ describe("trimSherpaLeadingOverlap", () => {
   it("剔除起点落在重叠区内的文字，保留本块新内容与真实起点", () => {
     expect(trimSherpaLeadingOverlap(paraformerResult, 2000)).toEqual({
       text: "用的是 mate o s 在八个人的会议上",
-      segments: [{ startMs: 2100, text: "用的是 mate o s 在八个人的会议上" }]
+      segments: [{ startMs: 2100, text: "用的是 mate o s 在八个人的会议上" }],
+      // 逐字时间跟着文字一起截，按说话人切段时要用。
+      tokens: paraformerResult.tokens.slice(7),
+      timestamps: paraformerResult.timestamps.slice(7)
     });
   });
 
   it("首块或没有重叠时原样返回", () => {
-    expect(trimSherpaLeadingOverlap(paraformerResult, 0)).toEqual({ text: paraformerResult.text, segments: [] });
-    expect(trimSherpaLeadingOverlap(paraformerResult, 50)).toEqual({ text: paraformerResult.text, segments: [] });
+    expect(trimSherpaLeadingOverlap(paraformerResult, 0)).toEqual({ ...paraformerResult, segments: [] });
+    expect(trimSherpaLeadingOverlap(paraformerResult, 50)).toEqual({ ...paraformerResult, segments: [] });
   });
 
   it("整块都在重叠区内时不产出文字", () => {

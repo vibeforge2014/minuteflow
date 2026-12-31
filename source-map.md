@@ -12,7 +12,7 @@ MinuteFlow 是**本地优先**的会议助手，一份代码库包含三个产�
 |---|---|---|
 | 桌面端（Windows 10 22H2+ / macOS 14.2+） | Electron 43 + React 19 + TypeScript + Vite | `electron/` + `src/` |
 | 官网 | 同上（纯浏览器渲染，localStorage 演示兜底） | `src/MarketingSite.tsx` |
-| iOS / iPadOS 18+ | SwiftUI + SwiftData + Apple Speech | `ios/MeetingAssistant/` |
+| iOS / iPadOS 26+ | SwiftUI + SwiftData + Apple Speech | `ios/MeetingAssistant/` |
 
 ### 桌面端架构与数据流
 

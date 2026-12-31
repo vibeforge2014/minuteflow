@@ -1,0 +1,546 @@
+{
+ "description": "跨会议问答（虚构）：同一主题的 5 场会，外加一场其他主题的会。预算改过两次、方案改过一次，早先会议的纪要不会自动更新，要靠后面的会议判断现状。evidence 写成 [会议, 第几句]。",
+ "topics": [
+  {
+   "id": "renovation",
+   "name": "园区改造"
+  },
+  {
+   "id": "party",
+   "name": "年会"
+  }
+ ],
+ "meetings": [
+  {
+   "id": "r1",
+   "title": "园区改造启动会",
+   "scheduledAt": "2026-03-02T10:00:00",
+   "topicId": "renovation",
+   "participants": [
+    "高远",
+    "张伟",
+    "李娜"
+   ],
+   "lines": [
+    [
+     "高远",
+     "今天把园区改造的盘子先定下来，三月启动，五月底前搬进去。"
+    ],
+    [
+     "李娜",
+     "预算我先按三百万报，后面再细算。"
+    ],
+    [
+     "高远",
+     "可以，先按三百万。平面方案呢？"
+    ],
+    [
+     "张伟",
+     "我倾向全开放工位，隔断都拆掉，能多坐四十个人。"
+    ],
+    [
+     "高远",
+     "那你先出平面图，下周一评审。"
+    ],
+    [
+     "张伟",
+     "好，周一之前给。"
+    ]
+   ],
+   "summary": {
+    "topics": [],
+    "keyPoints": [],
+    "decisions": [
+     "改造预算先按三百万报"
+    ],
+    "actionItems": [
+     {
+      "id": "r1a",
+      "title": "出平面图",
+      "owner": "张伟",
+      "dueDate": "下周一",
+      "status": "todo",
+      "done": false
+     }
+    ],
+    "openQuestions": [],
+    "risks": [],
+    "nextSteps": []
+   }
+  },
+  {
+   "id": "r2",
+   "title": "平面方案评审",
+   "scheduledAt": "2026-03-09T10:00:00",
+   "topicId": "renovation",
+   "participants": [
+    "高远",
+    "张伟",
+    "李娜"
+   ],
+   "lines": [
+    [
+     "张伟",
+     "平面图出来了，全开放，一共两百一十个工位。"
+    ],
+    [
+     "李娜",
+     "会议室是不是少了点？"
+    ],
+    [
+     "张伟",
+     "六个小的，两个大的，够用。"
+    ],
+    [
+     "高远",
+     "那就按全开放这版定，下一步报消防。"
+    ],
+    [
+     "张伟",
+     "消防材料我来准备，三月二十号之前交。"
+    ],
+    [
+     "李娜",
+     "施工队我去找三家比价。"
+    ]
+   ],
+   "summary": {
+    "topics": [],
+    "keyPoints": [],
+    "decisions": [
+     "平面方案采用全开放工位"
+    ],
+    "actionItems": [
+     {
+      "id": "r2a",
+      "title": "准备并提交消防材料",
+      "owner": "张伟",
+      "dueDate": "3月20日",
+      "status": "todo",
+      "done": false
+     },
+     {
+      "id": "r2b",
+      "title": "找三家施工队比价",
+      "owner": "李娜",
+      "dueDate": "",
+      "status": "todo",
+      "done": false
+     }
+    ],
+    "openQuestions": [],
+    "risks": [],
+    "nextSteps": []
+   }
+  },
+  {
+   "id": "r3",
+   "title": "改造预算评审",
+   "scheduledAt": "2026-03-16T10:00:00",
+   "topicId": "renovation",
+   "participants": [
+    "高远",
+    "李娜",
+    "郑洁"
+   ],
+   "lines": [
+    [
+     "郑洁",
+     "财务这边看了，三百万批不下来，办公家具那块可以用旧的。"
+    ],
+    [
+     "李娜",
+     "家具不换的话能省四十万。"
+    ],
+    [
+     "高远",
+     "那预算就压到二百六十万。"
+    ],
+    [
+     "郑洁",
+     "二百六十万我可以走流程。"
+    ],
+    [
+     "李娜",
+     "比价还差一家没回，我催一下。"
+    ]
+   ],
+   "summary": {
+    "topics": [],
+    "keyPoints": [],
+    "decisions": [
+     "改造预算压到二百六十万，沿用旧家具"
+    ],
+    "actionItems": [],
+    "openQuestions": [
+     "第三家施工队什么时候报价"
+    ],
+    "risks": [],
+    "nextSteps": []
+   }
+  },
+  {
+   "id": "r4",
+   "title": "消防沟通会",
+   "scheduledAt": "2026-03-23T10:00:00",
+   "topicId": "renovation",
+   "participants": [
+    "高远",
+    "张伟",
+    "何俊"
+   ],
+   "lines": [
+    [
+     "何俊",
+     "全开放这版消防过不了，疏散通道不够，中间必须有防火隔断。"
+    ],
+    [
+     "高远",
+     "没有别的办法？"
+    ],
+    [
+     "何俊",
+     "没有，规范写死了。"
+    ],
+    [
+     "高远",
+     "那方案改成半开放，中间两道隔断保留。"
+    ],
+    [
+     "张伟",
+     "那工位会少三十个，剩一百八十个。"
+    ],
+    [
+     "高远",
+     "可以接受。张伟你重新出一版材料交消防。"
+    ],
+    [
+     "张伟",
+     "这个月底之前交。"
+    ],
+    [
+     "高远",
+     "还有施工时段，张伟你找物业确认，晚上能不能施工。"
+    ],
+    [
+     "张伟",
+     "好，我去问。"
+    ]
+   ],
+   "summary": {
+    "topics": [],
+    "keyPoints": [],
+    "decisions": [
+     "平面方案改为半开放，保留两道防火隔断"
+    ],
+    "actionItems": [
+     {
+      "id": "r4a",
+      "title": "重新提交消防材料",
+      "owner": "张伟",
+      "dueDate": "3月底",
+      "status": "todo",
+      "done": false
+     },
+     {
+      "id": "r4b",
+      "title": "找物业确认夜间施工时段",
+      "owner": "张伟",
+      "dueDate": "",
+      "status": "todo",
+      "done": false
+     }
+    ],
+    "openQuestions": [],
+    "risks": [],
+    "nextSteps": []
+   }
+  },
+  {
+   "id": "r5",
+   "title": "施工前碰头会",
+   "scheduledAt": "2026-03-30T10:00:00",
+   "topicId": "renovation",
+   "participants": [
+    "高远",
+    "张伟",
+    "李娜",
+    "郑洁"
+   ],
+   "lines": [
+    [
+     "张伟",
+     "消防材料上周五已经交了，那边也收了，等批复。"
+    ],
+    [
+     "李娜",
+     "三家比完了，选宏远，工期最短。"
+    ],
+    [
+     "李娜",
+     "不过加了两道隔断，要多二十万。"
+    ],
+    [
+     "郑洁",
+     "那总共二百八十万，我这边可以批。"
+    ],
+    [
+     "高远",
+     "好，预算最后就定二百八十万，不再加了。"
+    ],
+    [
+     "高远",
+     "物业那边怎么说？"
+    ],
+    [
+     "张伟",
+     "物业还没回我，我明天再去一趟。"
+    ],
+    [
+     "高远",
+     "抓紧。另外施工公告也要发，张伟你周五之前写好。"
+    ],
+    [
+     "张伟",
+     "行。"
+    ]
+   ],
+   "summary": {
+    "topics": [],
+    "keyPoints": [],
+    "decisions": [
+     "改造预算定为二百八十万",
+     "施工队选宏远"
+    ],
+    "actionItems": [
+     {
+      "id": "r5a",
+      "title": "写施工公告",
+      "owner": "张伟",
+      "dueDate": "周五",
+      "status": "todo",
+      "done": false
+     }
+    ],
+    "openQuestions": [
+     "物业是否同意夜间施工"
+    ],
+    "risks": [],
+    "nextSteps": []
+   }
+  },
+  {
+   "id": "p1",
+   "title": "年会筹备会",
+   "scheduledAt": "2026-03-25T14:00:00",
+   "topicId": "party",
+   "participants": [
+    "张伟",
+    "苏晴"
+   ],
+   "lines": [
+    [
+     "苏晴",
+     "年会预算今年是十二万，比去年少三万。"
+    ],
+    [
+     "张伟",
+     "场地我来订，下周给两个备选。"
+    ],
+    [
+     "苏晴",
+     "节目单我来收。"
+    ]
+   ],
+   "summary": {
+    "topics": [],
+    "keyPoints": [],
+    "decisions": [
+     "年会预算十二万"
+    ],
+    "actionItems": [
+     {
+      "id": "p1a",
+      "title": "订年会场地",
+      "owner": "张伟",
+      "dueDate": "下周",
+      "status": "todo",
+      "done": false
+     },
+     {
+      "id": "p1b",
+      "title": "收集节目单",
+      "owner": "苏晴",
+      "dueDate": "",
+      "status": "todo",
+      "done": false
+     }
+    ],
+    "openQuestions": [],
+    "risks": [],
+    "nextSteps": []
+   }
+  }
+ ],
+ "questions": [
+  {
+   "id": "lib-budget",
+   "type": "changed",
+   "question": "预算最后定了多少？",
+   "gold": {
+    "all": [
+     [
+      "280万"
+     ]
+    ]
+   },
+   "evidence": [
+    [
+     "r5",
+     4
+    ],
+    [
+     "r5",
+     5
+    ]
+   ],
+   "scope": "renovation",
+   "meetings": [
+    "r5"
+   ]
+  },
+  {
+   "id": "lib-owes",
+   "type": "open",
+   "question": "张伟还欠哪些事？",
+   "gold": {
+    "all": [
+     [
+      "物业"
+     ],
+     [
+      "公告"
+     ]
+    ],
+    "none": [
+     [
+      "年会"
+     ]
+    ]
+   },
+   "evidence": [
+    [
+     "r4",
+     8
+    ],
+    [
+     "r4",
+     9
+    ],
+    [
+     "r5",
+     7
+    ],
+    [
+     "r5",
+     8
+    ],
+    [
+     "r5",
+     9
+    ]
+   ],
+   "scope": "renovation",
+   "meetings": [
+    "r5"
+   ]
+  },
+  {
+   "id": "lib-plan",
+   "type": "changed",
+   "question": "平面方案是什么时候改的，为什么改？",
+   "gold": {
+    "all": [
+     [
+      "3月23"
+     ],
+     [
+      "消防",
+      "疏散",
+      "隔断"
+     ]
+    ]
+   },
+   "evidence": [
+    [
+     "r4",
+     1
+    ],
+    [
+     "r4",
+     4
+    ]
+   ],
+   "scope": "renovation",
+   "meetings": [
+    "r4"
+   ]
+  },
+  {
+   "id": "lib-contractor",
+   "type": "detail",
+   "question": "施工队选了哪家？",
+   "gold": {
+    "all": [
+     [
+      "宏远"
+     ]
+    ]
+   },
+   "evidence": [
+    [
+     "r5",
+     2
+    ]
+   ],
+   "scope": "renovation",
+   "meetings": [
+    "r5"
+   ]
+  },
+  {
+   "id": "lib-parking",
+   "type": "absent",
+   "question": "停车位要加多少个？",
+   "scope": "renovation"
+  },
+  {
+   "id": "lib-scope",
+   "type": "absent",
+   "question": "年会预算是多少？",
+   "scope": "renovation"
+  },
+  {
+   "id": "lib-party",
+   "type": "detail",
+   "question": "年会预算是多少？",
+   "gold": {
+    "all": [
+     [
+      "12万"
+     ]
+    ]
+   },
+   "evidence": [
+    [
+     "p1",
+     1
+    ]
+   ],
+   "scope": "all",
+   "meetings": [
+    "p1"
+   ]
+  }
+ ]
+}

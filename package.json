@@ -1,10 +1,10 @@
 {
   "name": "minuteflow",
   "productName": "MinuteFlow",
-  "version": "0.1.76",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
-  "main": "electron/main.mjs",
+  "main": "electron/entry.mjs",
   "scripts": {
     "dev": "vite",
     "dev:electron": "node scripts/dev-electron.mjs",
@@ -18,6 +18,7 @@
     "typecheck:all": "npm run typecheck && npm run check:main",
     "postinstall": "node scripts/patch-dev-electron-plist.mjs",
     "build:apple-speech": "bash scripts/build-apple-speech.sh",
+    "build:screen-text": "bash scripts/build-screen-text.sh",
     "test": "vitest run",
     "test:watch": "vitest",
     "preview": "vite preview",
@@ -26,7 +27,15 @@
     "eval:asr": "NODE_USE_ENV_PROXY=1 node scripts/asr-eval/run.mjs",
     "eval:asr:smoke": "node scripts/asr-eval/make-smoke.mjs",
     "eval:asr:model": "NODE_USE_ENV_PROXY=1 node scripts/asr-eval/fetch-model.mjs",
-    "eval:summary": "NODE_USE_ENV_PROXY=1 node scripts/summary-eval/run.mjs"
+    "eval:summary": "NODE_USE_ENV_PROXY=1 node scripts/summary-eval/run.mjs",
+    "eval:chat": "NODE_USE_ENV_PROXY=1 node scripts/chat-eval/run.mjs",
+    "eval:edits": "NODE_USE_ENV_PROXY=1 node scripts/edits-eval/run.mjs",
+    "eval:preview": "node scripts/asr-eval/live-preview.mjs",
+    "eval:live": "NODE_USE_ENV_PROXY=1 node scripts/live-eval/run.mjs",
+    "eval:screens": "NODE_USE_ENV_PROXY=1 node scripts/screens-eval/run.mjs",
+    "eval:screens:make": "node scripts/screens-eval/make.mjs",
+    "eval:speakers": "node scripts/speakers-eval/run.mjs",
+    "eval:speakers:make": "node scripts/speakers-eval/make.mjs"
   },
   "dependencies": {
     "@ffmpeg-installer/ffmpeg": "^1.1.0",

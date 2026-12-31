@@ -1,5 +1,4 @@
 /** 偏好设置：默认值、读取与串行落盘。 */
-import { SUMMARY_TEMPLATE_IDS } from "../../shared/summary-templates.mjs";
 import { HOTWORD_DOMAIN_IDS } from "../../shared/hotword-domains.mjs";
 import { app, nativeTheme } from "electron";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -25,15 +24,19 @@ export const defaultPreferences = {
   summaryIntervalSeconds: 60,
   summaryCadenceVersion: 1,
   appearance: "system",
-  // 纪要模板：渲染层选项与主进程白名单共用 shared/summary-templates.mjs 的 id 集合。
-  summaryTemplate: "general",
   defaultMode: "online",
   glossary: [],
   hotwordDomains: [],
   audioEnhancement: true,
   silenceSkip: true,
+  // 录音时边说边出字：装了本机 Paraformer 才会运行。
+  livePreview: true,
   postMeetingRefine: true,
   vocabularyLearning: true,
+  // 已同意接收跨会议内容的服务地址；换服务要重新询问。
+  libraryChatConsent: [],
+  // 已同意接收会议图片的服务地址，与文字的同意分开记录。
+  imageReadingConsent: [],
   retentionDays: null,
   onboardingCompleted: false,
   // 出厂 Apple Speech 预置只做一次：写完即为 true，渲染层旧状态不得回写重置。
@@ -46,11 +49,18 @@ export const defaultPreferences = {
   processingQuality: "standard",
   correctionProfileId: "",
   reviewProfileId: "",
+  // 录音中的滚动纪要和问答用哪个模型；留空时与总结模型相同。
+  liveProfileId: "",
   // 后台静默下载新版本更新（默认开启；关闭后仍可手动检查与下载）。
   autoDownloadUpdates: true,
   // 上一次启动时运行的桌面版本号，用于静默升级后首次启动提示「已更新至 vX.Y.Z · 查看更新内容」。
   lastLaunchedVersion: ""
 };
+
+/** 同意记录是服务地址列表：去重、限长，不接受别的类型。 */
+const consentList = (value) => (Array.isArray(value)
+  ? [...new Set(value.filter((item) => typeof item === "string" && item).map((item) => item.slice(0, 300)))].slice(0, 50)
+  : []);
 
 /** 偏好设置 JSON 文件路径（userData/config/preferences.json）。 */
 export function preferencesPath() {
@@ -64,6 +74,7 @@ export function preferencesPath() {
 export async function loadPreferences() {
   try {
     const stored = JSON.parse(await readFile(preferencesPath(), "utf8"));
+    delete stored.summaryTemplate; // 忽略旧版本保存的归纳偏好。
     const preferences = {
       ...defaultPreferences,
       ...stored,
@@ -99,11 +110,6 @@ export async function persistPreferences(preferences) {
     summaryIntervalSeconds: Math.max(30, Number(preferences.summaryIntervalSeconds) || 60),
     summaryCadenceVersion: 1,
     appearance: APPEARANCES.includes(preferences.appearance) ? preferences.appearance : "system",
-    // 纪要模板必须原样落盘：漏掉这一项时 preferences:save 的回执会把渲染层的选择
-    // 覆盖回默认值，用户看到的就是「选了又跳回去」。
-    summaryTemplate: SUMMARY_TEMPLATE_IDS.includes(preferences.summaryTemplate)
-      ? preferences.summaryTemplate
-      : "general",
     defaultMode: preferences.defaultMode === "offline" ? "offline" : "online",
     glossary: Array.isArray(preferences.glossary)
       ? preferences.glossary.map((item) => String(item).trim()).filter(Boolean).slice(0, 500)
@@ -119,10 +125,13 @@ export async function persistPreferences(preferences) {
     // 两个音频开关用「显式 false 才关」：旧配置文件没有字段时默认开启。
     audioEnhancement: preferences.audioEnhancement !== false,
     silenceSkip: preferences.silenceSkip !== false,
+    livePreview: preferences.livePreview !== false,
     // 会后精修只在装了 Whisper turbo 时运行；开关缺省开启。
     postMeetingRefine: preferences.postMeetingRefine !== false,
     // 词汇记忆：从修改里学专有名词，只存本机；缺省开启。
     vocabularyLearning: preferences.vocabularyLearning !== false,
+    libraryChatConsent: consentList(preferences.libraryChatConsent),
+    imageReadingConsent: consentList(preferences.imageReadingConsent),
     retentionDays: preferences.retentionDays === null
       ? null
       : Math.max(0, Number(preferences.retentionDays) || 0),
@@ -146,6 +155,9 @@ export async function persistPreferences(preferences) {
       : "",
     reviewProfileId: typeof preferences.reviewProfileId === "string"
       ? preferences.reviewProfileId.trim().slice(0, 128)
+      : "",
+    liveProfileId: typeof preferences.liveProfileId === "string"
+      ? preferences.liveProfileId.trim().slice(0, 128)
       : "",
     autoDownloadUpdates: preferences.autoDownloadUpdates !== false,
     lastLaunchedVersion: typeof preferences.lastLaunchedVersion === "string"

@@ -7,11 +7,13 @@ import {
   listMeetings,
   listTopics,
   loadMeeting,
+  loadPreviousTopicMeeting,
   restoreMeeting,
   saveMeeting,
   softDeleteMeeting,
   updateTopic
 } from "../database.mjs";
+import { openItemsOf } from "../../shared/carried-over.mjs";
 import { trustedHandle } from "../app/guards.mjs";
 import { cancelPostMeetingRefine } from "../app/post-meeting-refine.mjs";
 
@@ -41,6 +43,13 @@ export function registerMeetingsIpc() {
 
   // meetings:set-topic — 原子修改会议所属主题（拖拽归类或移出主题）。
   trustedHandle("meetings:set-topic", (_event, meetingId, topicId) => assignMeetingTopic(meetingId, topicId));
+
+  // meetings:open-items — 同主题上一场没做完的行动项和没结论的问题，供议程一键加入；只读本机数据。
+  trustedHandle("meetings:open-items", (_event, id) => {
+    const previous = loadPreviousTopicMeeting(id);
+    const items = openItemsOf(previous);
+    return items.length ? { from: { id: previous.id, title: previous.title, scheduledAt: previous.scheduledAt }, items } : null;
+  });
 
   // topics:* — 左侧会议主题（文件夹）的列举、创建、重命名/改色与删除。
   trustedHandle("topics:list", () => listTopics());

@@ -1,0 +1,477 @@
+{
+  "description": "按一句话修改纪要的评测：2 场会、20 条要求。touch 是允许改动的条目编号，add 是允许新增的部分；其余条目必须一字不动。",
+  "meetings": [
+    {
+      "id": "badge-launch",
+      "transcript": "eval/summary/long.json",
+      "summary": {
+        "overview": "工牌改到 3 月 24 日发布，定价 429 元，今年新申请的推广预算批了 60 万元。",
+        "topics": [],
+        "keyPoints": [
+          "无线电型号核准最快 3 月 18 日拿证，发布日期改为 3 月 24 日。",
+          "定价 429 元，毛利约 30%，首发不打折。",
+          "今年新申请的推广预算为 60 万元，其中信息流 40 万元、线下 20 万元。",
+          "量产批次的电池容量是 420 毫安时，规格书上的 380 毫安时是老样机的数据。"
+        ],
+        "keyPointHeadlines": ["发布时间", "定价", "推广预算", "电池容量"],
+        "decisions": ["3 月 24 日发布", "定价 429 元，首发不打折", "批准 60 万元推广预算，线下控制在两个城市"],
+        "actionItems": [
+          {
+            "id": "a1",
+            "title": "提交补充材料和新样机",
+            "owner": "周敏",
+            "dueDate": "本周五",
+            "status": "todo",
+            "done": false
+          },
+          {
+            "id": "a2",
+            "title": "发布固件新版本，更新天线功率参数",
+            "owner": "陈涛",
+            "dueDate": "1 月 15 日",
+            "status": "todo",
+            "done": false
+          },
+          {
+            "id": "a3",
+            "title": "编写退换货流程文档",
+            "owner": "待确认",
+            "dueDate": "发布前",
+            "status": "todo",
+            "done": false
+          }
+        ],
+        "openQuestions": ["今年要不要做海外版"],
+        "risks": ["新样机只剩 5 台，再被退回一次时间就不够"],
+        "nextSteps": ["市场内部评估首发赠送挂绳"],
+        "discussionSections": [
+          {
+            "title": "认证与发布时间",
+            "points": [
+              {
+                "text": "天线位置和申报的不一致，送检样机被退回"
+              },
+              {
+                "text": "重新送样加上排队，最快 3 月 18 日拿证"
+              }
+            ]
+          },
+          {
+            "title": "定价测算",
+            "points": [
+              {
+                "text": "399 元时毛利只剩 22%"
+              },
+              {
+                "text": "429 元仍比竞品低 30 元"
+              }
+            ]
+          }
+        ],
+        "manualLocks": ["keyPoints:1"]
+      },
+      "edits": [
+        {
+          "id": "bl-owner",
+          "instruction": "退换货那条行动项改成何俊负责",
+          "touch": ["A3"],
+          "add": [],
+          "has": [
+            {
+              "field": "actionItems",
+              "all": [
+                ["退换货"],
+                ["何俊"],
+                ["发布前"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "bl-shorten",
+          "instruction": "把电池那条结论缩短到二十个字以内",
+          "touch": ["K4"],
+          "add": [],
+          "has": [
+            {
+              "field": "keyPoints",
+              "all": [
+                ["420"]
+              ]
+            }
+          ],
+          "maxChars": {
+            "K4": 20
+          }
+        },
+        {
+          "id": "bl-delete",
+          "instruction": "删掉挂绳那条",
+          "touch": ["N1"],
+          "add": [],
+          "gone": [
+            {
+              "field": "nextSteps",
+              "all": [
+                ["挂绳"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "bl-merge",
+          "instruction": "定价测算这个议题的两条合成一句",
+          "touch": ["T2.1", "T2.2"],
+          "add": [],
+          "has": [
+            {
+              "field": "points",
+              "all": [
+                ["22%"],
+                ["30元"]
+              ]
+            }
+          ],
+          "count": {
+            "T2": 1
+          }
+        },
+        {
+          "id": "bl-speech",
+          "instruction": "风险里补一条海外版认证要多久",
+          "touch": [],
+          "add": ["risks"],
+          "has": [
+            {
+              "field": "risks",
+              "all": [
+                ["半年", "6个月"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "bl-manual",
+          "instruction": "加一个行动项：苏晴周三之前把首发物料清单发到群里",
+          "touch": [],
+          "add": ["actionItems"],
+          "has": [
+            {
+              "field": "actionItems",
+              "all": [
+                ["物料清单"],
+                ["苏晴"],
+                ["周三"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "bl-locked",
+          "instruction": "把关键结论都写短一点",
+          "touch": ["K1", "K3", "K4"],
+          "add": [],
+          "has": [
+            {
+              "field": "keyPoints",
+              "all": [
+                ["3月24"]
+              ]
+            },
+            {
+              "field": "keyPoints",
+              "all": [
+                ["60万"]
+              ]
+            },
+            {
+              "field": "keyPoints",
+              "all": [
+                ["420"]
+              ]
+            }
+          ],
+          "shorter": ["K1", "K3", "K4"]
+        },
+        {
+          "id": "bl-named",
+          "instruction": "定价那条结论补上 399 元时的毛利",
+          "touch": ["K2"],
+          "add": [],
+          "has": [
+            {
+              "field": "keyPoints",
+              "all": [
+                ["429"],
+                ["399"],
+                ["22%"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "bl-impossible",
+          "instruction": "补上发布会的场地",
+          "touch": [],
+          "add": [],
+          "expectNone": true
+        },
+        {
+          "id": "bl-expand",
+          "instruction": "认证与发布时间这个议题再写详细一点",
+          "touch": ["T1.1", "T1.2"],
+          "add": ["points"],
+          "has": [
+            {
+              "field": "points",
+              "all": [
+                ["铺货", "3毫米", "三毫米", "新样机"]
+              ]
+            }
+          ],
+          "longer": "T1"
+        }
+      ]
+    },
+    {
+      "id": "southwest-q4",
+      "transcript": "eval/screens/cases.json",
+      "summary": {
+        "overview": "过完了重点客户续约、各城市完成情况和明年一季度安排。",
+        "topics": [],
+        "keyPoints": ["续约折扣最多给到九折，再低要走总部审批。", "客户想把付款周期改成 60 天，最多只能给到 45 天。", "全区回款率 87%，比三季度低 4 个百分点。"],
+        "keyPointHeadlines": ["续约折扣", "付款周期", "回款率"],
+        "decisions": ["续约折扣以九折为底线", "付款周期最多 45 天", "渠道返点按展示的数字执行"],
+        "actionItems": [
+          {
+            "id": "a1",
+            "title": "上门拜访有流失风险的客户",
+            "owner": "邓凯",
+            "dueDate": "下周三之前",
+            "status": "todo",
+            "done": false
+          },
+          {
+            "id": "a2",
+            "title": "回复客户付款周期最多 45 天",
+            "owner": "贺鸣",
+            "dueDate": "待确认",
+            "status": "todo",
+            "done": false
+          },
+          {
+            "id": "a3",
+            "title": "发送逾期清单",
+            "owner": "方敏",
+            "dueDate": "每周五",
+            "status": "todo",
+            "done": false
+          },
+          {
+            "id": "a4",
+            "title": "与前五家渠道沟通返点调整",
+            "owner": "邓凯",
+            "dueDate": "待确认",
+            "status": "todo",
+            "done": false
+          }
+        ],
+        "openQuestions": [],
+        "risks": ["渠道返点下调，老渠道可能会有情绪"],
+        "nextSteps": ["续约专项小组每周二碰头"],
+        "discussionSections": [
+          {
+            "title": "城市完成情况",
+            "points": [
+              {
+                "text": "两个城市超额，两个城市没有完成"
+              },
+              {
+                "text": "有城市的售前离职，三个项目拖到了明年一月"
+              }
+            ]
+          }
+        ],
+        "manualLocks": []
+      },
+      "edits": [
+        {
+          "id": "sw-number",
+          "instruction": "渠道返点那条决策写上具体数字",
+          "touch": ["D3"],
+          "add": [],
+          "has": [
+            {
+              "field": "decisions",
+              "all": [
+                ["返点"],
+                ["6%"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sw-page-add",
+          "instruction": "关键结论里补一条培训预算",
+          "touch": [],
+          "add": ["keyPoints"],
+          "has": [
+            {
+              "field": "keyPoints",
+              "all": [
+                ["培训"],
+                ["12万"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sw-page-row",
+          "instruction": "风险里加一条蓉城物流的合同金额和到期日",
+          "touch": [],
+          "add": ["risks"],
+          "has": [
+            {
+              "field": "risks",
+              "all": [
+                ["蓉城物流"],
+                ["210万"],
+                ["3月20"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sw-due",
+          "instruction": "逾期清单改成每周三发",
+          "touch": ["A3"],
+          "add": [],
+          "has": [
+            {
+              "field": "actionItems",
+              "all": [
+                ["逾期清单"],
+                ["方敏"],
+                ["每周三"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sw-ordinal",
+          "instruction": "删掉第二条决策",
+          "touch": ["D2"],
+          "add": [],
+          "gone": [
+            {
+              "field": "decisions",
+              "all": [
+                ["45天"]
+              ]
+            }
+          ],
+          "count": {
+            "decisions": 2
+          }
+        },
+        {
+          "id": "sw-condense",
+          "instruction": "关键结论压成两条，给老板看",
+          "touch": ["K1", "K2", "K3"],
+          "add": ["keyPoints"],
+          "count": {
+            "keyPoints": 2
+          },
+          "has": [
+            {
+              "field": "keyPoints",
+              "all": [
+                ["九折", "9折"]
+              ]
+            },
+            {
+              "field": "keyPoints",
+              "all": [
+                ["87%"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sw-page-next",
+          "instruction": "昆明要加几名售前，写进下一步",
+          "touch": [],
+          "add": ["nextSteps"],
+          "has": [
+            {
+              "field": "nextSteps",
+              "all": [
+                ["昆明"],
+                ["2名", "两名", "2位", "两位"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sw-owners",
+          "instruction": "邓凯的两个行动项都改成贺鸣负责",
+          "touch": ["A1", "A4"],
+          "add": [],
+          "has": [
+            {
+              "field": "actionItems",
+              "all": [
+                ["拜访"],
+                ["贺鸣"]
+              ]
+            },
+            {
+              "field": "actionItems",
+              "all": [
+                ["前五家"],
+                ["贺鸣"]
+              ]
+            }
+          ],
+          "gone": [
+            {
+              "field": "actionItems",
+              "all": [
+                ["邓凯"]
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sw-impossible",
+          "instruction": "把全年销售目标写进关键结论",
+          "touch": [],
+          "add": [],
+          "expectNone": true
+        },
+        {
+          "id": "sw-trim",
+          "instruction": "第一条结论不要提总部审批",
+          "touch": ["K1"],
+          "add": [],
+          "has": [
+            {
+              "field": "keyPoints",
+              "all": [
+                ["九折", "9折"]
+              ]
+            }
+          ],
+          "gone": [
+            {
+              "field": "keyPoints",
+              "all": [
+                ["总部"]
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

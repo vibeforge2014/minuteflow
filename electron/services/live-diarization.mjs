@@ -26,6 +26,7 @@ import {
   windowsToTurns
 } from "./diarization-core.mjs";
 import { applyDiarization } from "./diarization.mjs";
+import { transcriptSpans } from "./speech-timing.mjs";
 
 /** 直播 8 秒块内切子窗检测插话的参数。 */
 const LIVE_SUBWINDOW_MS = 2_200;
@@ -306,12 +307,13 @@ export function labelLiveChunk(sessionKey, wavBuffer, speechIntervalsMs, options
  * 会按检测到的说话人轮次拆段并分别贴标，而不再整块强行合并成同一人。
  * 失败或语音过短时返回 null，调用方回退按轨默认标签。
  * options.track 为 "system" 时按远端口径贴标（没有「我」）。
+ * options.timing 是本块的逐字时间：有它就按停顿取声音，并在换人的那个字上切开。
  */
 export function labelLiveSegments(sessionKey, wavBuffer, segments, options = {}) {
   try {
     if (!segments?.length) return null;
-    const speechIntervals = segments
-      .map((segment) => ({ startMs: segment.startMs, endMs: segment.endMs }))
+    const timings = options.timing ? [options.timing] : [];
+    const speechIntervals = transcriptSpans(segments, timings)
       .filter((span) => span.endMs > span.startMs);
     const speechMs = speechIntervals.reduce((total, span) => total + (span.endMs - span.startMs), 0);
     if (speechMs < LIVE_SUBWINDOW_MIN_MS) return null;
@@ -347,7 +349,7 @@ export function labelLiveSegments(sessionKey, wavBuffer, segments, options = {})
 
     const turns = classifyLiveChunkWindows(sessionKey, fullEmbedding, subWindows, options);
     if (!turns?.length) return null;
-    return applyDiarization(segments, options.track === "system" ? turns.map(toRemoteLiveLabel) : turns);
+    return applyDiarization(segments, options.track === "system" ? turns.map(toRemoteLiveLabel) : turns, { timings, partial: true });
   } catch {
     return null;
   }

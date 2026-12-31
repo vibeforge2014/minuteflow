@@ -30,7 +30,8 @@ export function speakerBins(speech: TranscriptSegment[], durationMs: number, cou
   const width = durationMs / count;
   const talk = new Float32Array(count * SPEAKER_COLORS.length);
   for (const segment of speech) {
-    const color = SPEAKER_COLORS.indexOf(speakerColor(segment.speakerId));
+    const color = SPEAKER_COLORS.findIndex((name) => name === speakerColor(segment.speakerId));
+    if (color < 0) continue;
     const last = Math.min(count - 1, Math.ceil(segment.endMs / width) - 1);
     for (let bin = Math.max(0, Math.floor(segment.startMs / width)); bin <= last; bin += 1) {
       const overlap = Math.min(segment.endMs, (bin + 1) * width) - Math.max(segment.startMs, bin * width);

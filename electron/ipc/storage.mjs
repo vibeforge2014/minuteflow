@@ -175,7 +175,7 @@ async function buildReport() {
     downloading: downloading && model.kind === "partial"
   }));
   const totalBytes = databaseBytes
-    + meetings.reduce((sum, meeting) => sum + meeting.audioBytes, 0)
+    + meetings.reduce((sum, meeting) => sum + meeting.audioBytes + meeting.pageBytes, 0)
     + sumBytes(localModelItems)
     + sumBytes(cacheParts);
   return {

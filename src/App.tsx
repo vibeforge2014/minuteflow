@@ -19,16 +19,24 @@ import { Sidebar } from "./components/Sidebar";
 import { DocumentWorkspace } from "./components/DocumentWorkspace";
 import { ChatPanel } from "./components/ChatPanel";
 import { LiveSummary } from "./components/LiveSummary";
+import { OpenItems } from "./components/OpenItems";
 import { RecorderBar } from "./components/RecorderBar";
+import { SpeakerRibbons } from "./components/SpeakerRibbons";
+import { liveSpeakersStore, useLiveSpeakerTrack } from "./store/liveSpeakers";
+import { isNamedSpeaker, renameSpeakerInMeeting } from "../shared/speakers.mjs";
 import { RecordingDock } from "./components/RecordingDock";
 import { NewMeetingDialog } from "./components/NewMeetingDialog";
 import { quickMeetingTitle } from "./lib/format";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ExportDialog } from "./components/ExportDialog";
 import { Toast } from "./components/Toast";
+import { SourcePreview } from "./components/SourcePreview";
+import { LibraryChatPanel, type LibraryChatRequest } from "./components/LibraryChatPanel";
+import { libraryChatSessionId } from "./lib/chat-sessions";
 import { EmptyState } from "./components/EmptyState";
 import { ConfirmDialog, useConfirmDialog } from "./components/ConfirmDialog";
 import { DeletedMeetingsDialog } from "./components/DeletedMeetingsDialog";
+import { TodosDialog, type TodosTarget } from "./components/TodosDialog";
 import { OnboardingDialog } from "./components/OnboardingDialog";
 import { PaywallDialog } from "./components/PaywallDialog";
 import { SystemPermissionsDialog } from "./components/SystemPermissionsDialog";
@@ -46,10 +54,20 @@ import { useExitFlush } from "./app/hooks/useExitFlush";
 import { useFileDrop } from "./app/hooks/useFileDrop";
 import { useMeetingStore } from "./store/meetingStore";
 import { useMeetingRecorder } from "./hooks/useMeetingRecorder";
+import { useMeetingPhotos } from "./hooks/useMeetingPhotos";
+import { useScreenCapture } from "./hooks/useScreenCapture";
+import { useMeetingPages, usePagesStore } from "./store/pagesStore";
+import { isImageFile } from "./services/screen-capture";
+import { PageReadingDialog } from "./components/PageReadingDialog";
+import { PageViewer } from "./components/PageViewer";
+import { ScreenCaptureControl } from "./components/ScreenCaptureControl";
+import { pageIdFromEvidence } from "../shared/meeting-pages.mjs";
+import { sentenceBefore } from "./lib/chat-citations";
+import { hasSummaryContent } from "./lib/summary";
 import { useExitPresence } from "./hooks/useExitPresence";
 import { api } from "./lib/api";
 import type { CreateMeetingInput, Meeting, ModelProfile, SystemPermissionStatus } from "./types";
-import { buildRecordingReadiness, deriveWorkspaceStage, isImportedMeeting, isLocalTranscriptionTransport, shouldAutoOpenRightPanel, shouldUseTranscriptionWorkspace, type WorkspaceStage } from "./lib/workspace";
+import { buildRecordingReadiness, deriveWorkspaceStage, findPlayingSegment, isImportedMeeting, isLocalTranscriptionTransport, shouldAutoOpenRightPanel, shouldUseTranscriptionWorkspace, type WorkspaceStage } from "./lib/workspace";
 import { describeImportProcessing, isActiveImportJob, selectMeetingImportJob, shouldRollImportSummary } from "./lib/import-status";
 import { finishPermissionSetup, shouldOpenPermissionSetup, SYSTEM_AUDIO_PERMISSION_REQUIRED } from "./lib/permissions";
 import { applyAppearance } from "./lib/appearance";
@@ -98,10 +116,14 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
   // —— 弹层与布局的本地 UI 状态（不进入 Zustand 全局 store） ——
   const [newMeetingOpen, setNewMeetingOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
+  const [todos, setTodos] = useState<TodosTarget | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [onboardingSavedModel, setOnboardingSavedModel] = useState<ModelProfile>();
   const [permissionsOpen, setPermissionsOpen] = useState(false);
   const [rightPanelOpen, setRightPanelOpen] = useState(true);
+  /** 打开着的跨会议问答；占用右栏，关闭后回到当前会议的问答。 */
+  const [libraryChat, setLibraryChat] = useState<LibraryChatRequest | null>(null);
+  const panelOpenBeforeLibraryChat = useRef(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const libraryButtonRef = useRef<HTMLButtonElement>(null);
   const [liveDocument, setLiveDocument] = useState<"notes" | "summary" | null>(null);
@@ -190,6 +212,48 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
   }, [meetings, searchResultIds, selectedTopicId]);
   const playback = usePlayback(meeting?.id, notify);
   const { playerAvailable, seekTo, jumpToMinutesSource } = playback;
+  /**
+   * 引用 → 原文：被点的标签移动到转写里对应的段落，再短暂高亮。
+   * 来源在另一场会议时先切过去；没有录音也能定位。
+   */
+  const revealSource = useCallback((meetingId: string, ms: number, segmentId?: string, from?: Element | null) => {
+    const store = useMeetingStore.getState();
+    const target = store.meetings.find((item) => item.id === meetingId);
+    if (!target) {
+      notify("这场会议已不在会议库中。");
+      return;
+    }
+    const pageId = pageIdFromEvidence(segmentId);
+    if (pageId) {
+      // 依据是一页画面：就地放大它并圈出这句话，不离开正在读的纪要。
+      const statement = from?.closest<HTMLElement>("[data-preview-statement]")?.dataset.previewStatement ?? (from ? sentenceBefore(from) : "");
+      void usePagesStore.getState().load(meetingId)
+        .then(() => {
+          if (!usePagesStore.getState().byMeeting[meetingId]?.some((page) => page.id === pageId)) return notify("这一页画面已被删除。");
+          usePagesStore.getState().openViewer({ meetingId, id: pageId }, { statement, from });
+        });
+      return;
+    }
+    const switching = store.selectedId !== meetingId;
+    const segment = segmentId ?? findPlayingSegment(target.transcript, ms)?.id;
+    withViewTransition(() => {
+      if (switching) store.selectMeeting(meetingId);
+      jumpToMinutesSource(meetingId, ms, segment, true);
+    }, switching ? ["meeting", "forward", "cite"] : ["cite"], segment && from ? {
+      name: "cite-source",
+      from,
+      to: `[data-segment-id="${CSS.escape(segment)}"] .transcript-bubble`
+    } : undefined);
+  }, [jumpToMinutesSource, notify]);
+  const openLibraryMeeting = useCallback((meetingId: string) => {
+    const store = useMeetingStore.getState();
+    if (store.selectedId === meetingId) return;
+    if (!store.meetings.some((item) => item.id === meetingId)) {
+      notify("这场会议已不在会议库中。");
+      return;
+    }
+    withViewTransition(() => store.selectMeeting(meetingId), ["meeting", "forward"]);
+  }, [notify]);
   // 搜索词与清除入口：区分「没有任何会议」和「搜索无结果」两种空状态。
   const searching = search.trim().length > 0;
   const meetingImportJob = useMemo(
@@ -200,6 +264,7 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
   const importTranscribing = shouldRollImportSummary(meetingImportJob);
   // 录音生命周期 hook：传入当前会议，返回 phase/elapsed/levels/queue 等驱动 RecorderBar 的状态。
   const recorder = useMeetingRecorder(meeting, importTranscribing, meetingImportJob);
+  const liveSpeakerTrack = useLiveSpeakerTrack(meeting?.id);
   // 录音态只属于发起录音的那场会议：切到别的会议时不能把它伪装成「会议进行中」。
   const selectedIsRecording = Boolean(meeting && recorder.recordingMeetingId === meeting.id);
   const selectedRecorderPhase = selectedIsRecording ? recorder.phase : "idle";
@@ -217,6 +282,15 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
     updatePreferences
   );
   useExitFlush(recorder);
+  const screenButtonRef = useRef<HTMLButtonElement>(null);
+  const screenCapture = useScreenCapture({
+    meetingId: recorder.recordingMeetingId ?? null,
+    recording: recorder.phase === "recording",
+    position: recorder.timelineMs,
+    button: screenButtonRef,
+    notify
+  });
+  const pageCount = useMeetingPages(meeting?.id).length;
 
   const importedMeeting = Boolean(meeting && isImportedMeeting(meeting, meetingImportJob));
   const workspaceStage = meeting
@@ -231,7 +305,29 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
     jobsLoaded: importJobsLoaded
   });
   // 右侧面板退场保持：关闭后保留 240ms 播放收回动画（与 CSS panel-out 时长一致）。
-  const panelPresence = useExitPresence(Boolean(rightPanelOpen && meeting && !splitWorkspace), 240);
+  const panelPresence = useExitPresence(Boolean(rightPanelOpen && (meeting || libraryChat) && !splitWorkspace), 240);
+  const openLibraryChat = useCallback((topicId: string | null, question?: string) => {
+    setLibraryChat((current) => {
+      if (!current) panelOpenBeforeLibraryChat.current = rightPanelOpen;
+      return { scope: topicId ? { kind: "topic", topicId } : { kind: "all" }, question, nonce: (current?.nonce ?? 0) + 1 };
+    });
+    setRightPanelOpen(true);
+  }, [rightPanelOpen]);
+  const closeLibraryChat = () => {
+    // 原来开着当前会议的问答就换回去；原来是收起的，跟着面板一起收回。
+    if (splitWorkspace || (meeting && panelOpenBeforeLibraryChat.current)) setLibraryChat(null);
+    else setRightPanelOpen(false);
+  };
+  useEffect(() => {
+    if (!splitWorkspace && !rightPanelOpen && !panelPresence.mounted) setLibraryChat(null);
+  }, [splitWorkspace, rightPanelOpen, panelPresence.mounted]);
+  // 范围里的主题被删除后，面板没有可问的对象。
+  const libraryChatTopicId = libraryChat?.scope.kind === "topic" ? libraryChat.scope.topicId : selectedTopicId;
+  const libraryChatTopic = topics.find((topic) => topic.id === libraryChatTopicId) ?? null;
+  const libraryChatOrphaned = libraryChat?.scope.kind === "topic" && !libraryChatTopic;
+  useEffect(() => {
+    if (libraryChatOrphaned) setLibraryChat(null);
+  }, [libraryChatOrphaned]);
   const closeLibrary = useCallback(() => {
     setLibraryOpen(false);
     libraryButtonRef.current?.focus();
@@ -255,6 +351,11 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
       .sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault))),
     [profiles]
   );
+  /** 「换个说法」用的模型，与主进程 resolveProfile 的选法一致。 */
+  const rephraseModel = useMemo(() => {
+    const online = profiles.filter((profile) => profile.kind === "llm" && profile.transport !== "local-summary");
+    return online.find((profile) => profile.isDefault) ?? online.find((profile) => profile.enabled);
+  }, [profiles]);
   const chatProfiles = useMemo(
     () => profiles.filter((profile) => profile.kind === "llm" && profile.transport !== "local-summary"),
     [profiles]
@@ -470,9 +571,24 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
   const importActionRef = useRef(() => {});
   importActionRef.current = handleImport;
 
+  const addPhotos = useMeetingPhotos({
+    meetingId: meeting?.id,
+    position: () => selectedIsRecording
+      ? recorder.timelineMs()
+      : playback.playbackMs || Math.max((meeting?.durationSeconds ?? 0) * 1000, meeting?.transcript.at(-1)?.endMs ?? 0),
+    blocked: overlayActive,
+    notify
+  });
+  const photoInputRef = useRef<HTMLInputElement>(null);
+
   const fileDrop = useFileDrop({
     blocked: overlayActive,
     onDrop: (dropped) => {
+      if (dropped.every(isImageFile)) {
+        if (meeting) void addPhotos(dropped);
+        else notify("先选中一场会议，再把图片放进来。");
+        return;
+      }
       const openDroppedFiles = async () => {
         if (await applyDroppedFiles(dropped)) setImportOpen(true);
       };
@@ -570,7 +686,7 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
   // 会让空状态引导在视觉上偏离居中。
   return (
     <div
-      className={`app-shell ${timelinePreview ? "app-shell--timeline " : ""}${meeting ? "app-shell--document" : ""} ${splitWorkspace ? "app-shell--live" : rightPanelOpen && meeting ? "app-shell--right-open" : ""} ${splitWorkspace && libraryOpen ? "app-shell--library-open" : ""}`}
+      className={`app-shell ${timelinePreview ? "app-shell--timeline " : ""}${meeting || libraryChat ? "app-shell--document" : ""} ${splitWorkspace ? "app-shell--live" : rightPanelOpen && (meeting || libraryChat) ? "app-shell--right-open" : ""} ${splitWorkspace && libraryOpen ? "app-shell--library-open" : ""}`}
       {...fileDrop.rootProps}
     >
       {splitWorkspace && libraryOpen && <div className="live-library-scrim" aria-hidden="true" onClick={closeLibrary} />}
@@ -614,12 +730,19 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
           return true;
         }}
         onAssignMeetingTopic={assignMeetingTopic}
+        onAskLibrary={(topicId, question) => {
+          if (splitWorkspace) closeLibrary();
+          openLibraryChat(topicId, question);
+        }}
+        trailSessionId={libraryChat ? libraryChatSessionId(libraryChat.scope) : null}
         onNotify={notify}
         onQuickStart={handleQuickStart}
         onNew={fromLibrary(() => setNewMeetingOpen(true))}
         onImport={fromLibrary(handleImport)}
+        onLocatePage={(hit) => jumpToMinutesSource(hit.meetingId, hit.startMs, undefined, true, hit.pageId)}
         onToggleFavorite={handleToggleFavorite}
         onDeleteMeeting={handleDeleteMeeting}
+        onTodos={fromLibrary(() => setTodos({}))}
         onTrash={fromLibrary(() => setTrashOpen(true))}
         onSettings={fromLibrary(() => openSettings())}
         updateReady={Boolean(updateNotices.updateReadyVersion)}
@@ -633,8 +756,8 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
           <div className="drop-target" aria-hidden="true">
             <div className="drop-target__inner">
               <FileArrowUp size={30} weight="duotone" />
-              <strong>松开以导入录音</strong>
-              <span>音频会归档到会议库，并在后台开始转录</span>
+              <strong>{fileDrop.dragImages ? (meeting ? "松开以放进这场会议" : "先选中一场会议") : "松开以导入录音"}</strong>
+              <span>{fileDrop.dragImages ? "图片只存在本机" : "音频会归档到会议库，并在后台开始转录"}</span>
             </div>
           </div>
         )}
@@ -679,6 +802,8 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
                   notify(error instanceof Error ? error.message : "无法打开录音位置。");
                 }
               }}
+              onAddPhotos={() => photoInputRef.current?.click()}
+              onReadPages={pageCount > 0 ? () => usePagesStore.getState().openReading(meeting.id) : undefined}
               onContinueRecording={workspaceStage === "review" && !importProcessingStatus ? continueRecording : undefined}
               onRetranscribe={importedMeeting && workspaceStage === "review" && importJobsLoaded && playerAvailable && !importProcessingStatus
                 ? () => void handleRetranscribe()
@@ -719,11 +844,14 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
               playbackPlaying={playback.playbackPlaying}
               onSeek={seekTo}
               minutesJump={playback.minutesJump?.meetingId === meeting.id ? playback.minutesJump : null}
-              onJumpToMinutesSource={(ms, segmentId) => jumpToMinutesSource(meeting.id, ms, segmentId)}
+              onJumpToMinutesSource={(ms, segmentId, from) => revealSource(meeting.id, ms, segmentId, from)}
               emptyActionLabel={workspaceStage === "review" ? "继续录音" : undefined}
               onEmptyAction={workspaceStage === "review" ? continueRecording : undefined}
               onChange={handleMeetingChange}
               onPatch={handleMeetingPatch}
+              onOpenTodos={(target) => setTodos({ meetingId: meeting.id, ...target })}
+              onOpenMeeting={openLibraryMeeting}
+              onNotify={notify}
               onStartRecording={() => startRecording()}
               onConfigureTranscription={() => openSettings(meetingImportJob?.status === "waiting_for_summary_model" ? "llm" : "transcription")}
               transcriptionFailure={selectedIsRecording ? recorder.transcriptionFailure : null}
@@ -739,8 +867,6 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
               onRetryVisualSummary={() => {
                 if (requirePremium("生成视觉会议纪要", () => void recorder.generateVisualSummary())) void recorder.generateVisualSummary();
               }}
-              summaryTemplate={preferences.summaryTemplate ?? "general"}
-              onSummaryTemplateChange={(template) => void updatePreferences({ ...preferences, summaryTemplate: template })}
               summaryBusy={recorder.summaryBusy}
               summaryProgress={recorder.summaryProgress}
               liveDocument={liveDocument}
@@ -763,6 +889,40 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
                 systemAudioActive={recorder.systemAudioActive}
                 systemAudioBusy={recorder.systemAudioBusy}
                 onToggleSystemAudio={() => void recorder.toggleSystemAudio()}
+                screenControl={(
+                  <ScreenCaptureControl
+                    ref={screenButtonRef}
+                    capture={screenCapture}
+                    count={pageCount}
+                    onOpenSettings={() => setPermissionsOpen(true)}
+                  />
+                )}
+                openItems={(
+                  <OpenItems
+                    key={meeting.id}
+                    meeting={meeting}
+                    busy={recorder.summaryBusy}
+                    onRefresh={() => void recorder.generateSummary(false)}
+                    onChange={handleMeetingPatch}
+                    onJumpToSource={(ms, segmentId, from) => revealSource(meeting.id, ms, segmentId, from)}
+                  />
+                )}
+                speakerTrack={liveSpeakerTrack}
+                speakerRibbons={liveSpeakerTrack && (
+                  <SpeakerRibbons
+                    key={meeting.id}
+                    meetingId={meeting.id}
+                    levels={recorder.levels}
+                    recording={recorder.phase === "recording"}
+                    names={meeting.participants.filter(isNamedSpeaker)}
+                    onRename={(speakerId, name, remember) => {
+                      handleMeetingPatch(meeting.id, (current) => renameSpeakerInMeeting(current, speakerId, name));
+                      liveSpeakersStore.rename(meeting.id, speakerId, name, remember);
+                      // 发言人的名字也是这个主题里会反复出现的专名。
+                      void api.vocabulary.learn({ meetingId: meeting.id, source: "speaker", right: name }).catch(() => {});
+                    }}
+                  />
+                )}
                 transcriptionFailed={Boolean(recorder.transcriptionFailure)}
                 onFixTranscription={() => openSettings("transcription", "local-whisper")}
                 onStart={async () => {
@@ -825,14 +985,31 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
         />
       )}
 
-      {meeting && (splitWorkspace || panelPresence.mounted) && (
+      {libraryChat && (splitWorkspace || panelPresence.mounted) && (
+        <LibraryChatPanel
+          request={libraryChat}
+          topic={libraryChatTopic}
+          profiles={chatProfiles}
+          preferences={preferences}
+          split={splitWorkspace}
+          closing={!splitWorkspace && panelPresence.closing}
+          onScopeChange={(scope) => setLibraryChat((current) => current && { scope, nonce: current.nonce })}
+          onUpdatePreferences={updatePreferences}
+          onClose={closeLibraryChat}
+          onOpenSettings={() => openSettings("llm")}
+          onOpenMeeting={openLibraryMeeting}
+          onJumpToSource={revealSource}
+        />
+      )}
+      {meeting && !libraryChat && (splitWorkspace || panelPresence.mounted) && (
         <ChatPanel
           meeting={meeting}
           profiles={chatProfiles}
           closing={!splitWorkspace && panelPresence.closing}
           onClose={() => setRightPanelOpen(false)}
           onOpenSettings={() => openSettings("llm")}
-          onSeek={seekTo}
+          onJumpToSource={(ms, segmentId, from) => revealSource(meeting.id, ms, segmentId, from)}
+          recordingMs={workspaceStage === "live" && recorder.recordingMeetingId === meeting.id ? recorder.timelineMs : undefined}
           liveSummary={splitWorkspace ? (
             <LiveSummary
               meeting={meeting}
@@ -840,6 +1017,7 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
               recording={workspaceStage === "live"}
               busy={recorder.summaryBusy}
               progress={recorder.summaryProgress}
+              onChange={handleMeetingChange}
               onRefresh={generateMeetingSummary}
               onCancel={() => void recorder.cancelSummary()}
               onPauseImport={(id) => void imports.cancelImportJob(id)}
@@ -847,7 +1025,7 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
               onConfigureSummary={() => openSettings("llm")}
               summaryProfiles={profiles}
               onRetryImport={(id, llmProfileId) => imports.retryImportJob(id, undefined, llmProfileId)}
-              onJumpToSource={(ms, segmentId) => jumpToMinutesSource(meeting.id, ms, segmentId)}
+              onJumpToSource={(ms, segmentId, from) => revealSource(meeting.id, ms, segmentId, from)}
             />
           ) : undefined}
         />
@@ -893,6 +1071,17 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
             setImportOpen(true);
           }
         }}
+      />
+      <TodosDialog
+        target={todos}
+        meetings={meetings}
+        modelName={rephraseModel?.name}
+        onClose={() => setTodos(null)}
+        onPatch={handleMeetingPatch}
+        onOpenMeeting={openLibraryMeeting}
+        onJumpToSource={revealSource}
+        onNotify={notify}
+        onPremiumRequired={(reason, resume) => requirePremium(reason, resume)}
       />
       <DeletedMeetingsDialog
         open={trashOpen}
@@ -977,6 +1166,37 @@ export function App({ timelinePreview = false }: { timelinePreview?: boolean } =
           <Toast placement="bottom" message={toast.message} action={toast.action} secondaryAction={toast.secondaryAction} onClose={dismissToast} />
         </div>
       )}
+
+      <SourcePreview />
+      <PageReadingDialog
+        profiles={chatProfiles}
+        preferences={preferences}
+        hasMinutes={Boolean(meeting && hasSummaryContent(meeting.summary))}
+        onUpdatePreferences={updatePreferences}
+        onProfilesChange={useMeetingStore.getState().loadProfiles}
+        onOpenSettings={() => openSettings("llm")}
+        onUpdateMinutes={generateMeetingSummary}
+        gate={(run) => requirePremium("让模型看图", run)}
+      />
+      <PageViewer
+        notify={notify}
+        onLocate={(page) => {
+          if (page.meetingId !== useMeetingStore.getState().selectedId) selectMeeting(page.meetingId);
+          jumpToMinutesSource(page.meetingId, page.startMs, undefined, false, page.id);
+        }}
+      />
+      <input
+        ref={photoInputRef}
+        type="file"
+        accept="image/*,.heic,.heif"
+        multiple
+        hidden
+        onChange={(event) => {
+          const files = [...(event.target.files ?? [])];
+          event.target.value = "";
+          void addPhotos(files);
+        }}
+      />
 
       <button
         className="floating-settings"
