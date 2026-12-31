@@ -34,6 +34,7 @@ const metric = object({
 const keyPoint = object({ text, evidenceTime: text });
 export const SECTION_SCHEMA = object({
   title: text,
+  format: { type: "string", enum: ["prose", "list"] },
   points: list(object({ heading: text, text, evidenceSegmentId: text })),
   table: object({ columns: list(text), rows: list(list(text)) })
 });
@@ -43,7 +44,8 @@ const conclusions = {
   risks: list(text),
   nextSteps: list(text),
   keyPoints: list(keyPoint),
-  overview: text
+  overview: text,
+  readingOrder: list(text)
 };
 
 export const FINAL_SUMMARY_SCHEMA = object({
@@ -104,7 +106,11 @@ export const VERIFICATION_SCHEMA = object({
   patch: object({
     overview: text,
     keyPointFixes: list(object({ index, text, evidenceSegmentId: text })),
-    sectionPointFixes: list(object({ section: index, point: index, text, evidenceSegmentId: text })),
+    removeKeyPointIndices: list(index),
+    removeSectionPoints: list(object({ section: index, point: index })),
+    removeTableRows: list(object({ section: index, row: index })),
+    sectionTitleFixes: list(object({ section: index, title: text, evidenceSegmentId: text })),
+    sectionPointFixes: list(object({ section: index, point: index, heading: text, text, evidenceSegmentId: text })),
     removeDecisionIndices: list(index),
     addDecisions: list(evidenced),
     actionItemFixes: list(object({ index, title: text, owner: text, dueDate: text, evidenceSegmentIds: list(text) })),
@@ -144,3 +150,7 @@ export const SUMMARY_EDIT_SCHEMA = object({
 
 /** 换个说法：只有改写后的全文。 */
 export const REPHRASE_SCHEMA = object({ text });
+
+export const FINAL_COPY_SCHEMA = object({
+  fixes: list(object({ index, text, evidenceSegmentId: text }))
+});

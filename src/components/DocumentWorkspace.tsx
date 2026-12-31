@@ -1,3 +1,4 @@
+import { summaryHasContent } from "../../shared/summary-revisions.mjs";
 import { SummaryProgress, type SummaryProgressState } from "./SummaryProgress";
 /**
  * 中央会议文档（工作区中栏）：自上而下依次是日期/参与者行、标题、
@@ -6,7 +7,7 @@ import { SummaryProgress, type SummaryProgressState } from "./SummaryProgress";
  * 笔记以 Markdown 为真源（notesMarkdown 优先），编辑器与纯文本 notes 双向同步；
  * 手动编辑过的纪要字段经 lockSummaryField 打锁，AI 重新生成时不会覆盖。
  */
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import {
   ArrowClockwise,
   CaretRight,
@@ -56,7 +57,8 @@ import { SummaryRevisionsDialog } from "./SummaryRevisionsDialog";
 import { SummaryEditAdditions, SummaryEditBar, SummaryEditRow, SummaryEditsProvider, useEditSlots } from "./SummaryEdits";
 import { useEvidence, type EvidenceSource } from "../hooks/useEvidence";
 import { useSummaryEdits } from "../hooks/useSummaryEdits";
-import { MinutesOverview, MinutesSections, MinutesSource, type MinutesSourceJump } from "./MinutesSections";
+import { showMinutesStructure } from "../../shared/minutes-order.mjs";
+import { MinutesFlow, MinutesOverview, MinutesBody, MinutesSource, type MinutesSourceJump } from "./MinutesSections";
 import { ImportProcessingMeta } from "./ImportProcessingMeta";
 import { canRetryTranscriptionGaps, describeReviewProcessing, isActiveImportJob, isRetryableImportJob } from "../lib/import-status";
 import type { ContentChangeKind } from "../lib/content-motion";
@@ -189,13 +191,7 @@ export function DocumentWorkspace({
   const transcriptRefining = Boolean(useMeetingRefine(meeting.id));
   const verification = stage !== "live" && !meeting.summary.stale ? meeting.summary.verification : undefined;
   const verified = verification?.verified && !verification.partial && !verification.unverifiedNotes?.length;
-  const hasOrdinarySummary = Boolean(meeting.summary.overview || meeting.summary.discussionSections?.length)
-    || meeting.summary.keyPoints.length > 0
-    || meeting.summary.decisions.length > 0
-    || meeting.summary.actionItems.length > 0
-    || meeting.summary.openQuestions.length > 0
-    || meeting.summary.risks.length > 0
-    || meeting.summary.nextSteps.length > 0;
+  const hasOrdinarySummary = summaryHasContent(meeting.summary);
   const detailFields = [
     ["decisions", "已确认决策"],
     ["openQuestions", "未决问题"],
@@ -538,6 +534,7 @@ export function DocumentWorkspace({
         id="summary-panel"
         role={showViewSwitch ? "tabpanel" : undefined}
         aria-labelledby={showViewSwitch ? "summary-view-tab" : undefined}
+        data-open-minutes={Array.isArray(meeting.summary.readingOrder) || undefined}
         className={`meeting-document meeting-document--${stage} ${summaryView === "visual" ? "meeting-document--visual" : ""} ${stage === "review" && (summaryBusy || transcriptRefining) && hasOrdinarySummary ? "is-refining" : ""}`}
       >
         {stage !== "prepare" && <h1 className="sr-only">{meeting.title}</h1>}
@@ -791,350 +788,362 @@ export function DocumentWorkspace({
         {stage === "review" && summaryView === "normal" && hasOrdinarySummary && !summaryBusy && !processingStatus && (
           <SummaryEditBar edits={summaryEdits} />
         )}
-        {meeting.summary.overview && summaryView === "normal" && (
-          <MinutesOverview text={meeting.summary.overview} edit={summaryEdits.editFor("overview", meeting.summary.overview)} />
-        )}
-        <SummaryEditAdditions field="overview" showField />
-        {stage === "review" && summaryView === "normal" && hasOrdinarySummary && (
-          <MinutesVisualBoundary key={`structure-${meeting.summary.updatedAt ?? ""}`} label="会议结构">
-            <MinutesStructure
-              title={meeting.title}
-              summary={meeting.summary}
-              transcript={meeting.transcript}
-              onJump={jumpToTranscript}
-              onReveal={revealMinutes}
-            />
-          </MinutesVisualBoundary>
-        )}
-        {(hasConclusions || !hasOrdinarySummary || verification || meeting.summary.stale || summaryBusy) && <DocumentSection
-          kind="summary"
-          icon={<FileText size={20} weight="duotone" />}
-          title={stage === "live" ? "会议进展" : hasConclusions ? "关键结论" : "AI 纪要"}
-          badge={
-            <span className="summary-badge-group">
-              <span className={`summary-cadence ${hasOrdinarySummary ? "" : "is-empty"} ${stage === "live" && summaryBusy ? "is-generating" : ""}`}>
-                <i /> {hasOrdinarySummary
-                  ? meeting.summary.generationMode === "local" ? "本机基础归纳" : "AI 自动整理"
-                  : "尚未生成"}{stage === "live" ? ` · 约每 ${formatInterval(summaryIntervalSeconds)}` : ""}
-              </span>
-              {verification && (
-                <span className={`summary-meta-pill${verified ? " summary-meta-pill--verified" : ""}`}
-                  title={verification.verified ? `对照${verification.partial ? "转写摘录" : "完整转写"}，修订 ${verification.issuesFixed} 项` : undefined}>
-                  {verified ? <CheckCircle size={12} weight="fill" /> : <WarningCircle size={13} />}
-                  {!verification.verified ? "核验未完成" : verification.partial ? "已核对摘录"
-                    : verification.unverifiedNotes?.length ? "有待核实项" : "已核验"}
-                </span>
-              )}
-            </span>
-          }
-
-        >
-          {meeting.summary.stale && (
-            <div className="summary-stale">
-              会议内容已更新，纪要待更新。
-            </div>
-          )}
-          {verification?.unverifiedNotes?.length ? (
-            <details className="minutes-verification">
-              <summary>核验提示 · {verification.unverifiedNotes.length}</summary>
-              <ul>{verification.unverifiedNotes.map((note, index) => <li key={index}>{note}</li>)}</ul>
-            </details>
-          ) : null}
-          {summaryBusy && !meeting.summary.keyPoints.length ? (
-            // 生成期且尚无结论：shimmer 骨架占位结论行，内容到位后整体消失。
-            <div className="summary-skeleton" aria-hidden="true">
-              <i style={{ width: "76%" }} /><i style={{ width: "88%" }} /><i style={{ width: "62%" }} />
-            </div>
-          ) : meeting.summary.keyPoints.length ? (
-            (() => {
-              const KEY_POINT_FOLD_LIMIT = 5;
-              // 有待接受的修改时全部展开，折叠区里的那几条才看得见。
-              const folded = stage !== "live" && !keyPointsExpanded
-                && !summaryEdits.pending.some((edit) => edit.field === "keyPoints")
-                && meeting.summary.keyPoints.length > KEY_POINT_FOLD_LIMIT;
-              const visibleKeyPoints = folded
-                ? meeting.summary.keyPoints.slice(0, KEY_POINT_FOLD_LIMIT)
-                : meeting.summary.keyPoints;
-              return (
-                <div className="summary-points">
-                  {visibleKeyPoints.map((item, index) => {
-                    const locked = meeting.summary.manualLocks?.includes(`keyPoints:${index}`) ?? false;
-                    const timeMs = meeting.summary.keyPointTimes?.[index];
-                    const headline = meeting.summary.keyPointHeadlines?.[index] ?? null;
-                    const isAddingRow = index === addingKeyPointIndex;
-                    const edit = summaryEdits.editFor("keyPoints", item);
-                    if (edit) return edit.before[0].text === item.trim() ? <SummaryEditRow key={`kp-${index}`} edit={edit} /> : null;
-                    return (
-                      <div
-                        key={`kp-${index}`}
-                        data-key-point={index}
-                        className={`summary-point ${summaryMotion.lists.keyPoints[index] === "added" ? "is-new content-motion-enter" : summaryMotion.lists.keyPoints[index] === "updated" ? "content-motion-update" : ""}`}
-                        style={{ animationDelay: `${Math.min(index, 3) * 30}ms` }}
-                      >
-                        <i aria-hidden="true" />
-                        <div className="summary-point__body">
-                          <input
-                            className="summary-point__headline"
-                            type="text"
-                            aria-label={`纪要要点标题 ${index + 1}`}
-                            placeholder="要点标题"
-                            value={headline ?? ""}
-                            onKeyDown={(event) => {
-                              if (event.key === "Enter" || event.key === "Escape") {
-                                event.preventDefault();
-                                event.currentTarget.blur();
-                              }
-                            }}
-                            onChange={(event) => setKeyPointHeadline(index, event.target.value)}
-                          />
-                          <textarea
-                          aria-label={`编辑纪要 ${index + 1}`}
-                          value={item}
-                          rows={Math.max(1, Math.ceil(item.length / (headline ? 46 : 40)))}
-                          autoFocus={isAddingRow}
-                          // autoFocus 在部分挂载时序下不生效（如折叠展开同帧挂载），
-                          // 用 ref 回调兜底保证新行稳定拿到焦点。
-                          ref={isAddingRow ? (el) => el?.focus() : undefined}
-                          onFocus={(event) => { keyPointDraftRef.current = { index, value: event.target.value }; }}
-                          onBlur={() => {
-                            if (!isAddingRow) return;
-                            setAddingKeyPointIndex(null);
-                            if (!item.trim()) removeKeyPoint(index);
-                          }}
-                          onKeyDown={(event) => {
-                            // 一条结论一行：Enter 提交收起，Shift+Enter 保留手动换行；
-                            // Escape 恢复聚焦时的旧值再收起。
-                            if (event.key === "Enter" && !event.shiftKey) {
-                              event.preventDefault();
-                              event.currentTarget.blur();
-                            }
-                            if (event.key === "Escape") {
-                              event.preventDefault();
-                              const draft = keyPointDraftRef.current;
-                              if (draft && draft.index === index && draft.value !== item) {
-                                setSummaryList(
-                                  "keyPoints",
-                                  meeting.summary.keyPoints.map((value, itemIndex) =>
-                                    itemIndex === index ? draft.value : value),
-                                  index
-                                );
-                              }
-                              event.currentTarget.blur();
-                            }
-                          }}
-                          onChange={(event) => setSummaryList(
-                            "keyPoints",
-                            meeting.summary.keyPoints.map((value, itemIndex) =>
-                              itemIndex === index ? event.target.value : value),
-                            index
-                          )}
-                        />
-                        </div>
-                        <MinutesSource source={itemSource("keyPoints", item) ?? (typeof timeMs === "number" ? { ms: timeMs } : undefined)} statement={item} onJump={jumpToTranscript} />
-                        <div className="summary-point__actions">
-                          <button
-                            className={`icon-button summary-lock ${locked ? "is-locked" : ""}`}
-                            aria-label={locked ? "解除锁定，允许 AI 更新这条要点" : "锁定这条要点，AI 重新生成时不覆盖"}
-                            title={locked ? "已锁定：AI 不覆盖。点击解锁。" : "未锁定。点击锁定后 AI 不覆盖这条。"}
-                            onClick={() => onChange({
-                              ...meeting,
-                              summary: toggleSummaryLock(meeting.summary, `keyPoints:${index}`)
-                            })}
-                          >
-                            {locked
-                              ? <Lock size={13} weight="fill" />
-                              : <LockOpen size={13} />}
-                          </button>
-                          <button
-                            className="icon-button summary-remove"
-                            aria-label="删除这条结论"
-                            title="删除这条结论"
-                            onClick={() => removeKeyPoint(index)}
-                          >
-                            <Trash size={13} />
-                          </button>
-                        </div>
-                        {summaryMotion.lists.keyPoints[index] === "added" && <span className="content-status-enter">新增</span>}
-                      </div>
-                    );
-                  })}
-                  <SummaryEditAdditions field="keyPoints" />
-                  <button className="summary-point-add" onClick={addKeyPoint}>
-                    <Plus size={13} />添加结论
-                  </button>
-                  {meeting.summary.keyPoints.length > KEY_POINT_FOLD_LIMIT && stage !== "live" && (
-                    <button
-                      className="summary-points__toggle"
-                      aria-expanded={keyPointsExpanded}
-                      onClick={() => setKeyPointsExpanded((value) => !value)}
-                    >
-                      {keyPointsExpanded ? "收起" : `展开全部 ${meeting.summary.keyPoints.length} 条`}
-                    </button>
+        <MinutesFlow summary={meeting.summary}>
+          <Fragment key="overview">
+            {meeting.summary.overview && summaryView === "normal" && (
+              <MinutesOverview plain={Array.isArray(meeting.summary.readingOrder)} text={meeting.summary.overview} edit={summaryEdits.editFor("overview", meeting.summary.overview)} />
+            )}
+            <SummaryEditAdditions field="overview" showField />
+          </Fragment>
+          <Fragment key="structure">
+            {stage === "review" && summaryView === "normal" && hasOrdinarySummary && showMinutesStructure(meeting.summary) && (
+              <MinutesVisualBoundary key={`structure-${meeting.summary.updatedAt ?? ""}`} label="会议结构">
+                <MinutesStructure
+                  title={meeting.title}
+                  summary={meeting.summary}
+                  transcript={meeting.transcript}
+                  onJump={jumpToTranscript}
+                  onReveal={revealMinutes}
+                />
+              </MinutesVisualBoundary>
+            )}
+          </Fragment>
+          <Fragment key="keyPoints">
+            {(hasConclusions || !hasOrdinarySummary || verification || meeting.summary.stale || summaryBusy) && <DocumentSection
+              kind="summary"
+              icon={<FileText size={20} weight="duotone" />}
+              title={stage === "live" ? "会议进展" : hasConclusions ? "关键结论" : "AI 纪要"}
+              badge={
+                <span className="summary-badge-group">
+                  <span className={`summary-cadence ${hasOrdinarySummary ? "" : "is-empty"} ${stage === "live" && summaryBusy ? "is-generating" : ""}`}>
+                    <i /> {hasOrdinarySummary
+                      ? meeting.summary.generationMode === "local" ? "本机基础归纳" : "AI 自动整理"
+                      : "尚未生成"}{stage === "live" ? ` · 约每 ${formatInterval(summaryIntervalSeconds)}` : ""}
+                  </span>
+                  {verification && (
+                    <span className={`summary-meta-pill${verified ? " summary-meta-pill--verified" : ""}`}
+                      title={verification.verified ? `对照${verification.partial ? "转写摘录" : "完整转写"}，修订 ${verification.issuesFixed} 项` : undefined}>
+                      {verified ? <CheckCircle size={12} weight="fill" /> : <WarningCircle size={13} />}
+                      {!verification.verified ? "核验未完成" : verification.partial ? "已核对摘录"
+                        : verification.unverifiedNotes?.length ? "有待核实项" : "已核验"}
+                    </span>
                   )}
-                </div>
-              );
-            })()
-          ) : <SummaryEditAdditions field="keyPoints" />}
-        </DocumentSection>}
+                </span>
+              }
 
-        {stage === "review" && summaryView === "normal" && (
-          <MinutesVisualBoundary key={`metrics-${meeting.summary.updatedAt ?? ""}`} label="关键数据">
-            <MinutesMetrics metrics={meeting.summary.metrics} transcript={meeting.transcript} onJump={jumpToTranscript} />
-          </MinutesVisualBoundary>
-        )}
-        {summaryView === "normal" && (
-          <>
-            {sectionRegenError && <p className="summary-stale" role="alert">{sectionRegenError}</p>}
-            <MinutesSections
-              sections={meeting.summary.discussionSections}
-              transcript={meeting.transcript}
+            >
+              {meeting.summary.stale && (
+                <div className="summary-stale">
+                  会议内容已更新，纪要待更新。
+                </div>
+              )}
+              {verification?.unverifiedNotes?.length ? (
+                <details className="minutes-verification">
+                  <summary>核验提示 · {verification.unverifiedNotes.length}</summary>
+                  <ul>{verification.unverifiedNotes.map((note, index) => <li key={index}>{note}</li>)}</ul>
+                </details>
+              ) : null}
+              {summaryBusy && !meeting.summary.keyPoints.length ? (
+                // 生成期且尚无结论：shimmer 骨架占位结论行，内容到位后整体消失。
+                <div className="summary-skeleton" aria-hidden="true">
+                  <i style={{ width: "76%" }} /><i style={{ width: "88%" }} /><i style={{ width: "62%" }} />
+                </div>
+              ) : meeting.summary.keyPoints.length ? (
+                (() => {
+                  const KEY_POINT_FOLD_LIMIT = 5;
+                  // 有待接受的修改时全部展开，折叠区里的那几条才看得见。
+                  const folded = stage !== "live" && !keyPointsExpanded
+                    && !summaryEdits.pending.some((edit) => edit.field === "keyPoints")
+                    && meeting.summary.keyPoints.length > KEY_POINT_FOLD_LIMIT;
+                  const visibleKeyPoints = folded
+                    ? meeting.summary.keyPoints.slice(0, KEY_POINT_FOLD_LIMIT)
+                    : meeting.summary.keyPoints;
+                  return (
+                    <div className="summary-points">
+                      {visibleKeyPoints.map((item, index) => {
+                        const locked = meeting.summary.manualLocks?.includes(`keyPoints:${index}`) ?? false;
+                        const timeMs = meeting.summary.keyPointTimes?.[index];
+                        const headline = meeting.summary.keyPointHeadlines?.[index] ?? null;
+                        const isAddingRow = index === addingKeyPointIndex;
+                        const edit = summaryEdits.editFor("keyPoints", item);
+                        if (edit) return edit.before[0].text === item.trim() ? <SummaryEditRow key={`kp-${index}`} edit={edit} /> : null;
+                        return (
+                          <div
+                            key={`kp-${index}`}
+                            data-key-point={index}
+                            className={`summary-point ${summaryMotion.lists.keyPoints[index] === "added" ? "is-new content-motion-enter" : summaryMotion.lists.keyPoints[index] === "updated" ? "content-motion-update" : ""}`}
+                            style={{ animationDelay: `${Math.min(index, 3) * 30}ms` }}
+                          >
+                            <i aria-hidden="true" />
+                            <div className="summary-point__body">
+                              <input
+                                className="summary-point__headline"
+                                type="text"
+                                aria-label={`纪要要点标题 ${index + 1}`}
+                                placeholder="要点标题"
+                                value={headline ?? ""}
+                                onKeyDown={(event) => {
+                                  if (event.key === "Enter" || event.key === "Escape") {
+                                    event.preventDefault();
+                                    event.currentTarget.blur();
+                                  }
+                                }}
+                                onChange={(event) => setKeyPointHeadline(index, event.target.value)}
+                              />
+                              <textarea
+                              aria-label={`编辑纪要 ${index + 1}`}
+                              value={item}
+                              rows={Math.max(1, Math.ceil(item.length / (headline ? 46 : 40)))}
+                              autoFocus={isAddingRow}
+                              // autoFocus 在部分挂载时序下不生效（如折叠展开同帧挂载），
+                              // 用 ref 回调兜底保证新行稳定拿到焦点。
+                              ref={isAddingRow ? (el) => el?.focus() : undefined}
+                              onFocus={(event) => { keyPointDraftRef.current = { index, value: event.target.value }; }}
+                              onBlur={() => {
+                                if (!isAddingRow) return;
+                                setAddingKeyPointIndex(null);
+                                if (!item.trim()) removeKeyPoint(index);
+                              }}
+                              onKeyDown={(event) => {
+                                // 一条结论一行：Enter 提交收起，Shift+Enter 保留手动换行；
+                                // Escape 恢复聚焦时的旧值再收起。
+                                if (event.key === "Enter" && !event.shiftKey) {
+                                  event.preventDefault();
+                                  event.currentTarget.blur();
+                                }
+                                if (event.key === "Escape") {
+                                  event.preventDefault();
+                                  const draft = keyPointDraftRef.current;
+                                  if (draft && draft.index === index && draft.value !== item) {
+                                    setSummaryList(
+                                      "keyPoints",
+                                      meeting.summary.keyPoints.map((value, itemIndex) =>
+                                        itemIndex === index ? draft.value : value),
+                                      index
+                                    );
+                                  }
+                                  event.currentTarget.blur();
+                                }
+                              }}
+                              onChange={(event) => setSummaryList(
+                                "keyPoints",
+                                meeting.summary.keyPoints.map((value, itemIndex) =>
+                                  itemIndex === index ? event.target.value : value),
+                                index
+                              )}
+                            />
+                            </div>
+                            <MinutesSource source={itemSource("keyPoints", item) ?? (typeof timeMs === "number" ? { ms: timeMs } : undefined)} statement={item} onJump={jumpToTranscript} />
+                            <div className="summary-point__actions">
+                              <button
+                                className={`icon-button summary-lock ${locked ? "is-locked" : ""}`}
+                                aria-label={locked ? "解除锁定，允许 AI 更新这条要点" : "锁定这条要点，AI 重新生成时不覆盖"}
+                                title={locked ? "已锁定：AI 不覆盖。点击解锁。" : "未锁定。点击锁定后 AI 不覆盖这条。"}
+                                onClick={() => onChange({
+                                  ...meeting,
+                                  summary: toggleSummaryLock(meeting.summary, `keyPoints:${index}`)
+                                })}
+                              >
+                                {locked
+                                  ? <Lock size={13} weight="fill" />
+                                  : <LockOpen size={13} />}
+                              </button>
+                              <button
+                                className="icon-button summary-remove"
+                                aria-label="删除这条结论"
+                                title="删除这条结论"
+                                onClick={() => removeKeyPoint(index)}
+                              >
+                                <Trash size={13} />
+                              </button>
+                            </div>
+                            {summaryMotion.lists.keyPoints[index] === "added" && <span className="content-status-enter">新增</span>}
+                          </div>
+                        );
+                      })}
+                      <SummaryEditAdditions field="keyPoints" />
+                      <button className="summary-point-add" onClick={addKeyPoint}>
+                        <Plus size={13} />添加结论
+                      </button>
+                      {meeting.summary.keyPoints.length > KEY_POINT_FOLD_LIMIT && stage !== "live" && (
+                        <button
+                          className="summary-points__toggle"
+                          aria-expanded={keyPointsExpanded}
+                          onClick={() => setKeyPointsExpanded((value) => !value)}
+                        >
+                          {keyPointsExpanded ? "收起" : `展开全部 ${meeting.summary.keyPoints.length} 条`}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()
+              ) : <SummaryEditAdditions field="keyPoints" />}
+            </DocumentSection>}
+
+          </Fragment>
+          <Fragment key="metrics">
+            {stage === "review" && summaryView === "normal" && (
+              <MinutesVisualBoundary key={`metrics-${meeting.summary.updatedAt ?? ""}`} label="关键数据">
+                <MinutesMetrics metrics={meeting.summary.metrics} transcript={meeting.transcript} onJump={jumpToTranscript} />
+              </MinutesVisualBoundary>
+            )}
+          </Fragment>
+          {summaryView === "normal" && sectionRegenError && <p key="sectionError" className="summary-stale" role="alert">{sectionRegenError}</p>}
+          {summaryView === "normal" && Array.isArray(meeting.summary.discussionSections) && meeting.summary.discussionSections.map((section, index) => (
+            <MinutesBody
+              key={`section:${index}`}
+              startIndex={index}
+              sections={[section]}
+              evidence={evidence}
               onJump={jumpToTranscript}
               onRegenerateSection={stage === "review" && !summaryBusy ? handleRegenerateSection : undefined}
               regeneratingIndex={regeneratingSectionIndex}
             />
-            <SummaryEditAdditions field="sections" showField />
-          </>
-        )}
-        {summaryView === "normal" && Boolean(meeting.summary.carriedOver?.length) && (
-          <DocumentSection
-            kind="carried"
-            icon={<ClockCounterClockwise size={20} weight="duotone" />}
-            title="上次遗留"
-            action={meeting.summary.carriedOverFrom && onOpenMeeting && (
-              <button
-                className="text-button carried-over__source"
-                title={`打开「${meeting.summary.carriedOverFrom.title}」`}
-                onClick={() => onOpenMeeting(meeting.summary.carriedOverFrom!.id)}
+          ))}
+          {summaryView === "normal" && <SummaryEditAdditions key="sectionAdditions" field="sections" showField />}
+          <Fragment key="carriedOver">
+            {summaryView === "normal" && Boolean(meeting.summary.carriedOver?.length) && (
+              <DocumentSection
+                kind="carried"
+                icon={<ClockCounterClockwise size={20} weight="duotone" />}
+                title="上次遗留"
+                action={meeting.summary.carriedOverFrom && onOpenMeeting && (
+                  <button
+                    className="text-button carried-over__source"
+                    title={`打开「${meeting.summary.carriedOverFrom.title}」`}
+                    onClick={() => onOpenMeeting(meeting.summary.carriedOverFrom!.id)}
+                  >
+                    {formatChatDate(meeting.summary.carriedOverFrom.scheduledAt)} · {meeting.summary.carriedOverFrom.title}
+                  </button>
+                )}
               >
-                {formatChatDate(meeting.summary.carriedOverFrom.scheduledAt)} · {meeting.summary.carriedOverFrom.title}
-              </button>
+                <CarriedOverList
+                  items={meeting.summary.carriedOver!}
+                  transcript={meeting.transcript}
+                  onJump={jumpToTranscript}
+                  onResolve={resolveCarriedOver}
+                />
+              </DocumentSection>
             )}
-          >
-            <CarriedOverList
-              items={meeting.summary.carriedOver!}
-              transcript={meeting.transcript}
-              onJump={jumpToTranscript}
-              onResolve={resolveCarriedOver}
-            />
-          </DocumentSection>
-        )}
-        {meeting.summary.actionItems.length > 0 || summaryEdits.additions("actionItems").length > 0 ? <DocumentSection
-          kind="actions"
-          icon={<CheckSquare size={20} weight="duotone" />}
-          title="行动项"
-          action={stage === "review" ? <div className="document-section__actions">
-            {onOpenTodos && meeting.summary.actionItems.some(isOpenAction) && (
-              <button type="button" className="text-button" onClick={() => onOpenTodos({ compose: true })}><PaperPlaneTilt size={14} />写给大家</button>
-            )}
-            {meeting.summary.actionItems.length > 1 && <div className="minutes-segmented" role="group" aria-label="行动项显示方式">
-              {([["list", "列表"], ["board", "按负责人"]] as const).map(([layout, label]) => (
-                <button
-                  key={layout}
-                  aria-pressed={actionLayout === layout}
-                  className={actionLayout === layout ? "is-active" : ""}
-                  onClick={() => {
-                    if (actionLayout !== layout) withViewTransition(() => setActionLayout(layout), ["action-layout"]);
-                  }}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>}
-          </div> : undefined}
-        >
-          {stage === "review" && actionLayout === "board" && meeting.summary.actionItems.length > 1 && !summaryEdits.pending.some((edit) => edit.field === "actionItems") ? (
-            <MinutesVisualBoundary label="待办看板">
-              <ActionBoard
-                items={meeting.summary.actionItems}
-                transcript={meeting.transcript}
-                onJump={jumpToTranscript}
-                onToggleDone={(item) => updateAction(item.id, { done: !item.done, status: !item.done ? "done" : "todo" })}
-                onOpenPerson={onOpenTodos && ((person) => onOpenTodos({ person }))}
-              />
-            </MinutesVisualBoundary>
-          ) : <div className="action-table">
-            <div className="action-table__head">
-              <span>任务</span><span>负责人</span><span>截止时间</span><span>状态</span>
-            </div>
-            {meeting.summary.actionItems.map((item) => {
-              const actionLocked = meeting.summary.manualLocks?.includes(`action:${item.id}`) ?? false;
-              const edit = summaryEdits.pending.find((candidate) => candidate.field === "actionItems" && candidate.before.some(({ id }) => id === item.id));
-              if (edit) return edit.before[0].id === item.id ? <SummaryEditRow key={item.id} edit={edit} /> : null;
-              return (
-              <div
-                data-action-vt
-                style={{ viewTransitionName: actionTransitionName(item.id) }}
-                className={`action-row ${enteringActionIds.has(item.id) || summaryMotion.actions[item.id] === "added" ? "content-motion-enter" : summaryMotion.actions[item.id] === "updated" ? "content-motion-update" : ""}`}
-                key={item.id}
-              >
-                <div className="action-row__task">
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={item.done}
-                      onChange={() => updateAction(item.id, {
-                        done: !item.done,
-                        status: !item.done ? "done" : "todo"
-                      })}
-                    />
-                    <input
-                      aria-label={`编辑行动项 ${item.title}`}
-                      className={item.done ? "is-done" : ""}
-                      value={item.title}
-                      onChange={(event) => updateAction(item.id, { title: event.target.value })}
-                    />
-                  </label>
-                  <MinutesSource source={evidence(item.evidenceSegmentIds)} statement={item.title} onJump={jumpToTranscript} />
+          </Fragment>
+          <Fragment key="actionItems">
+            {meeting.summary.actionItems.length > 0 || summaryEdits.additions("actionItems").length > 0 ? <DocumentSection
+              kind="actions"
+              icon={<CheckSquare size={20} weight="duotone" />}
+              title="行动项"
+              action={stage === "review" ? <div className="document-section__actions">
+                {onOpenTodos && meeting.summary.actionItems.some(isOpenAction) && (
+                  <button type="button" className="text-button" onClick={() => onOpenTodos({ compose: true })}><PaperPlaneTilt size={14} />写给大家</button>
+                )}
+                {meeting.summary.actionItems.length > 1 && <div className="minutes-segmented" role="group" aria-label="行动项显示方式">
+                  {([["list", "列表"], ["board", "按负责人"]] as const).map(([layout, label]) => (
+                    <button
+                      key={layout}
+                      aria-pressed={actionLayout === layout}
+                      className={actionLayout === layout ? "is-active" : ""}
+                      onClick={() => {
+                        if (actionLayout !== layout) withViewTransition(() => setActionLayout(layout), ["action-layout"]);
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>}
+              </div> : undefined}
+            >
+              {stage === "review" && actionLayout === "board" && meeting.summary.actionItems.length > 1 && !summaryEdits.pending.some((edit) => edit.field === "actionItems") ? (
+                <MinutesVisualBoundary label="待办看板">
+                  <ActionBoard
+                    items={meeting.summary.actionItems}
+                    transcript={meeting.transcript}
+                    onJump={jumpToTranscript}
+                    onToggleDone={(item) => updateAction(item.id, { done: !item.done, status: !item.done ? "done" : "todo" })}
+                    onOpenPerson={onOpenTodos && ((person) => onOpenTodos({ person }))}
+                  />
+                </MinutesVisualBoundary>
+              ) : <div className="action-table">
+                <div className="action-table__head">
+                  <span>任务</span><span>负责人</span><span>截止时间</span><span>状态</span>
                 </div>
-                <input aria-label="负责人" value={item.owner} onChange={(event) => updateAction(item.id, { owner: event.target.value })} />
-                <input aria-label="截止时间" value={item.dueDate} onChange={(event) => updateAction(item.id, { dueDate: event.target.value })} />
-                <select
-                  aria-label="行动项状态"
-                  className={`status status--${item.status}`}
-                  value={item.status}
-                  onChange={(event) => updateAction(item.id, {
-                    status: event.target.value as typeof item.status,
-                    done: event.target.value === "done"
-                  })}
-                >
-                  <option value="todo">未开始</option>
-                  <option value="in_progress">进行中</option>
-                  <option value="done">已完成</option>
-                </select>
-                <button
-                  className={`icon-button summary-lock ${actionLocked ? "is-locked" : ""}`}
-                  aria-label={actionLocked ? "解除锁定，允许 AI 更新这条行动项" : "锁定这条行动项，AI 重新生成时不覆盖"}
-                  title={actionLocked ? "已锁定：AI 不覆盖。点击解锁。" : "未锁定。点击锁定后 AI 不覆盖这条。"}
-                  onClick={() => onChange({
-                    ...meeting,
-                    summary: toggleSummaryLock(meeting.summary, `action:${item.id}`)
-                  })}
-                >
-                  {actionLocked ? <Lock size={13} weight="fill" /> : <LockOpen size={13} />}
+                {meeting.summary.actionItems.map((item) => {
+                  const actionLocked = meeting.summary.manualLocks?.includes(`action:${item.id}`) ?? false;
+                  const edit = summaryEdits.pending.find((candidate) => candidate.field === "actionItems" && candidate.before.some(({ id }) => id === item.id));
+                  if (edit) return edit.before[0].id === item.id ? <SummaryEditRow key={item.id} edit={edit} /> : null;
+                  return (
+                  <div
+                    data-action-vt
+                    style={{ viewTransitionName: actionTransitionName(item.id) }}
+                    className={`action-row ${enteringActionIds.has(item.id) || summaryMotion.actions[item.id] === "added" ? "content-motion-enter" : summaryMotion.actions[item.id] === "updated" ? "content-motion-update" : ""}`}
+                    key={item.id}
+                  >
+                    <div className="action-row__task">
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={item.done}
+                          onChange={() => updateAction(item.id, {
+                            done: !item.done,
+                            status: !item.done ? "done" : "todo"
+                          })}
+                        />
+                        <input
+                          aria-label={`编辑行动项 ${item.title}`}
+                          className={item.done ? "is-done" : ""}
+                          value={item.title}
+                          onChange={(event) => updateAction(item.id, { title: event.target.value })}
+                        />
+                      </label>
+                      <MinutesSource source={evidence(item.evidenceSegmentIds)} statement={item.title} onJump={jumpToTranscript} />
+                    </div>
+                    <input aria-label="负责人" value={item.owner} onChange={(event) => updateAction(item.id, { owner: event.target.value })} />
+                    <input aria-label="截止时间" value={item.dueDate} onChange={(event) => updateAction(item.id, { dueDate: event.target.value })} />
+                    <select
+                      aria-label="行动项状态"
+                      className={`status status--${item.status}`}
+                      value={item.status}
+                      onChange={(event) => updateAction(item.id, {
+                        status: event.target.value as typeof item.status,
+                        done: event.target.value === "done"
+                      })}
+                    >
+                      <option value="todo">未开始</option>
+                      <option value="in_progress">进行中</option>
+                      <option value="done">已完成</option>
+                    </select>
+                    <button
+                      className={`icon-button summary-lock ${actionLocked ? "is-locked" : ""}`}
+                      aria-label={actionLocked ? "解除锁定，允许 AI 更新这条行动项" : "锁定这条行动项，AI 重新生成时不覆盖"}
+                      title={actionLocked ? "已锁定：AI 不覆盖。点击解锁。" : "未锁定。点击锁定后 AI 不覆盖这条。"}
+                      onClick={() => onChange({
+                        ...meeting,
+                        summary: toggleSummaryLock(meeting.summary, `action:${item.id}`)
+                      })}
+                    >
+                      {actionLocked ? <Lock size={13} weight="fill" /> : <LockOpen size={13} />}
+                    </button>
+                  </div>
+                  );
+                })}
+                <SummaryEditAdditions field="actionItems" />
+                <button className="text-button action-add" onClick={addActionItem}>
+                  <Plus size={14} />添加行动项
                 </button>
-              </div>
-              );
-            })}
-            <SummaryEditAdditions field="actionItems" />
-            <button className="text-button action-add" onClick={addActionItem}>
-              <Plus size={14} />添加行动项
-            </button>
-          </div>}
-        </DocumentSection> : null}
+              </div>}
+            </DocumentSection> : null}
 
-        {visibleDetails.length > 0 && (
-          <DocumentSection kind="details" icon={<CheckSquare size={20} weight="duotone" />} title="">
-            <div className="summary-detail-grid">
-              {visibleDetails.map(([key, label]) => (
-                <EditableSummaryList key={key} title={label} values={meeting.summary[key]} field={key}
-                  sourceFor={(value) => itemSource(key, value)} onJump={jumpToTranscript}
-                  motionKinds={summaryMotion.lists[key]} locks={meeting.summary.manualLocks} lockKey={key}
-                  onToggleLock={(field) => onChange({ ...meeting, summary: toggleSummaryLock(meeting.summary, field) })}
-                  onChange={(values, index) => setSummaryList(key, values, index)} />
-              ))}
-            </div>
-          </DocumentSection>
-        )}
+          </Fragment>
+          {visibleDetails.map(([key, label]) => (
+            <DocumentSection key={key} kind="details" icon={<CheckSquare size={20} weight="duotone" />} title="">
+              <div className="summary-detail-grid">
+                  <EditableSummaryList key={key} title={label} values={meeting.summary[key]} field={key}
+                    sourceFor={(value) => itemSource(key, value)} onJump={jumpToTranscript}
+                    motionKinds={summaryMotion.lists[key]} locks={meeting.summary.manualLocks} lockKey={key}
+                    onToggleLock={(field) => onChange({ ...meeting, summary: toggleSummaryLock(meeting.summary, field) })}
+                    onChange={(values, index) => setSummaryList(key, values, index)} />
+              </div>
+            </DocumentSection>
+          ))}
+        </MinutesFlow>
         {stage !== "prepare" && (!hasConclusions || !meeting.summary.actionItems.length || emptyDetailFields.length > 0) && (
           <details className="minutes-add">
             <summary>补充纪要</summary>

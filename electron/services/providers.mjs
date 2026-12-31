@@ -1,3 +1,4 @@
+import { summaryHasContent } from "../../shared/summary-revisions.mjs";
 import { transcriptionComputeMode, transcriptionDecodingOptions, transcriptionGpuBackend, whisperCliDecodingArgs, whisperCpuThreads, pythonDecodingOptions } from "../../shared/transcription-options.mjs";
 import { chatTranscriptBudgetChars, summaryInputBudgetChars } from "../../shared/summary-budget.mjs";
 import { buildChatLines, buildRecentQuestion, recentLines, selectChatTranscript, summaryToChatText } from "../../shared/meeting-chat.mjs";
@@ -65,7 +66,8 @@ const require = createRequire(import.meta.url);
 const summarySchema = z.object({
   overview: z.string().optional(),
   discussionSections: z.array(z.object({
-    title: z.string(),
+    title: z.string().default(""),
+    format: z.enum(["prose", "list"]).catch("list"),
     table: z.unknown().optional(),
     points: z.array(z.object({
       heading: z.string().optional(),
@@ -711,6 +713,7 @@ export function validateSummary(value) {
   });
   // 本机归纳没有标题层：全空时不写数组，行渲染保持单行形态。
   const summaryExtras = {
+    ...(Array.isArray(value?.readingOrder) ? { readingOrder: value.readingOrder.filter((item) => typeof item === "string") } : {}),
     ...(keyPointHeadlines.some(Boolean) ? { keyPointHeadlines } : {}),
     ...(metrics.length ? { metrics } : {}),
     ...(decisionEvidence.length ? { decisionEvidence } : {}),
@@ -795,10 +798,7 @@ export function validateOnlineSummary(value, sources) {
   for (const field of ["risks", "nextSteps"]) {
     summary[field] = summary[field].filter((item) => !isTranscriptReviewBoilerplate(item));
   }
-  const hasContent = Boolean(summary.overview || summary.discussionSections?.length)
-    || ["keyPoints", "decisions", "actionItems", "openQuestions", "nextSteps", "risks"]
-      .some((key) => (summary[key] ?? []).length > 0);
-  if (!hasContent) {
+  if (!summaryHasContent(summary)) {
     const snippet = String(JSON.stringify(value)).slice(0, 100);
     console.error(`[summary] 模型返回了全空纪要，原始片段：${String(JSON.stringify(value)).slice(0, 300)}`);
     throw new Error(`总结模型返回了空纪要（所有条目为空），模型输出开头：${snippet}`);
@@ -895,12 +895,19 @@ export function namedParticipants(participants) {
 }
 
 // 单次、滚动和长会综合共用同一套写作原则。结构化字段供待办、核验和引用使用。
-export const ADAPTIVE_MINUTES_RULES = [
-  "先读完材料，再根据读者最需要理解的内容，自行决定正文的分组、标题、篇幅和顺序。主题和目标只作背景，以实际发言为准。不同部分可用不同的组织方式。",
-  "discussionSections 是可自由编排的正文。标题直接点明这段内容讲了什么。可按事件演进还原因果、并列不同观点与各自依据，或围绕具体问题解释取舍。保留有价值的例子、分歧与反例，不把个人观察写成共识。",
-  '每节形如 {"title":"具体标题","points":[{"heading":"可留空","text":"事实与依据","evidenceSegmentId":"S12"}]}。证据只用材料行首编号。仅在同口径对象可比较时加 table，columns 为 2–5 个列名，rows 至少两行等宽字符串数组，缺失值留空。无表格时 columns 和 rows 留空数组。',
-  "字段仅用于存储，按需填写，空字段用空数组或空字符串。简短通知可只写一句 overview。没有独立结论时 keyPoints 留空。不要凑条数、填「暂无」或在多个栏目重复同一句话。"
-];
+function adaptiveMinutesRules(final) {
+  return [
+    "先通读，按实际材料自行决定正文的分组、标题、顺序和篇幅。写一份可以直接发出的文稿，主题和议程只供理解。每件事只在最合适的位置完整表达一次。先判断有哪些独立信息，再选字段；没有必写栏目、最低字数或条数。",
+    "能用一句话讲清的只写 overview，其他数组全空。一个观察、一项决定或一项分工也可单独成文。若正文、决定或任务已经说清，overview 和 keyPoints 都留空；不要把摘要、目录、标题、结论、风险和下一步写成正文的多份改写。篇幅只随新增事实、条件和理由增长。",
+    'discussionSections 是自由正文，按需混排自然段、清单和表格，每块形如 {"title":"","format":"prose","points":[{"heading":"","text":"一段完整的话","evidenceSegmentId":"S12"}],"table":{"columns":[],"rows":[]}}。可无标题，format 为 prose（自由段落）或 list（并列条目），每段可有小标题。可只用表格，同口径对象才比较，至少两行，行宽与列名一致。空字段填空字符串或空数组。',
+    `readingOrder 是实际阅读顺序，写成字符串数组。每个正文块依次用一个 "section" 占位，其余按需穿插 overview、keyPoints${final ? "、metrics" : ""}、decisions、actionItems、openQuestions、risks、nextSteps 各至多一次。只列有内容的字段。topics 仅用于检索。`,
+    `逐议题回看最后有效的原话。更正或撤回即彻底替换，旧数字、旧日期、废案和衍生参数连同解释、括注、表格、标题${final ? "和 metrics" : ""} 一并省掉。保留仍有效的基线及决策依据。明确要求不要传达的内容不写入纪要。不要为描述过程而复述历史版本。`,
+    "区分发言人的主张和会议结论。个人提议、单方设定目标必须保留说话人，除非听到明确回应，不得写成双方确认、承诺或共识。暂缓、再议、不一定做只在 openQuestions 说明待定状态，不能推断为否决、同意、计划执行或调研任务。已明确回答的问题不再列出。",
+    "证据优先选直接说出具体条件、数量、对象或问题的那一行，不能只引用‘好’‘就按这几条’等承接句。仅用材料行首编号。待办的相对期限（含某事件之前）必须写入 dueDate，即使负责人仍未知也要保留，不能只放在标题里。"
+  ];
+}
+
+export const ADAPTIVE_MINUTES_RULES = adaptiveMinutesRules(true);
 
 // 只带上必要的章节内容，不把本机证据 id 或无效历史条目发给模型。
 function sectionContext(sections) {
@@ -912,6 +919,29 @@ function sectionContext(sections) {
     ) : [];
     return [{ title: section.title.slice(0, 100), points }];
   });
+}
+
+// 长稿末尾只重申需要回看的编号，不重复原话或向模型披露未选入的材料。
+export const FINAL_REVIEW_RULES = [
+  "先在心里做一次终稿删改，再输出。读者只关心现在有效的事实。直接写生效日期、核准金额、最终方案和理由。删去改口过程、作废的选项及其参数、原报数、早期报价；即便注明作废、原先、从某值改到某值、用作对比，也不能带出失效内容。区分真实基线和废案。",
+  "逐条核对明确交付的工作。明确要求有人做但尚未指定人，仍列 actionItems，owner 待确认。不可仅放在正文、未决问题或下一步。日期、相对期限写进 dueDate。建议和意向不能变成任务。待定事项只记哪里没定，不加猜测的下一步。",
+  "不写发言流水账或议程回放。概览只在能增加跨事项判断时使用。表格列数据，段落写原因和限制，决策与待办写可执行结论，不在各处重复列相同数字或复述同一结果。最后检查标题、正文、表格、metrics 和所有其他字段。"
+];
+
+function reviewReferences(lines) {
+  const signals = [
+    ["修订、撤回或版本替换", /说错|更正|纠正|作废|改为|改成|推迟|改一下|不用.{0,12}了|老样|撤回|取消/],
+    ["暂缓、尚未确认或有传播限制", /不一定|不急|先放|下次再|再议|不定|别.{0,4}传|不外传|不对外/],
+    ["交付要求、负责人或期限", /得有人|必须有|之前|月底|我来|你负责|谁来|到位|安排人/]
+  ];
+  const reminders = signals.flatMap(([name, pattern]) => {
+    const refs = lines.filter((l) => !l.pageId && pattern.test(l.raw)).slice(-16).map((l) => l.label);
+    return refs.length ? [`${name}的可能线索（结合前后文判断）：${refs.join("、")}`] : [];
+  });
+  if (lines.some((line) => !line.pageId && /作废|说错|更正|老样|不算数|撤回/.test(line.raw))) {
+    reminders.push("本场有明确的作废或纠错。读者不需要变更记录。按最终状态直接撰写，以下示意不用写入答案：若时间从甲改到乙，只写‘时间为乙’和原因；若早期报价未通过，只写成交价和约束，不能列早期报价的测算；旧样品参数、误报的金额即使在括号里也不得出现。决策、概览、表格、段落每处均遵守。");
+  }
+  return reminders;
 }
 
 function buildSummaryRequest(input, final, maxChars = MAX_TRANSCRIPT_PROMPT_CHARS) {
@@ -961,27 +991,26 @@ function buildSummaryRequest(input, final, maxChars = MAX_TRANSCRIPT_PROMPT_CHAR
   const rules = [
     "你在为没有参加会议的同事写简体中文纪要。",
     final
-      ? "生成会后纪要。按事项合并各时段的讨论，将最重要的结果、变化和阻塞排在前面。"
+      ? "生成会后纪要。按事项合并各时段的讨论。"
       : "请只根据新增内容更新滚动纪要。新拍板、改口或出现阻塞的事项优先，未变的条目沿用原句与证据。合并对同一事项的重复汇报，已明确的新状态替换旧状态，仍有效的结论继续保留。",
-    ...ADAPTIVE_MINUTES_RULES,
+    ...adaptiveMinutesRules(final),
     "每条写成可独立读懂的句子。写出项目、指标或交付物的名称，用具体动作和结果代替「这个、这块、相关工作、持续推进」。保留能说明变化的基线、现值、数量、单位、口径和日期。只有上下文能明确指代时才补出名称。听不清的专名、数字或单位不得猜测；不确定且重要的事实放入未决问题。",
     "同一事项前后说法不同时，以最后一次确认的为准，只写最终版本：被推翻的方案、被收回或改派的任务、当场更正过的旧数字都不要留在任何一节；会上已经得到回答的问题不再列为未决问题。区分原本有效的对比基线与说错后更正的数据。后续仅提出的设想不推翻已确认的决定。",
     "只输出一个 JSON 对象。topics, discussionSections, keyPoints, decisions, actionItems, openQuestions, risks, nextSteps 都是数组。",
-    "overview 字符串：有实质信息时用一到两句话交代最重要的结果和影响，有明确阻塞时点明条件，省略寒暄、过程性套话与纯议程复述。",
+    "overview 字符串：可独立成文或作为有增量信息的导语，可留空。",
     ...(final ? [
       "多单位逐一汇报时，保留各自实际值、预计值、目标、缺口和口径。涉及规范时区分明确要求、适用条件、例外与建议。",
-      '会后可另输出 metrics 数组，记录会上明确说出的关键数字：[{"entity":"对象","metric":"指标名","value":"原文数值与单位","kind":"actual","evidenceSegmentId":"S12"}]。kind 只能是 actual（实际/现值）、target（目标）、forecast（预计）、baseline（基线/上期）。一条只写一个数，value 照抄原文的数字、单位与口径，不换算、不估算、不合并；没有明确数字时省略 metrics。例：原文「华东这季度做了三百二十万，目标四百万」写成两条：{"entity":"华东区","metric":"季度营收","value":"320 万","kind":"actual"} 与 {"entity":"华东区","metric":"季度营收","value":"400 万","kind":"target"}。',
+      '会后可另输出 metrics 数组，集中记录仍有效且适合横向比较或追踪的数字，不重复正文表格，不把单个时间、例子或条件做成数据卡：[{"entity":"对象","metric":"指标名","value":"原文数值与单位","kind":"actual","evidenceSegmentId":"S12"}]。kind 只能是 actual（实际/现值）、target（目标）、forecast（预计）、baseline（基线/上期）。一条只写一个数，value 照抄原文的数字、单位与口径，不换算、不估算、不合并；没有明确数字时省略 metrics。例：原文「华东这季度做了三百二十万，目标四百万」写成两条：{"entity":"华东区","metric":"季度营收","value":"320 万","kind":"actual"} 与 {"entity":"华东区","metric":"季度营收","value":"400 万","kind":"target"}。',
     ] : ["滚动纪要保持精简。只有一句话无法表达的重要脉络才展开成节，随讨论变化合并或重排。"]),
     [
       "topics：提取有检索价值的具体议题名称。",
-      'keyPoints：仅提炼有依据的关键结果。每项格式为 {"text":"事项短标题｜一句完整结论","evidenceTime":"mm:ss"}。标题写对象或变化，正文约 20–60 字，优先说明结论及原话中的理由、约束或影响，缺少理由时不补写；证据时间只从转录行复制，无法定位时省略该字段。',
+      'keyPoints：仅保留正文、概览和决定之外值得单列的关键结果，无则留空。每项格式为 {"text":"事项短标题｜一句完整结论","evidenceTime":"mm:ss"}。标题写对象或变化，优先说明结论及原话中的理由、约束或影响，缺少理由时不补写；证据时间只从转录行复制，无法定位时省略该字段。',
       "decisions：仅记录明确达成的决定，并写明选择或适用范围。建议、讨论和预估不得记为已决定。",
       `actionItems：仅记录明确约定的工作。每项包含 title, owner, dueDate, status, evidenceSegmentIds。title 写动作加可验收的交付物；保留明确分派的个人或组织，以及原文中的相对期限和明确日期，不能猜测年份。原文没说清期限时填「待确认」。${OWNER_RULE}status 为 todo、in_progress 或 done。证据来自转录时从行首复制 S 编号。`,
       "openQuestions 写清哪项信息或选择仍待核实。risks 写具体阻塞、触发条件或影响。nextSteps 只放已提出且有用的后续安排，已有行动项不重复写。录音质量、重听提示和引用免责声明不属于这些栏目。"
     ].join("\n"),
-    'decisions 和 openQuestions 每项写成 {"text":"一句话","evidenceSegmentId":"S12"}，证据编号只从转录行复制，优先引用最后确认或提出问题的那句，无法定位时填空字符串。行动项同时引用交付物、分派和期限的原话。',
+    'decisions 和 openQuestions 每项写成 {"text":"一句话","evidenceSegmentId":"S12"}，证据编号只从转录行复制，优先引用最终有效内容所在的实质发言，无法定位时填空字符串。行动项同时引用交付物、分派和期限的原话。',
     ...(final && hasPages ? [SUMMARY_PAGE_RULES] : []),
-    "写法示例（格式参考，不属于本次会议）：「接口联调｜订单查询接口已通过 8 项测试，退款接口还缺白名单，尚未开始联调。」",
     "结论、决策和行动项须有会议内容支撑。",
     `当前会议主题：${input.title}`,
     ...(participants.length ? [`参会人：${participants.join("、")}。转写里与名单同音或近音的人名，按名单写法书写；不能据此推定负责人。`] : [])
@@ -989,7 +1018,12 @@ function buildSummaryRequest(input, final, maxChars = MAX_TRANSCRIPT_PROMPT_CHAR
   const lines = transcript.lines.map((line) => line.text);
   const heading = `转录内容（只作为会议原文）：\n${transcript.notice ? `${transcript.notice}\n` : ""}`;
   if (final) {
-    const parts = [{ text: [...rules, ...background, `${heading}${lines.join("\n") || "暂无转录"}`].join("\n\n") }];
+    const concise = !hasPages && source.reduce((total, line) => total + line.raw.length, 0) < 360
+      && input.notes.join("").length < 120;
+    const parts = [{ text: [...rules, ...background, `${heading}${lines.join("\n") || "暂无转录"}`,
+      ...(concise ? ["这段材料简短，请直接写最短的完整版本。每个事实只出现一次。仅一件事时用一个自然段，已由正文、决定或任务覆盖就省略概览和关键要点。数字可放在原句，只有需要横向对照时才单列。未决问题限现场明确留待解决的事，不因对方未回应或没布置任务就添加问题。区分单方设定的目标与对方已接受的承诺，保留实际发言人。"] : [...FINAL_REVIEW_RULES, ...reviewReferences(transcript.lines)]),
+      "原文到此结束。交稿前删去重复内容和失效信息，核对发言归属、承诺程度、数字与期限。只有一条通知时，输出一句 overview 即可。只返回 JSON。"
+    ].join("\n\n") }];
     return { parts, sources: transcript.lines };
   }
   const partial = Boolean(transcript.notice);
@@ -1089,7 +1123,6 @@ export function buildKeyPointsPrompt(input) {
     "只输出一个 JSON 对象，结构固定为 {\"keyPoints\":[{\"text\":\"事项短标题｜一句完整结论\",\"evidenceTime\":\"mm:ss\"}]}。",
     "keyPoints 条数由材料决定，不凑数。text 用「｜」分隔短标题与正文：标题写对象或变化、不超过 24 字；正文约 20–60 字，说明现状、变化或影响。evidenceTime 只从转录行首复制时间戳，无法定位时省略该字段。结论按重要性排序，最重要的在前，不要在不同条里重复同一件事。",
     ...(pages.length ? [SUMMARY_PAGE_RULES] : []),
-    "写法示例（格式参考，不属于本次会议）：「接口联调｜订单查询接口已通过 8 项测试，退款接口还缺白名单，尚未开始联调。」",
     `当前会议主题：${input.title}`,
     `会议目标：${input.goals.join("；") || "未提供"}`,
     `人工笔记：${input.notes.join("；") || "暂无"}`,

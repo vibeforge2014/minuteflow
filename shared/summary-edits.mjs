@@ -8,6 +8,7 @@
  *    都不是就标成未核对，不能随「全部接受」一起进纪要。
  * 4. 改动按条目原文定位，请求期间用户改过的条目会被跳过，不会改错行。
  */
+import { excludingSections } from "./minutes-order.mjs";
 import { questionTerms } from "./meeting-chat.mjs";
 import { normalizeSearchText } from "./meeting-search.mjs";
 import { missingNumbers } from "./minutes-structure.mjs";
@@ -50,8 +51,8 @@ export function numberSummaryItems(summary = {}) {
     });
   }
   list(summary.discussionSections).forEach((section, sectionIndex) => {
-    if (!clean(section?.title)) return;
-    items.push({ ref: `T${sectionIndex + 1}`, field: "sections", index: sectionIndex, text: clean(section.title), locked: false });
+    if (!section || typeof section !== "object") return;
+    if (clean(section.title)) items.push({ ref: `T${sectionIndex + 1}`, field: "sections", index: sectionIndex, text: clean(section.title), locked: false });
     list(section.points).forEach((point, index) => {
       if (!clean(point?.text)) return;
       items.push({
@@ -189,7 +190,7 @@ export function normalizeSummaryEdits(summary, payload, { instruction = "", sour
       id: `edit-${edits.length + 1}`,
       action,
       field,
-      ...(section ? { section } : {}),
+      ...(section !== undefined ? { section } : {}),
       before: before.map(({ text, headline, owner, dueDate, id }) => ({ text, ...(headline ? { headline } : {}), ...(id ? { id, owner, dueDate } : {}) })),
       ...(after ? { after } : {}),
       ...source,
@@ -345,6 +346,7 @@ function editSections(summary, edit) {
     if (index < 0) return null;
     return {
       ...summary,
+      ...(edit.action === "delete" ? excludingSections(summary, new Set([index])) : {}),
       discussionSections: edit.action === "delete" ? sections.toSpliced(index, 1) : sections.with(index, { ...sections[index], title: edit.after.text })
     };
   }
@@ -360,7 +362,7 @@ function editSections(summary, edit) {
   });
   // 最后一条要点删掉后，没有表格的章节不留空标题。
   const keep = next.length > 0 || Boolean(sections[index].table);
-  return { ...summary, discussionSections: keep ? sections.with(index, { ...sections[index], points: next }) : sections.toSpliced(index, 1) };
+  return { ...summary, ...(keep ? {} : excludingSections(summary, new Set([index]))), discussionSections: keep ? sections.with(index, { ...sections[index], points: next }) : sections.toSpliced(index, 1) };
 }
 
 /**

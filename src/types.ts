@@ -347,9 +347,12 @@ export interface OpenItemDismissal {
 }
 
 export interface MeetingSummary {
+  /** 正文出现一次 section 就依次取下一节；缺失时保留历史排版。 */
+  readingOrder?: string[];
   overview?: string;
   discussionSections?: {
     title: string;
+    format?: "prose" | "list";
     points: { heading?: string; text: string; evidenceSegmentId?: string }[];
     table?: { columns: string[]; rows: string[][] };
   }[];

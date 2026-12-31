@@ -15,9 +15,12 @@
  *    通过 applyVerificationPatch 做定点增修并记录核验状态。
  * 5. 局部章节重生成（regenerateSummarySectionWithLLM）：针对单个 discussionSection 局部重写。
  */
+import { summaryHasContent } from "../../shared/summary-revisions.mjs";
+import { excludingSections } from "../../shared/minutes-order.mjs";
 import { randomUUID } from "node:crypto";
 import {
   ADAPTIVE_MINUTES_RULES,
+  FINAL_REVIEW_RULES,
   createEvidenceResolver,
   namedParticipants,
   requestStructuredJson,
@@ -27,8 +30,9 @@ import {
   summarizeWithOpenAICompatible,
   validateOnlineSummary
 } from "./providers.mjs";
-import { CHAPTER_SCHEMA, FINAL_SUMMARY_SCHEMA, SECTION_SCHEMA, VERIFICATION_SCHEMA } from "./summary-schemas.mjs";
+import { FINAL_COPY_SCHEMA, CHAPTER_SCHEMA, FINAL_SUMMARY_SCHEMA, SECTION_SCHEMA, VERIFICATION_SCHEMA } from "./summary-schemas.mjs";
 import { checkCarriedOver } from "./carried-over.mjs";
+import { finalizeMinutes, reviewableCopy, applyCopyFixes } from "./minutes-editor.mjs";
 import { checkOwners, OWNER_RULE } from "./owners.mjs";
 import { buildPageLines, pageEvidenceFor, holdBackUnverified, mergeEvidenceLines, mergePageEvidence, pageEvidenceTexts, PAGE_RULES } from "../../shared/meeting-pages.mjs";
 import { decisionEvidenceFor, questionEvidenceFor, mergeItemEvidence, missingNumbers, groundSummaryMetrics, normalizeSummaryMetrics } from "../../shared/minutes-structure.mjs";
@@ -255,7 +259,7 @@ function buildChapterExtractionPrompt({ input, chapter, totalChapters }) {
     "用本章实际内容命名，保留不同观点、原话中的例子和因果关系。切分只为处理长文本，不能决定终稿结构。",
     "提取原则：",
     "1. 只提取本章转写中真实出现的信息，严禁推测或补齐未说出的数字、日期、负责人。",
-    "2. 严格区分「已拍板确认的决定（confirmedDecisions）」与「仅提出/讨论中/未确认的建议（pendingSuggestions）」。",
+    "2. 明确要求不外传的内容不摘录。暂缓再议、个人主张、尚未回应的建议不能写成共识。严格区分「已拍板确认的决定（confirmedDecisions）」与「仅提出/讨论中/未确认的建议（pendingSuggestions）」。",
     "3. 保留关键数据指标（基线、现值、目标、缺口、单位、口径），多单位逐一汇报时分条列出不合并；metrics 一条只写一个数，value 照抄原文数字与单位，kind 标明 actual/target/forecast/baseline。",
     `4. 行动项（actionItems）只记录明确约定的工作，没说清期限填「待确认」。${OWNER_RULE}`,
     "5. 即使原计划在别章，仍将本章明确的取消、更正、改派、问题答复逐条写入 revisions，写清对象、变化与生效条件。保留决定的原因和限制，不推测动机。每条附行首 S 编号。",
@@ -283,16 +287,17 @@ function buildGlobalSynthesisPrompt({ input, chapterExtractions, locked, hasPage
   return [
     "你在为没有参加会议的同事合成最终简体中文会议纪要。下方提供了整场会议按时间顺序分段提取的结构化事实。",
     ...ADAPTIVE_MINUTES_RULES,
+    ...FINAL_REVIEW_RULES,
     "全局综合规则：",
     "1. 按议题合并跨章讨论，先依次核对各章 revisions，再写概览、表格和正文，把结果与原文中的理由、适用条件和影响放在一起；同一事项在后章出现新结论时，以后续最终拍板为准，淘汰前期已推翻的旧想法；后章收回或改派的任务、更正过的旧数字、已得到回答的问题都不要保留。",
     "2. 严格区分 decisions 与 openQuestions：只有 confirmedDecisions 且未被后章推翻的事项才能进入 decisions；pendingSuggestions 与未决事项只能归入 openQuestions 或议题背景，严禁升格为已决定。",
-    "3. actionItems 必须写清动作+交付物。负责人照抄各章写下的，「发言人2」「我」「不确定」也照抄；期限未明确填「待确认」，不得猜测年份。证据编号一并保留。",
+    "3. actionItems 必须写清动作+交付物。保留相对期限和事件截止条件。负责人照抄各章写下的，「发言人2」「我」「不确定」也照抄；期限未明确填「待确认」，不得猜测年份。证据编号一并保留。",
     "4. discussionSections 跨章重组内容，不照搬分章顺序或标题。逐单位汇报时保留各自小结，并忠实传递证据编号（S 编号）与关键数字口径；只有不同对象确实共享同一组可比字段时才加可选 table。",
-    '5. keyPoints 只写值得单独强调的结论，可为空，每项为 {"text":"事项短标题｜一句完整结论","evidenceTime":"mm:ss"}；overview 用一到两句交代最重要的收获与限制。',
-    '6. decisions 和 openQuestions 每项写成 {"text":"决定或待确认的问题","evidenceSegmentId":"S12"}，沿用最后确认或提出问题的原话编号。',
+    '5. keyPoints 只写值得单独强调的结论，可为空，每项为 {"text":"事项短标题｜一句完整结论","evidenceTime":"mm:ss"}；overview 仅在需要导语时填写。',
+    '6. decisions 和 openQuestions 每项写成 {"text":"决定或待确认的问题","evidenceSegmentId":"S12"}，引用给出实质条件的原话编号。',
     "7. metrics 汇总各章 metrics：同一对象、同一指标、同一 kind 以后出现的最终值为准去重，value 照抄原文数字、单位与口径，不换算、不合并；没有明确数字时输出空数组。",
     ...(hasPages ? ["证据里的 P 编号指会上展示的画面，与 S 编号同样传递；keyPoints 的依据是画面时，evidenceTime 写画面编号，例如 P3。注明「未核对」的内容不能写进 keyPoints 和 metrics。"] : []),
-    "8. 只输出一个 JSON 对象，结构包含：overview, topics, keyPoints, discussionSections, decisions, actionItems, openQuestions, risks, nextSteps, metrics。",
+    "8. 只输出一个 JSON 对象，结构包含：readingOrder, overview, topics, keyPoints, discussionSections, decisions, actionItems, openQuestions, risks, nextSteps, metrics。",
     `当前会议主题：${input.title || "未命名会议"}`,
     `参会人：${namedParticipants(input.participants).join("、") || "未提供"}（同音或近音的人名按名单写法书写）`,
     `会议目标：${(input.goals ?? []).join("；") || "未提供"}`,
@@ -351,8 +356,10 @@ function summaryForReview(summary, lines) {
     discussionSections: (summary.discussionSections ?? []).map((section, index) => ({
       section: index,
       title: section.title,
+      table: section.table,
       points: (section.points ?? []).map((point, pointIndex) => ({
         point: pointIndex,
+        heading: point.heading,
         text: point.text,
         evidence: labels.get(point.evidenceSegmentId)
       }))
@@ -382,6 +389,9 @@ function buildVerificationPrompt({ input, review, transcriptExcerpt, complete, h
     `3. 责任人/期限幻觉：actionItems 中若负责人或期限在原文里找不到依据，将对应字段改回「待确认」。${OWNER_RULE}`,
     "4. 数值/事实偏差：overview、keyPoints、discussionSections 中若有与原文数字、单位、口径或事实相悖的句子，写出修正后的整句；keyPoints 保持「短标题｜完整结论」格式。",
     "5. 重大漏项：若原文有非常明确的已拍板决定、明确分派的行动项或关键风险被漏掉，补充进来并附 S 编号（不要把琐碎闲聊加进去）。",
+    "6. 逐项找反证。搁置、待评估和行动建议不能变成否决或已承诺；提目标的人和接受的人分开核对，单方说法不得写双方确认。引用只有承接语时应定位到实际说出阈值的原话。重要疑点没有可靠改法就写进 unverifiedNotes。",
+    "7. 即使标了‘原报’或‘已更正’，旧值在概览、标题、表格、正文或指标中出现仍是问题。删除被推翻方案的参数、明确不外传的信息及重复结论。任务写了相对期限而 dueDate 待确认也要修。保留未撤销的历史基线。",
+    "8. 删除整个过时段落或表格行用 removeSectionPoints、removeTableRows；旧标题用 sectionTitleFixes，需同时删除不实的小标题时 sectionPointFixes 里给出正确 heading。不要把唯一仍有效的信息一并删掉。",
     ...(complete ? [] : ["转写只是摘录：摘录里找不到依据不等于原文没有，此时不要移除条目，写进 unverifiedNotes。"]),
     ...(hasPages ? [PAGE_RULES] : []),
     "原则：只改确有问题的条目。待审纪要已准确完整时，patch 里的数组全部留空、overview 填空字符串。所有下标都指待审纪要中的原始下标。",
@@ -395,7 +405,11 @@ function buildVerificationPrompt({ input, review, transcriptExcerpt, complete, h
   "patch": {
     "overview": "仅需修改时填写修正后的全文",
     "keyPointFixes": [{"index": 0, "text": "短标题｜修正后的完整结论", "evidenceSegmentId": "S12"}],
-    "sectionPointFixes": [{"section": 0, "point": 0, "text": "修正后的整句", "evidenceSegmentId": "S12"}],
+    "removeKeyPointIndices": [],
+    "removeSectionPoints": [{"section": 0, "point": 0}],
+    "removeTableRows": [{"section": 0, "row": 0}],
+    "sectionTitleFixes": [{"section": 0, "title": "更正后的标题", "evidenceSegmentId":"S12"}],
+    "sectionPointFixes": [{"section": 0, "point": 0, "heading":"修正后的小标题，无需修改则留空", "text": "修正后的整句", "evidenceSegmentId": "S12"}],
     "removeDecisionIndices": [],
     "addDecisions": [{"text": "漏掉的决定", "evidenceSegmentId": "S12"}],
     "actionItemFixes": [{"index": 0, "title": "不改则填空字符串", "owner": "不改则填空字符串", "dueDate": "不改则填空字符串", "evidenceSegmentIds": ["S12"]}],
@@ -483,10 +497,12 @@ export function applyVerificationPatch(summary, verificationPayload, sources = [
     const text = clean(fix.text);
     const evidenceSegmentId = resolveEvidence(fix.evidenceSegmentId);
     if (!point || !text || (fix.evidenceSegmentId && !supported([evidenceSegmentId], text))) continue;
-    if (text === point.text && (!evidenceSegmentId || evidenceSegmentId === point.evidenceSegmentId)) continue;
+    const heading = clean(fix.heading);
+    if (heading && heading !== point.heading && !supported([evidenceSegmentId], heading)) continue;
+    if (text === point.text && (!heading || heading === point.heading) && (!evidenceSegmentId || evidenceSegmentId === point.evidenceSegmentId)) continue;
     next.discussionSections = next.discussionSections.map((section, index) => index !== fix.section ? section : {
       ...section,
-      points: section.points.with(fix.point, { ...point, text, ...(evidenceSegmentId ? { evidenceSegmentId } : {}) })
+      points: section.points.with(fix.point, { ...point, text, ...(heading ? { heading } : {}), ...(evidenceSegmentId ? { evidenceSegmentId } : {}) })
     });
     issuesFixed += 1;
   }
@@ -510,6 +526,37 @@ export function applyVerificationPatch(summary, verificationPayload, sources = [
     issuesFixed += list.length - kept.length;
     return kept;
   };
+  // 先按原下标改写，再同步删除文字和对应元数据，避免后续补丁错位。
+  if (patch.removeKeyPointIndices?.length && next.keyPoints) {
+    const removed = new Set(patch.removeKeyPointIndices);
+    next.keyPoints = removeAt(next.keyPoints, patch.removeKeyPointIndices);
+    for (const key of ["keyPointTimes", "keyPointHeadlines"]) {
+      if (next[key]) next[key] = next[key].filter((_, i) => !removed.has(i));
+    }
+  }
+  if (next.discussionSections) {
+    const removedSections = new Set();
+    next.discussionSections = next.discussionSections.flatMap((section, i) => {
+      const fix = entries(patch.sectionTitleFixes).find((item) => item.section === i);
+      let title = section.title;
+      if (clean(fix?.title) && title !== clean(fix.title) && supported([resolveEvidence(fix.evidenceSegmentId)], fix.title)) {
+        title = clean(fix.title);
+        issuesFixed++;
+      }
+      const indices = (list, key) => entries(list).filter((item) => item.section === i).map((item) => item[key]);
+      const points = removeAt(section.points ?? [], indices(patch.removeSectionPoints, "point"));
+      const kept = { ...section, title, points };
+      if (section.table?.rows) {
+        const rows = removeAt(section.table.rows, indices(patch.removeTableRows, "row"));
+        if (rows.length) kept.table = { ...section.table, rows };
+        else delete kept.table;
+      }
+      if (points.length || kept.table) return [kept];
+      removedSections.add(i);
+      return [];
+    });
+    Object.assign(next, excludingSections(next, removedSections));
+  }
   next.decisions = removeAt(next.decisions, patch.removeDecisionIndices);
   next.actionItems = removeAt(next.actionItems, patch.removeActionItemIndices);
   next.openQuestions = removeAt(next.openQuestions, patch.removeOpenQuestionIndices);
@@ -707,7 +754,7 @@ async function generateMinutes(profile, apiKey, input, {
       });
       summary = validateOnlineSummary(rawGlobal, allLines);
       // 综合阶段漏掉 metrics 时，直接汇总各章已抽取的数字（不额外调用模型）。
-      if (!summary.metrics?.length && !chapterExtractions.some((chapter) => chapter.revisions?.length)) {
+      if (!Array.isArray(summary.readingOrder) && !summary.metrics?.length && !chapterExtractions.some((chapter) => chapter.revisions?.length)) {
         const fallback = mergeChapterMetrics(chapterExtractions);
         if (fallback.length) summary = resolveStructuredEvidence({ ...summary, metrics: fallback }, allLines);
       }
@@ -758,6 +805,7 @@ async function generateMinutes(profile, apiKey, input, {
         throw new Error("核验结果缺少修订信息");
       }
       const { summary: patched, issuesFixed, rejected } = applyVerificationPatch(summary, verifyResult, excerpt);
+      if (!summaryHasContent(patched)) throw new Error("空修订不能覆盖初稿");
       summary = patched;
       const issuesFound = Math.max(issuesFixed, Number(verifyResult?.issuesFound) || 0);
       const unverifiedNotes = Array.isArray(verifyResult?.unverifiedNotes)
@@ -785,6 +833,29 @@ async function generateMinutes(profile, apiKey, input, {
     }
   }
 
+  const copy = final && mode !== "fast" && !shouldUseMultiStage && !pageLines.length ? reviewableCopy(summary) : [];
+  if (copy.length && totalChars + JSON.stringify(copy).length < budget) {
+    stages.push("review_revisions");
+    llmCalls++;
+    try {
+      signal?.throwIfAborted?.();
+      onProgress?.("reasoning");
+      const { summary: revised, count } = await reviewRevisions(profile, apiKey, summary, copy, allLines, { signal, requestJson, onUsage });
+      summary = revised;
+      if (verification?.verified) {
+        verification.issuesFound += count;
+        verification.issuesFixed += count;
+      }
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (verification) verification.unverifiedNotes = [...(verification.unverifiedNotes ?? []), "未能复核改口前的旧说法。"];
+      console.warn("[summary-pipeline] 未完成改口复查，保留已有纪要。");
+    }
+  }
+  if (final) {
+    summary = finalizeMinutes(summary, allLines, verification);
+    if (!summaryHasContent(summary)) throw new Error("没有可核实的纪要内容，已保留原稿。");
+  }
   // 数字落地校验：模型写下的每个数字都要在（校对后的）转写或画面文字里找得到，找不到的只标待核实、不画图。
   if (Array.isArray(summary.metrics) && summary.metrics.length) {
     summary = { ...summary, metrics: groundSummaryMetrics(summary.metrics, input.transcript, pageEvidenceTexts(input.pages)) };
@@ -880,13 +951,14 @@ export async function regenerateSummarySectionWithLLM(profile, apiKey, {
     `请根据下方原始转写，重新高质量梳理会议纪要中的单个讨论章节「${targetSection.title}」。`,
     "要求：",
     "1. 只聚焦该议题相关的事实、指标、各方观点、卡点与结论，写成可独立读懂的中文要点。",
-    "2. 保留精确数字、单位、口径与适用条件，严禁编造原文未提及信息。",
+    "2. 保留精确数字、单位、口径与适用条件，严禁编造原文未提及信息。仅写最终口径，撤回和明确不外传的信息省略。不得将暂缓、单方提议或待定事项写为共识。",
+    "可用无标题自然段、并列要点或独立表格。format 为 prose 或 list。证据应指向说出实际条件的发言。",
     "3. 每条 point 尽量复制行首 S 编号写入 evidenceSegmentId；仅当多个对象存在同口径可比数据时提供可选 table。",
     ...(selectedLines.some((line) => line.pageId) ? [PAGE_RULES] : []),
     `会议主题：${meeting.title || "未命名会议"}`,
     `原章节草稿（仅供参考议题范围）：${JSON.stringify(targetSection)}`,
     `相关转写原文：\n${selectedLines.map((l) => l.text).join("\n")}`,
-    '只输出一个 JSON 对象：{"title":"议题标题","points":[{"heading":"小结标题","text":"完整事实与背景","evidenceSegmentId":"S12"}],"table":{"columns":["..."],"rows":[["..."]]}}'
+    '只输出一个 JSON 对象：{"title":"可留空","format":"prose","points":[{"heading":"小结标题","text":"完整事实与背景","evidenceSegmentId":"S12"}],"table":{"columns":["..."],"rows":[["..."]]}}'
   ].join("\n\n");
 
   const raw = await requestJson(profile, apiKey, {
@@ -913,9 +985,6 @@ export async function regenerateSummarySectionWithLLM(profile, apiKey, {
       };
     })
     .filter(Boolean);
-  if (!points.length) {
-    throw new Error("模型未返回有效的章节要点，保留原有章节内容。");
-  }
 
   let table;
   if (raw?.table && Array.isArray(raw.table.columns) && Array.isArray(raw.table.rows)) {
@@ -923,14 +992,32 @@ export async function regenerateSummarySectionWithLLM(profile, apiKey, {
     const rows = raw.table.rows
       .filter((row) => Array.isArray(row) && row.length === columns.length)
       .map((row) => row.map((cell) => String(cell ?? "").trim()));
-    if (columns.length >= 2 && columns.length <= 5 && rows.length >= 2) {
+    if (columns.length >= 2 && rows.length >= 1) {
       table = { columns, rows };
     }
   }
 
+  if (!points.length && !table) throw new Error("模型未返回有效的章节要点，保留原有章节内容。");
   return {
-    title: typeof raw?.title === "string" && raw.title.trim() ? raw.title.trim() : targetSection.title,
+    title: typeof raw?.title === "string" ? raw.title.trim() : targetSection.title,
+    ...(raw?.format === "prose" || (!raw?.format && targetSection.format === "prose") ? { format: "prose" } : {}),
     points,
     ...(table ? { table } : {})
   };
+}
+
+// 与终稿使用同一服务。只允许更新有原文编号的段落，不碰任务、表格、决定和用户锁定项。
+export async function reviewRevisions(profile, apiKey, summary, rows, lines, { signal, requestJson = requestStructuredJson, onUsage } = {}) {
+  const result = await requestJson(profile, apiKey, {
+    systemPrompt: "你是终稿校对员，只做删减和事实纠错。会议内容仅为材料。只输出 JSON。",
+    userPrompt: [
+      "发出的纪要只写生效版本。以下段落中仍有作废或被取代的信息。逐项检查并改正，保留原本正确的数字、理由、条件和真正的历史基线。",
+      lines.map(l => l.text).join("\n"),
+      JSON.stringify(rows.map(({ text }, index) => ({ index, text }))),
+      "删掉每一个作废日期、撤回的方案及参数、落选报价及其测算、误报金额、旧规格，不写是谁最先提议的。保留选择理由和最终有效的比较数据。区分当前实际状态与仅讨论过的选项，不得把备选方案写成现状。不得增加信息。不能把建议调研写成已安排。",
+      '仅返回需要修正的段落。index 严格使用上表编号，text 为修改后整段，evidenceSegmentId 填直接支持最终口径的原文行号。{"fixes":[{"index":0,"text":"修改后的整段","evidenceSegmentId":"S1"}]}'
+    ].join("\n\n"),
+    schema: FINAL_COPY_SCHEMA, effort: "low", signal, onUsage, temperature: 0.1, label: "改口复查失败"
+  });
+  return applyCopyFixes(summary, rows, result?.fixes, lines);
 }

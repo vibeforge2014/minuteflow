@@ -15,7 +15,7 @@ const RULES = [
   "你在按用户的一句要求修改一份会议纪要。只输出需要改的条目，没被要求改的条目不要出现在输出里。",
   "1. 每条修改写明 action 和 target。rewrite 改写一条，delete 删除一条，merge 把 mergeWith 里的条目并进 target（同一类才能合并），add 新增一条。",
   "2. target 用纪要里的编号：O 概览，K 关键结论，D 决策，A 行动项，Q 未决问题，R 风险，N 下一步，T1 议题标题，T1.2 议题里的一条。新增时只写类别（如 K、A）或议题编号（如 T1），新开一个议题写 T。把一条挪到另一类，就删除原来那条，再在新的一类里新增。拆成几条，就改写原来那条，再新增其余的。",
-  "3. text 写改好后的整句，不写改动说明。关键结论用 headline 写 6–14 字的短标题，议题要点用 headline 写小标题，新开议题用 headline 写标题；没有就填空字符串。owner、dueDate 只用于行动项，不改就填空字符串。",
+  "3. text 写改好后的整句，不写改动说明。关键结论按需用 headline 写短标题，议题要点用 headline 写小标题，新开议题用 headline 写标题；没有就填空字符串。owner、dueDate 只用于行动项，不改就填空字符串。",
   "4. 原文没说过、用户也没说的内容不能写。新增的数字、人名、日期或事实，在 evidence 里写出处编号（如 S12、P3）；用户在要求里直接告诉你的，evidence 写「用户」；只是换说法、删减、合并，evidence 填空字符串。",
   "5. 标着「已锁定」的条目，只有用户明确点到它才能改。",
   "6. 要求做不到、或者纪要已经符合要求，edits 留空，用 note 写一句原因；其他情况 note 填空字符串。",
@@ -29,6 +29,9 @@ export function buildSummaryEditPrompt({ transcript, partial = false, pages = ""
     pages ? `${PAGE_RULES}\n\n会上展示的画面：\n${pages}` : "",
     `当前纪要：\n${describeSummaryItems(items)}`,
     `用户的要求：${instruction}`,
+    ...(/合成|合并|并为|并成|凑成/.test(instruction) ? ['将多条合为一条必须用 action="merge"，target 只写保留的条目编号，mergeWith 列出其余编号字符串，例如 ["T3.2"]。只 rewrite 会让原条目重复。'] : []),
+    ...(/字以内|个字|不超过|字之内/.test(instruction) ? ["逐字符核对用户给的上限，数字逐位、标点和空格都占一字。只留核心事实，省去冗余前缀和重复标题。"] : []),
+    ...(pages ? ['新加的数据只要来自画面，evidence 就只填一个画面编号字符串，例如 "P2"。不能带方括号、说明、时间或多个编号。引用发言人说看画面的 S 编号不能证明画面上的数字。'] : []),
     '只输出一个 JSON 对象：{"edits":[{"action":"rewrite","target":"K2","mergeWith":[],"headline":"","text":"改好后的整句","owner":"","dueDate":"","evidence":""}],"note":""}'
   ].filter(Boolean).join("\n\n");
 }

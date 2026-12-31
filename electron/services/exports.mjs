@@ -12,10 +12,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { Document, HeadingLevel, ImageRun, Packer, Paragraph, Table, TableCell, TableRow, TextRun, WidthType } from "docx";
 import JSZip from "jszip";
-import { agendaLines } from "../../shared/agenda.mjs";
-import { carriedOverLines } from "../../shared/carried-over.mjs";
 import { exportPages } from "../../shared/meeting-pages.mjs";
-import { citedPages, exportNameSuffix, formatTime, markdown, printDocumentHtml, structuredExport, subtitle } from "./formatters.mjs";
+import { citedPages, exportNameSuffix, formatTime, markdown, printDocumentHtml, exportBlocks, subtitle } from "./formatters.mjs";
 
 /** HTML 转义，防止会议内容中的尖括号破坏 PDF 导出页面结构。 */
 const escapeHtml = (value) => String(value)
@@ -76,13 +74,6 @@ async function docxBuffer(meeting, options = {}, readPage = async () => null) {
     new Paragraph({ children: [new TextRun(`参与者：${meeting.participants.join("、") || "未填写"}`)] }),
     new Paragraph({ children: [new TextRun(`时长：${formatTime(meeting.durationSeconds * 1000)}`)] })
   ];
-  const section = (title, values, heading = HeadingLevel.HEADING_1) => {
-    if (!values?.length) return;
-    children.push(new Paragraph({ text: title, heading }));
-    for (const value of values) {
-      children.push(new Paragraph({ text: value, bullet: { level: 0 } }));
-    }
-  };
   const table = (columns, rows) => new Table({
     width: { size: 100, type: WidthType.PERCENTAGE },
     rows: [columns, ...rows].map((row, index) => new TableRow({
@@ -91,47 +82,13 @@ async function docxBuffer(meeting, options = {}, readPage = async () => null) {
     }))
   });
   if (scope !== "transcript") {
-    // 脑图、时间线、图表在 Word 里降级为大纲、表格和文字百分比（与 Markdown 同一份推导）。
-    const structured = structuredExport(meeting);
-    if (meeting.summary?.overview) {
-      children.push(
-        new Paragraph({ text: "会议概览", heading: HeadingLevel.HEADING_1 }),
-        new Paragraph({ text: meeting.summary.overview })
-      );
+    for (const block of exportBlocks(meeting)) {
+      if (block.title) children.push(new Paragraph({ text: block.title, heading: HeadingLevel.HEADING_1 }));
+      if (block.table) children.push(table(block.table.columns, block.table.rows));
+      for (const text of block.paragraphs ?? []) children.push(new Paragraph({ text }));
+      for (const { text, level } of block.outline ?? []) children.push(new Paragraph({ text, bullet: { level } }));
+      for (const text of block.items ?? []) children.push(new Paragraph({ text, bullet: { level: 0 } }));
     }
-    if (structured.outline.length) {
-      children.push(new Paragraph({ text: "会议结构", heading: HeadingLevel.HEADING_1 }));
-      for (const { text, level } of structured.outline) {
-        children.push(new Paragraph({ text, bullet: { level } }));
-      }
-    }
-    if (structured.timelineRows.length || structured.speakerShare) {
-      children.push(new Paragraph({ text: structured.timelineRows.length ? "议题时间线" : "发言占比", heading: HeadingLevel.HEADING_1 }));
-      if (structured.timelineRows.length) children.push(table(["时段", "议题"], structured.timelineRows));
-      if (structured.speakerShare) children.push(new Paragraph({ text: `发言占比：${structured.speakerShare}` }));
-    }
-    section("关键要点", structured.keyPoints);
-    if (structured.metricRows.length) {
-      children.push(new Paragraph({ text: "关键数据", heading: HeadingLevel.HEADING_1 }));
-      children.push(table(structured.metricColumns, structured.metricRows));
-      for (const note of structured.progressNotes) {
-        children.push(new Paragraph({ text: note, bullet: { level: 0 } }));
-      }
-    }
-    for (const chapter of structured.chapters) {
-      children.push(new Paragraph({ text: chapter.title, heading: HeadingLevel.HEADING_1 }));
-      if (chapter.table) children.push(table(chapter.table.columns, chapter.table.rows));
-      for (const text of chapter.points) children.push(new Paragraph({ text, bullet: { level: 0 } }));
-    }
-    // 与 Markdown 预览保持同一组章节：少一段就会让「预览看到的」和「Word 里有的」不一致。
-    section("议程", agendaLines(meeting.goals, meeting.summary?.agenda));
-    section("我的记录", meeting.notes);
-    section("已确认决策", structured.decisions);
-    section("行动项", structured.actionItems);
-    section("上次遗留", carriedOverLines(meeting.summary));
-    section("未决问题", structured.openQuestions);
-    section("风险", meeting.summary?.risks);
-    section("下一步", meeting.summary?.nextSteps);
   }
   if (options.includePages && scope !== "transcript") {
     const attached = citedPages(meeting);
@@ -148,11 +105,12 @@ async function docxBuffer(meeting, options = {}, readPage = async () => null) {
     }
   }
   if (scope !== "summary") {
-    section("完整转录", meeting.transcript.map((item) => {
+    if (meeting.transcript.length) children.push(new Paragraph({ text: "完整转录", heading: HeadingLevel.HEADING_1 }));
+    for (const item of meeting.transcript) {
       const time = includeTimestamps ? `[${formatTime(item.startMs)}] ` : "";
       const speaker = includeSpeakers ? `${item.speakerName}：` : "";
-      return `${time}${speaker}${item.text}`;
-    }));
+      children.push(new Paragraph({ text: `${time}${speaker}${item.text}`, bullet: { level: 0 } }));
+    }
   }
   const document = new Document({ sections: [{ children }] });
   return Packer.toBuffer(document);

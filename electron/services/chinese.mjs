@@ -61,14 +61,15 @@ function normalizeKeyPointHeadlines(headlines, length) {
 
 function normalizeDiscussionTable(table) {
   const columns = table?.columns;
-  if (!Array.isArray(columns) || columns.length < 2 || columns.length > 5
+  if (!Array.isArray(columns) || columns.length < 2
     || !columns.every((column) => typeof column === "string" && column.trim())) return undefined;
   const clean = (cell) => simplifyChinese(cell.trim());
   const rows = Array.isArray(table.rows)
     ? table.rows.filter((row) => Array.isArray(row) && row.length === columns.length
       && row.every((cell) => typeof cell === "string") && row.some((cell) => cell.trim())).map((row) => row.map(clean))
     : [];
-  return rows.length >= 2 ? { columns: columns.map(clean), rows } : undefined;
+  // 核验或手工删除后可能只剩一行，保存时不能丢掉。
+  return rows.length ? { columns: columns.map(clean), rows } : undefined;
 }
 
 export function simplifySummary(summary = {}) {
@@ -106,22 +107,22 @@ export function simplifySummary(summary = {}) {
   return {
     ...summary,
     overview: typeof summary.overview === "string"
-      ? simplifyChinese(summary.overview.trim()).slice(0, 240) || undefined
+      ? simplifyChinese(summary.overview.trim()) || undefined
       : undefined,
     discussionSections: Array.isArray(summary.discussionSections)
       ? summary.discussionSections.flatMap((section) => {
-          if (typeof section?.title !== "string" || !section.title.trim() || !Array.isArray(section.points)) return [];
+          if (typeof section?.title !== "string" || !Array.isArray(section.points)) return [];
           const points = section.points.flatMap((point) => {
             if (typeof point?.text !== "string" || !point.text.trim()) return [];
             return [{
-              heading: typeof point.heading === "string" ? simplifyChinese(point.heading.trim()).slice(0, 100) || undefined : undefined,
-              text: simplifyChinese(point.text.trim()).slice(0, 1000),
+              heading: typeof point.heading === "string" ? simplifyChinese(point.heading.trim()) || undefined : undefined,
+              text: simplifyChinese(point.text.trim()),
               evidenceSegmentId: typeof point.evidenceSegmentId === "string" ? point.evidenceSegmentId.trim() || undefined : undefined
             }];
           });
           const table = normalizeDiscussionTable(section.table);
           return points.length || table
-            ? [{ title: simplifyChinese(section.title.trim()).slice(0, 100), points, ...(table ? { table } : {}) }]
+            ? [{ title: simplifyChinese(section.title.trim()), ...(section.format === "prose" ? { format: "prose" } : {}), points, ...(table ? { table } : {}) }]
             : [];
         })
       : undefined,

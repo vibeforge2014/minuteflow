@@ -6,6 +6,7 @@
  *
  * 主要导出：formatTime、markdown、subtitle、exportNameSuffix、structuredExport。
  */
+import { orderedMinutes, showMinutesStructure } from "./minutes-order.mjs";
 import { agendaLines } from "./agenda.mjs";
 import { carriedOverLines } from "./carried-over.mjs";
 import { citedPageIds, pageEvidenceFor, pageIdFromEvidence } from "./meeting-pages.mjs";
@@ -118,9 +119,46 @@ export function structuredExport(meeting) {
     });
     const table = Array.isArray(section.table?.columns) && Array.isArray(section.table?.rows)
       ? { columns: section.table.columns, rows: section.table.rows.filter(Array.isArray) } : undefined;
-    return points.length || table ? [{ title: String(section.title ?? ""), points, table }] : [];
+    return points.length || table ? [{ title: String(section.title ?? ""), ...(section.format === "prose" ? { prose: true } : {}), points, table }] : [];
   });
   return { chapters, outline, timelineRows, speakerShare, metricRows, metricColumns: ["对象", "指标", "数值", "类型", "原文时间"], progressNotes, decisions, openQuestions, keyPoints, actionItems };
+}
+
+/** 正文、引用、表格与手写补充在各种导出格式中保持同一顺序。 */
+export function exportBlocks(meeting) {
+  const summary = meeting.summary ?? {};
+  const data = structuredExport(meeting);
+  const blocks = new Map();
+  const list = (key, title, items) => {
+    if (items?.length) blocks.set(key, { key, title, items });
+  };
+  if (summary.overview) {
+    blocks.set("overview", { title: Array.isArray(summary.readingOrder) ? "" : "会议概览", paragraphs: [summary.overview] });
+  }
+  if (showMinutesStructure(summary)) {
+    if (data.outline.length) blocks.set("outline", { title: "会议结构", outline: data.outline });
+    if (data.timelineRows.length || data.speakerShare) blocks.set("timeline", {
+      title: data.timelineRows.length ? "议题时间线" : "发言占比",
+      table: data.timelineRows.length ? { columns: ["时段", "议题"], rows: data.timelineRows } : undefined,
+      paragraphs: data.speakerShare ? [data.timelineRows.length ? "发言占比：" + data.speakerShare : data.speakerShare] : []
+    });
+  }
+  list("keyPoints", "关键要点", data.keyPoints);
+  if (data.metricRows.length) blocks.set("metrics", {
+    title: "关键数据", table: { columns: data.metricColumns, rows: data.metricRows }, items: data.progressNotes
+  });
+  data.chapters.forEach((chapter, i) => blocks.set("section:" + i, {
+    title: chapter.title, table: chapter.table, [chapter.prose ? "paragraphs" : "items"]: chapter.points
+  }));
+  list("actionItems", "行动项", data.actionItems);
+  list("carriedOver", "上次遗留", carriedOverLines(summary));
+  list("decisions", "已确认决策", data.decisions);
+  list("openQuestions", "未决问题", data.openQuestions);
+  list("risks", "风险", summary.risks);
+  list("nextSteps", "下一步", summary.nextSteps);
+  list("agenda", "议程", agendaLines(meeting.goals, summary.agenda));
+  list("notes", "我的记录", meeting.notes);
+  return orderedMinutes(summary, blocks);
 }
 
 /** 导出范围：all=纪要+转写，summary=只导出纪要，transcript=只导出逐字稿。 */
@@ -177,45 +215,23 @@ export function markdown(meeting, options = {}) {
   ];
 
   if (scope !== "transcript") {
-    const structured = structuredExport(meeting);
-    const actions = structured.actionItems.map((item, index) => `- [${summary.actionItems[index]?.done ? "x" : " "}] ${item}`).join("\n");
-    const table = (columns, rows) => [tableRow(columns), tableRow(columns.map(() => "---")), ...rows.map(tableRow)].join("\n");
-    if (summary.overview) blocks.push(`## 会议概览\n\n${summary.overview}`);
-    if (structured.outline.length) {
-      blocks.push(["## 会议结构", ...structured.outline.map(({ text, level }) => `${"  ".repeat(level)}- ${text}`)].join("\n"));
-    }
-    if (structured.timelineRows.length) {
-      blocks.push([
-        "## 议题时间线",
-        table(["时段", "议题"], structured.timelineRows),
-        ...(structured.speakerShare ? [`发言占比：${structured.speakerShare}`] : [])
-      ].join("\n\n"));
-    } else if (structured.speakerShare) {
-      blocks.push(`## 发言占比\n\n${structured.speakerShare}`);
-    }
-    if (summary.keyPoints?.length) blocks.push(["## 关键要点", list(structured.keyPoints)].join("\n"));
-    if (structured.metricRows.length) {
-      blocks.push([
-        "## 关键数据",
-        table(structured.metricColumns, structured.metricRows),
-        ...(structured.progressNotes.length ? [list(structured.progressNotes)] : [])
-      ].join("\n\n"));
-    }
-    for (const chapter of structured.chapters) {
-      const parts = [`## ${chapter.title}`];
-      if (chapter.table) parts.push(table(chapter.table.columns, chapter.table.rows));
-      if (chapter.points.length) parts.push(list(chapter.points));
+    for (const block of exportBlocks(meeting)) {
+      const parts = block.title ? [`## ${block.title}`] : [];
+      if (block.table) {
+        const { columns, rows } = block.table;
+        parts.push([tableRow(columns), tableRow(columns.map(() => "---")), ...rows.map(tableRow)].join("\n"));
+      }
+      if (block.paragraphs) parts.push(...block.paragraphs);
+      if (block.outline) parts[0] += "\n" + block.outline.map(({ text, level }) => `${"  ".repeat(level)}- ${text}`).join("\n");
+      if (block.items?.length) {
+        const items = block.key === "actionItems"
+          ? block.items.map((value, index) => `- [${summary.actionItems[index]?.done ? "x" : " "}] ${value}`).join("\n")
+          : list(block.items);
+        if (block.key) parts[0] += "\n" + items;
+        else parts.push(items);
+      }
       blocks.push(parts.join("\n\n"));
     }
-    blocks.push(
-      ...(summary.actionItems?.length ? [`## 行动项\n${actions}`] : []),
-      ...[
-        ["上次遗留", carriedOverLines(summary)],
-        ["已确认决策", structured.decisions], ["未决问题", structured.openQuestions],
-        ["风险", summary.risks], ["下一步", summary.nextSteps],
-        ["议程", agendaLines(meeting.goals, summary.agenda)], ["我的记录", meeting.notes]
-      ].flatMap(([title, items]) => items?.length ? [`## ${title}\n${list(items)}`] : [])
-    );
   }
 
   const attached = options.includePages && scope !== "transcript" ? citedPages(meeting) : [];

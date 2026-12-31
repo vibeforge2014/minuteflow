@@ -11845,3 +11845,15 @@ select {
 .settings-refine-action > span small { color: var(--settings-muted, var(--ink-muted)); font-size: 12px; line-height: 1.5; }
 .settings-refine-action > span small.is-error { color: var(--red, #d93025); }
 .settings-refine-action > .button { min-width: 132px; font-variant-numeric: tabular-nums; }
+
+/* 开放式纪要沿用文档顺序。旧纪要仍用会后工作区的固定分组顺序。 */
+.meeting-document--review[data-open-minutes] > :is(.minutes-overview, .minutes-discussion,
+  .document-section--summary, .document-section--actions, .document-section--carried, .document-section--details) { order: 0; }
+.meeting-document .minutes-chapter__body:only-child,
+.meeting-document .minutes-chapter--untitled .minutes-chapter__body { grid-column: 1 / -1; }
+.minutes-prose > div + div { margin-top: 0.9em; }
+.minutes-prose p, .minutes-overview p { white-space: pre-wrap; }
+.minutes-prose strong { display: block; margin-bottom: 0.25em; }
+.minutes-chapter--untitled { position: relative; }
+.minutes-chapter--untitled .minutes-chapter__head { position: absolute; right: 0; top: 0; }
+.minutes-chapter--untitled .minutes-chapter__body { padding-right: 28px; }

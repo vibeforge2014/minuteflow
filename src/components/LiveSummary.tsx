@@ -11,7 +11,7 @@ import { formatTranscriptTime } from "../lib/format";
 import { Agenda } from "./Agenda";
 import { LiveEntry } from "./LiveEntry";
 import { pageEvidenceFor } from "../../shared/meeting-pages.mjs";
-import { MinutesOverview, MinutesSections, MinutesSource, type MinutesSourceJump } from "./MinutesSections";
+import { MinutesFlow, MinutesOverview, MinutesBody, MinutesSource, type MinutesSourceJump } from "./MinutesSections";
 
 interface LiveSummaryProps {
   meeting: Meeting;
@@ -35,10 +35,10 @@ export function LiveSummary({ meeting, recording, importJob, busy, progress, onC
   const live = useLiveRevisions(meeting);
   const evidence = useEvidence(meeting.transcript);
   const details = [
-    { title: "已确认决策", items: live.decisions, Icon: CheckCircle, sourceFor: decisionEvidenceFor },
-    { title: "待确认", items: live.openQuestions, Icon: Question, sourceFor: questionEvidenceFor },
-    { title: "风险", items: live.risks, Icon: WarningCircle },
-    { title: "下一步", items: live.nextSteps, Icon: ArrowRight }
+    { field: "decisions", title: "已确认决策", items: live.decisions, Icon: CheckCircle, sourceFor: decisionEvidenceFor },
+    { field: "openQuestions", title: "待确认", items: live.openQuestions, Icon: Question, sourceFor: questionEvidenceFor },
+    { field: "risks", title: "风险", items: live.risks, Icon: WarningCircle },
+    { field: "nextSteps", title: "下一步", items: live.nextSteps, Icon: ArrowRight }
   ].filter(({ items }) => items.length > 0);
   const hasSummary = Boolean(summary.overview || summary.discussionSections?.length)
     || summary.keyPoints.length > 0 || summary.actionItems.length > 0 || details.length > 0;
@@ -107,7 +107,6 @@ export function LiveSummary({ meeting, recording, importJob, busy, progress, onC
           </p>
         )}
         {recording && <LiveAgenda key={meeting.id} meeting={meeting} onChange={onChange} onJumpToSource={onJumpToSource} />}
-        {summary.overview && <MinutesOverview text={summary.overview} />}
         {!hasSummary && !generating && !needsSummaryModel && !canRetrySummary && (
           <p className="live-summary__empty">{recording
             ? hasSource ? "已有会议内容，等待总结…" : "等待转写…"
@@ -127,53 +126,58 @@ export function LiveSummary({ meeting, recording, importJob, busy, progress, onC
             {summary.topics.map((topic, index) => <li key={index}>{topic}</li>)}
           </ul>
         )}
-        {summary.keyPoints.length > 0 && (
-          <section className="live-summary__conclusions" aria-label="关键结论">
-            <h3>关键结论</h3>
-            <ul className="live-summary__points">
-              {live.keyPoints.map((point, index) => (
-                <LiveEntry key={point.id} item={point}
-                  heading={summary.keyPointHeadlines?.[index] && <strong>{summary.keyPointHeadlines[index]}</strong>}>
-                  <MinutesSource
-                    source={evidence(pageEvidenceFor(summary, summary.keyPoints[index])) ?? (typeof point.ms === "number" ? { ms: point.ms } : undefined)}
-                    statement={summary.keyPoints[index]}
-                    onJump={onJumpToSource}
-                  />
-                </LiveEntry>
-              ))}
-            </ul>
-          </section>
-        )}
-        <MinutesSections sections={summary.discussionSections} transcript={meeting.transcript} onJump={onJumpToSource} />
-        {summary.actionItems.length > 0 && (
-          <section className="live-summary__detail">
-            <h3><ListChecks size={17} />行动项 <span>{summary.actionItems.length}</span></h3>
-            <ul>
-              {summary.actionItems.map((item, index) => {
-                const owner = speakersUnassigned && item.owner === "发言人1" ? "" : item.owner;
-                return (
-                  <LiveEntry key={live.actionItems[index].id} item={live.actionItems[index]}>
-                    <div className="live-summary__action-meta">
-                      <small>{owner && owner !== "待确认" ? owner : "负责人待确认"} · {item.dueDate && item.dueDate !== "待确认" ? item.dueDate : "期限待确认"}</small>
-                      <MinutesSource source={evidence(item.evidenceSegmentIds)} statement={item.title} onJump={onJumpToSource} />
-                    </div>
+        <MinutesFlow summary={summary}>
+          {summary.overview && <MinutesOverview key="overview" plain={Array.isArray(summary.readingOrder)} text={summary.overview} />}
+          {summary.keyPoints.length > 0 && (
+            <section key="keyPoints" className="live-summary__conclusions" aria-label="关键结论">
+              <h3>关键结论</h3>
+              <ul className="live-summary__points">
+                {live.keyPoints.map((point, index) => (
+                  <LiveEntry key={point.id} item={point}
+                    heading={summary.keyPointHeadlines?.[index] && <strong>{summary.keyPointHeadlines[index]}</strong>}>
+                    <MinutesSource
+                      source={evidence(pageEvidenceFor(summary, summary.keyPoints[index])) ?? (typeof point.ms === "number" ? { ms: point.ms } : undefined)}
+                      statement={summary.keyPoints[index]}
+                      onJump={onJumpToSource}
+                    />
                   </LiveEntry>
-                );
-              })}
-            </ul>
-          </section>
-        )}
-        {details.map(({ title, items, Icon, sourceFor }) => (
-          <section key={title} className="live-summary__detail">
-            <h3><Icon size={17} />{title} <span>{items.length}</span></h3>
-            <ul>{items.map((item) => (
-              <LiveEntry key={item.id} item={item}>
-                <MinutesSource source={evidence(sourceFor?.(summary, item.text) ?? pageEvidenceFor(summary, item.text))}
-                  statement={item.text} onJump={onJumpToSource} />
-              </LiveEntry>
-            ))}</ul>
-          </section>
-        ))}
+                ))}
+              </ul>
+            </section>
+          )}
+          {Array.isArray(summary.discussionSections) && summary.discussionSections.map((section, index) => (
+            <MinutesBody key={`section:${index}`} startIndex={index} sections={[section]} evidence={evidence} onJump={onJumpToSource} />
+          ))}
+          {summary.actionItems.length > 0 && (
+            <section key="actionItems" className="live-summary__detail">
+              <h3><ListChecks size={17} />行动项 <span>{summary.actionItems.length}</span></h3>
+              <ul>
+                {summary.actionItems.map((item, index) => {
+                  const owner = speakersUnassigned && item.owner === "发言人1" ? "" : item.owner;
+                  return (
+                    <LiveEntry key={live.actionItems[index].id} item={live.actionItems[index]}>
+                      <div className="live-summary__action-meta">
+                        <small>{owner && owner !== "待确认" ? owner : "负责人待确认"} · {item.dueDate && item.dueDate !== "待确认" ? item.dueDate : "期限待确认"}</small>
+                        <MinutesSource source={evidence(item.evidenceSegmentIds)} statement={item.title} onJump={onJumpToSource} />
+                      </div>
+                    </LiveEntry>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
+          {details.map(({ field, title, items, Icon, sourceFor }) => (
+            <section key={field} className="live-summary__detail">
+              <h3><Icon size={17} />{title} <span>{items.length}</span></h3>
+              <ul>{items.map((item) => (
+                <LiveEntry key={item.id} item={item}>
+                  <MinutesSource source={evidence(sourceFor?.(summary, item.text) ?? pageEvidenceFor(summary, item.text))}
+                    statement={item.text} onJump={onJumpToSource} />
+                </LiveEntry>
+              ))}</ul>
+            </section>
+          ))}
+        </MinutesFlow>
       </div>
     </section>
   );

@@ -46,10 +46,12 @@ describe("滚动纪要的提示词顺序", () => {
     expect(later).toContain("不是会议原话");
   });
 
-  it("会后终稿仍是背景在前、转写在最后", () => {
+  it("会后终稿先提供背景，完整转写后再核对最终状态", () => {
     const prompt = buildSummaryPrompt(meeting(20), true);
     expect(prompt.indexOf("会议目标：定价")).toBeLessThan(prompt.indexOf("[S1 00:00]"));
-    expect(prompt.trimEnd().endsWith("进展和安排。")).toBe(true);
+    expect(prompt).toContain("进展和安排。");
+    expect(prompt.lastIndexOf("进展和安排。")).toBeLessThan(prompt.indexOf("原文到此结束"));
+    expect(prompt).toContain("核对发言归属、承诺程度、数字与期限");
   });
 
   it("会议超过上限后，窗口按台阶移动：多数相邻两次请求的前缀仍然相同", () => {

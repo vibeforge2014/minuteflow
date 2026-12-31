@@ -20,7 +20,7 @@ export function markdown(meeting: object, options?: FormatOptions): string;
 export function subtitle(meeting: object, type: "srt" | "vtt", options?: { includeSpeakers?: boolean }): string;
 
 export interface StructuredExport {
-  chapters: { title: string; points: string[]; table?: { columns: string[]; rows: string[][] } }[];
+  chapters: { title: string; prose?: boolean; points: string[]; table?: { columns: string[]; rows: string[][] } }[];
   outline: { text: string; level: 0 | 1 }[];
   timelineRows: string[][];
   speakerShare: string;
@@ -32,6 +32,15 @@ export interface StructuredExport {
   keyPoints: string[];
   actionItems: string[];
 }
+
+export function exportBlocks(meeting: object): {
+  key?: string;
+  title: string;
+  paragraphs?: string[];
+  items?: string[];
+  table?: { columns: string[]; rows: string[][] };
+  outline?: StructuredExport["outline"];
+}[];
 
 export function structuredExport(meeting: object): StructuredExport;
 export function printDocumentHtml(meeting: object, options?: FormatOptions): string;
